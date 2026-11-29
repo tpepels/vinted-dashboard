@@ -294,6 +294,43 @@ async function updateAgeFailures(scanned,ages){
   return scanned.filter(item=>!ages[String(item.id)]).length;
 }
 
+// Reuse the single temporary scheduled-sync tab for at most one item
+// navigation, after collection has finished. There is no worker window,
+// new tab, independent sweep, alarm or additional detail request budget.
+async function probeScheduledListingAge(tab,origin,listings){
+  const candidates=listings.filter(row=>/^[0-9]+$/.test(String(row.id||""))
+    &&["active","reserved","hidden","draft"].includes(String(row.status||"active"))
+    &&!row.listed_at
+    &&!(row.listed_age_seconds!=null&&String(row.listed_age_source||"").startsWith("vinted_page")))
+    .map(row=>({id:String(row.id),url:origin+"/items/"+row.id}));
+  const data=await chrome.storage.local.get([AGE_FAILURES_KEY]);
+  const failures=data?.[AGE_FAILURES_KEY]||{};
+  const eligible=(await eligibleAgeScanItems(candidates,"periodic")).sort((a,b)=>
+    Number(failures[a.id]?.failed_at||0)-Number(failures[b.id]?.failed_at||0));
+  const item=eligible[0];
+  if(!item)return{scanned:0,updated:0,failed:0,blocked:false};
+  let result;
+  try{result=await readRenderedAgeFromTab(tab,item)}
+  catch(error){
+    await updateAgeFailures([item],{});
+    await logDiagnostic("ages.rendered.failed",String(error?.message||error),"warn");
+    return{scanned:1,updated:0,failed:1,blocked:false};
+  }
+  const blocked=Boolean(result?.rate_limited||result?.challenged);
+  const age=result?.age;
+  if(!blocked&&age?.seconds!=null&&Number.isFinite(Number(age.seconds))&&Number(age.seconds)>=0){
+    const row=listings.find(row=>String(row.id)===item.id);
+    row.listed_age_seconds=Math.round(Number(age.seconds));
+    row.listed_age_text=age.text||null;
+    row.listed_age_source="vinted_page_uploaded";
+    await saveAgeBatchToCache({[item.id]:age});
+    await updateAgeFailures([item],{[item.id]:age});
+    return{scanned:1,updated:1,failed:0,blocked:false};
+  }
+  await updateAgeFailures([item],{});
+  return{scanned:1,updated:0,failed:1,blocked};
+}
+
 async function postAgeUpdates(ages){
   const rows=Object.entries(ages||{}).map(([external_id,age])=>({
     external_id,
@@ -565,13 +602,15 @@ async function runSync(reason="manual"){
     ? 0 : Number(previousStatus.api_cooldown_until||0);
   // Automatic polling respects access-denial cooldowns. Explicit user actions
   // must always make a fresh attempt, even while automatic polling is paused.
-  if(reason==="periodic"&&apiCooldownUntil>Date.now()){
+  const pageCooldownUntil=Number(previousStatus.page_cooldown_until||0);
+  if(reason==="periodic"&&Math.max(apiCooldownUntil,pageCooldownUntil)>Date.now()){
     return{
       ...previousStatus,
       ok:true,
       reason,
       sync_skipped_for_api_cooldown:true,
       api_cooldown_until:apiCooldownUntil,
+      page_cooldown_until:pageCooldownUntil,
     };
   }
   const recentSuccess=lastSuccess>0&&Date.now()-lastSuccess<SYNC_INTERVAL_MS;
@@ -620,6 +659,15 @@ async function runSync(reason="manual"){
       snapshot.extension_version=chrome.runtime.getManifest().version;
       if(!Array.isArray(snapshot.listings)||!snapshot.listings.length||snapshot.inventory_complete!==true)
         throw new Error("Refusing an empty or incomplete Vinted inventory snapshot; existing active listings are protected.");
+      let probe={scanned:0,updated:0,failed:0,blocked:false};
+      if(reason==="periodic"&&temporary!==null&&
+        Number.isInteger(detailSync.attempted)&&detailSync.attempted<=2&&
+        !detailSync.api_rate_limited&&!detailSync.rate_limited&&!detailSync.access_blocked&&
+        !detailSync.optional_rate_limited&&!detailSync.secondary_rate_limited){
+        try{probe=await probeScheduledListingAge(tab,tabUrl.origin,snapshot.listings)}
+        catch(error){await logDiagnostic("ages.rendered.failed",String(error?.message||error),"warn")}
+      }
+      await logDiagnostic("ages.rendered","scanned="+probe.scanned+" updated="+probe.updated+" blocked="+probe.blocked);
       await logDiagnostic("sync.dashboard.upload","listings="+snapshot.listings.length+" orders="+snapshot.orders.length);
 
       const result=await api("/api/extension/browser-sync",{method:"POST",body:JSON.stringify(snapshot)});
@@ -640,12 +688,13 @@ async function runSync(reason="manual"){
         detail_rate_limited:detailRateLimited,
         api_rate_limited:apiRateLimited,
         api_cooldown_until:apiRateLimited?Date.now()+VINTED_ACCESS_COOLDOWN_MS:0,
-        vinted_cooldown_until:0,
+        vinted_cooldown_until:probe.blocked?Date.now()+VINTED_ACCESS_COOLDOWN_MS:0,
+        page_cooldown_until:probe.blocked?Date.now()+VINTED_ACCESS_COOLDOWN_MS:0,
         age_scan_running:ageJob.remaining>0,
         age_scan_remaining:ageJob.remaining,
-        age_scan_scanned:ageJob.scanned,
-        age_scan_updated:ageJob.updated,
-        age_scan_failed:ageJob.failed,
+        age_scan_scanned:probe.scanned,
+        age_scan_updated:probe.updated,
+        age_scan_failed:probe.failed,
         age_scan_skipped:ageJob.skipped,
       };
       const succeededAt=Date.now();
