@@ -43,6 +43,10 @@ async function scenario(mode,reason="manual",rememberedOrigin=null,accountId=nul
         const tab=tabs.find(t=>t.id===id);
         if(!tab)throw Error("Tab missing");
         if(mode==="loading"&&getCalls===1)tab.status="complete";
+        if(mode==="redirecting"&&id===20){
+          if(getCalls===2){tab.status="loading";tab.pendingUrl="https://www.vinted.pt/member/42";}
+          if(getCalls===3){tab.status="complete";tab.url=tab.pendingUrl;delete tab.pendingUrl;}
+        }
         return tab;
       },
       async remove(id){
@@ -59,7 +63,9 @@ async function scenario(mode,reason="manual",rememberedOrigin=null,accountId=nul
         if(request.type==="bridge-content-protocol"){
           return {protocol:mode==="stale"&&id===10&&!reloaded.length?9:14};
         }
-        if(request.type==="collect-vinted-start"){collections++;return {ok:true,started:true}}
+        if(request.type==="collect-vinted-start"){
+          if(mode==="redirecting"){assert(getCalls>=12,"Wait for navigation to settle before collection");assert.equal(tabs.find(t=>t.id===id).url,"https://www.vinted.pt/member/42");}
+          collections++;return {ok:true,started:true}}
         assert.equal(request.type,"collect-vinted-result");
         return {ok:true,snapshot:{
           listings:[{id:"123",status:"active"}],orders:[],notifications:[],
@@ -94,6 +100,12 @@ async function scenario(mode,reason="manual",rememberedOrigin=null,accountId=nul
     "An extension-created tab should be removed after sync");
   assert.equal(defaultOrigin.collections,1);
   assert.equal(defaultOrigin.posted,1,"Send a complete snapshot once");
+
+  const redirecting=await scenario("redirecting");
+  assert.equal(redirecting.result.ok,true);
+  assert.equal(redirecting.collections,1);
+  assert.equal(redirecting.created.length,1);
+  assert.deepEqual(redirecting.removed,[20]);
 
   const remembered=await scenario("absent","manual","https://www.vinted.nl");
   assert.equal(remembered.created[0].url,"https://www.vinted.nl/");
