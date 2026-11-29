@@ -93,84 +93,80 @@ vm.runInContext(source,context,{filename:"background.js"});
   assert(!alarms.some(a=>a.name==="reseller-vinted-age-job"),
     "Old page-age worker must not reschedule itself");
 
+  function due(){
+    state.lastSuccessfulSyncAt=Date.now()-2*60*60*1000-1000;
+    state.lastSyncAttemptAt=state.lastSuccessfulSyncAt;
+  }
+  function expireCooldown(){
+    state.syncStatus={...state.syncStatus,api_cooldown_until:0,page_cooldown_until:0,vinted_cooldown_until:0};
+    due();
+  }
+
   tab.active=false;
   const first=await context.runSync("manual");
-  assert(first.ok&&collectCount===1,"First deliberate sync should succeed");
-  assert(first.age_scan_remaining===0,"Page-age worker must be disabled");
-
+  assert(first.ok&&collectCount===1,"First due manual sync should succeed");
+  assert(first.age_scan_remaining===0,"No bulk page-age worker");
   const second=await context.runSync("manual");
-  assert(second.ok&&collectCount===2&&!second.sync_skipped_for_interval,
-    "Manual refresh must bypass the two-hour automatic interval");
+  assert(second.ok&&collectCount===1&&second.sync_skipped_for_interval,
+    "Manual refresh must respect the two-hour interval");
+  const automatic=await context.runSync("periodic");
+  assert(automatic.sync_skipped_for_interval&&collectCount===1);
 
-  state.lastSuccessfulSyncAt=Date.now()-2*60*60*1000-1000;
+  due();
   tab.active=true;
-  const busy=await context.runSync("periodic");
-  assert(busy.ok&&collectCount===3,
-    "Automatic update must use a background tab even when the user is browsing Vinted");
-  assert(tabsCreated[0].active===false,
-    "Automatic tab must not take focus from the user");
+  const [busy,joined]=await Promise.all([context.runSync("periodic"),context.runSync("manual")]);
+  assert(busy.ok&&joined.ok&&collectCount===2,"Concurrent triggers must share one collection");
+  assert(tabsCreated[0].active===false,"Automatic tab must not take focus");
 
   tab.active=false;
-  state.lastSuccessfulSyncAt=Date.now()-2*60*60*1000-1000;
+  due();
   blocked=true;
   const denial=await context.runSync("periodic");
-  assert(denial.api_rate_limited&&denial.api_cooldown_until>Date.now()+23*60*60*1000,
-    "A Vinted denial must trigger at least 23 hours remaining cooldown");
+  assert(denial.api_rate_limited&&denial.api_cooldown_until>Date.now()+23*60*60*1000);
   const blockedAgain=await context.runSync("manual");
-  assert(collectCount===5&&blockedAgain.api_rate_limited&&!blockedAgain.sync_skipped_for_api_cooldown,
-    "A deliberate manual sync must attempt Vinted even during an automatic cooldown");
   const pausedAutomatic=await context.runSync("periodic");
-  assert(collectCount===5&&pausedAutomatic.sync_skipped_for_api_cooldown,
-    "Automatic sync must remain paused after genuine Vinted rate limiting");
+  assert(collectCount===3&&blockedAgain.sync_skipped_for_api_cooldown&&pausedAutomatic.sync_skipped_for_api_cooldown,
+    "Neither manual nor automatic sync can bypass a 429 cooldown");
 
   blocked=false;
   forbidden=true;
-  state.syncStatus={ok:false,error:"Vinted denied the signed-in browser API request (HTTP 403)",api_cooldown_until:Date.now()+24*60*60*1000};
-  state.lastSuccessfulSyncAt=Date.now()-2*60*60*1000-1000;
+  expireCooldown();
   const beforeFailure=state.lastSuccessfulSyncAt;
   const forbiddenCheck=await context.runSync("periodic");
-  assert(collectCount===6&&!forbiddenCheck.api_rate_limited&&!forbiddenCheck.api_cooldown_until,
-    "403 authentication error must not activate automatic rate-limit cooldown");
+  assert(collectCount===4&&!forbiddenCheck.api_rate_limited&&forbiddenCheck.api_cooldown_until>Date.now()+23*60*60*1000,
+    "403 is an access denial, not a 429, but must still pause checks");
   assert(state.lastSuccessfulSyncAt===beforeFailure,"Failed check must not move successful timestamp");
-  const retry403=await context.runSync("periodic");
-  assert(collectCount===7&&!retry403.sync_skipped_for_interval,
-    "Failed automatic check must be retryable without a two-hour throttle");
+  assert((await context.runSync("manual")).sync_skipped_for_api_cooldown&&collectCount===4);
   tabOpen=false;
   forbidden=false;
+  expireCooldown();
   const absent=await context.runSync("periodic");
-  assert(absent.ok&&collectCount===8&&!absent.sync_skipped_for_interval,
-    "Scheduled check must work without any existing Vinted tab");
-  assert((await context.connectionStatus()).vinted_tab_open===false,
-    "Temporary tabs must be gone after an automatic check");
+  assert(absent.ok&&collectCount===5&&!absent.sync_skipped_for_interval);
+  assert((await context.connectionStatus()).vinted_tab_open===false);
+  assert(tabsCreated.length===4&&tabsRemoved.length===4);
+  assert(tabsCreated.every(args=>args.active===false));
+  assert(tabsReloaded.length===0&&windowsRemoved.length===0);
 
-  assert(tabsCreated.length===5,"Each due scheduled check should create its own tab");
-  assert(tabsCreated.every(args=>args.active===false),
-    "Scheduled checks must never take focus");
-  assert.deepEqual(tabsRemoved,[5,5,5,5,5],
-    "Clean up every temporary tab, including after failed checks");
-  assert(tabsReloaded.length===0,"No existing Vinted tabs should be reloaded");
-  assert(windowsRemoved.length===0,"No worker windows should be necessary");
-  // The real periodic age probe uses the existing temporary tab and the
-  // one reserved detail slot, never creates another tab or worker.
   probeMode="success";
-  state.lastSuccessfulSyncAt=Date.now()-2*60*60*1000-1000;
+  due();
   const withAge=await context.runSync("periodic");
   assert(withAge.ok&&withAge.age_scan_updated===1&&withAge.age_scan_remaining===0);
   assert.deepEqual(navigations,["https://www.vinted.pt/items/1"]);
-  assert.equal(tabsCreated.length,6);
-  assert.equal(tabsRemoved.length,6);
+  assert.equal(tabsCreated.length,5);
+  assert.equal(tabsRemoved.length,5);
   const uploaded=uploads.at(-1).listings[0];
   assert.equal(uploaded.listed_age_seconds,35*86400);
   assert.equal(uploaded.listed_age_source,"vinted_page_uploaded");
   assert.equal(state.vintedListingPageAgeCacheV2["1"].listed_age_seconds,35*86400);
 
   probeMode="challenge";
-  state.lastSuccessfulSyncAt=Date.now()-2*60*60*1000-1000;
+  due();
   const challenged=await context.runSync("periodic");
   assert(challenged.ok&&challenged.age_scan_failed===1&&challenged.page_cooldown_until>Date.now()+23*60*60*1000);
   const navCount=navigations.length;
   const paused=await context.runSync("periodic");
-  assert(paused.sync_skipped_for_api_cooldown&&navigations.length===navCount);
+  const manualPaused=await context.runSync("manual");
+  assert(paused.sync_skipped_for_api_cooldown&&manualPaused.sync_skipped_for_api_cooldown&&navigations.length===navCount);
   assert.equal(tabsCreated.length,tabsRemoved.length);
   console.log("Vinted bridge: unattended sync, bounded age probe and cooldown: ok");
 })().catch(error=>{console.error(error);process.exitCode=1;});
