@@ -4860,16 +4860,15 @@ function listingAgeSeconds(row) {
     row?.channel === "vinted"
     && !String(row?.listed_age_source || "").startsWith("vinted_page")
   ) return null;
-  const relative = Number(row?.listed_age_seconds);
+  if (row?.listed_age_seconds == null || row.listed_age_seconds === "") return null;
+  const relative = Number(row.listed_age_seconds);
   return Number.isFinite(relative) && relative >= 0 ? relative : null;
 }
 
 function listingAgeLabel(row) {
   const seconds = listingAgeSeconds(row);
   if (seconds == null) return "—";
-  if (!row.listed_at && row.listed_age_text && String(row.listed_age_source || "").startsWith("vinted_page")) {
-    return String(row.listed_age_text);
-  }
+  // The original Uploaded wording is evidence, not a live age label.
   const approximate = !row.listed_at && row.listed_age_seconds != null;
   if (seconds < 3600) {
     const minutes = Math.max(0, Math.floor(seconds / 60));
