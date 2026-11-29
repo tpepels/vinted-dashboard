@@ -318,6 +318,8 @@ def test_vinted_cooldown_and_dormant_age_job_are_not_reenabled():
     assert 'if(until>Date.now())' in background
     assert "sync_skipped_for_interval:true" in background
     assert "lastSuccessfulSyncAt" in background
+    assert "waitForStableSyncTab(created.id)" in background
+    assert "Date.now()-readySince>=3000" in background
     assert "if(lastAttempt>0&&Date.now()-lastAttempt<SYNC_INTERVAL_MS)" in background
     assert 'if(a.name===AGE_JOB_ALARM)return stopLegacyAgeScan();' in background
     assert 'reason==="periodic"' in background
