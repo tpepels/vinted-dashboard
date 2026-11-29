@@ -90,6 +90,8 @@ async function scenario(mode) {
         return response(200, { user: { id: "42", login: "seller" } });
       }
       if (pathname === "/api/v2/users/42") {
+        if(mode==="profile403")return response(403,{});
+        if(mode==="profile429")return response(429,{});
         return response(200, { user: { id: "42", login: "seller" } });
       }
       if (pathname === "/api/v2/users/42/items") {
@@ -266,6 +268,11 @@ function assert(condition, message) {
   assert(String(malformed.result.error).includes("unexpected inventory response"),
     "Unexpected response shapes must fail closed");
 
+  for(const mode of ["profile403","profile429"]){
+    const denied=await scenario(mode);
+    assert(!denied.result.ok&&denied.result.access_blocked,"Profile denial must stop collection");
+    assert(denied.detailRequests===0&&denied.optionalRequests===0,"No optional requests after profile denial");
+  }
   const coreLimited = await scenario("core429");
   assert(coreLimited.result.ok === false, "Core inventory 429 should abort the sync");
   assert(String(coreLimited.result.error || "").includes("rate limited"),
