@@ -654,7 +654,7 @@ async function collectVintedData(reason="periodic"){
 
   const apiRateLimited=Boolean(detailSync.rate_limited||secondaryRateLimited||optionalRateLimited);
   traceBridge("snapshot.ready","listings="+listings.size+" orders="+orders.length+" rateLimited="+apiRateLimited);
-  return{collected_at:Date.now()/1000,inventory_complete:true,current_user:currentUser,listings:[...listings.values()],notifications,orders,market_results:[],age_scan_items:ageScanItems,detail_sync:{...detailSync,api_rate_limited:apiRateLimited,detail_endpoint_rate_limited:Boolean(detailSync.rate_limited),rate_limited:apiRateLimited,secondary_rate_limited:secondaryRateLimited,optional_rate_limited:optionalRateLimited}};
+  return{collected_at:Date.now()/1000,inventory_complete:true,current_user:currentUser,listings:[...listings.values()],notifications,orders,market_results:[],age_scan_items:ageScanItems,detail_sync:{...detailSync,api_rate_limited:apiRateLimited,detail_endpoint_rate_limited:Boolean(detailSync.rate_limited),rate_limited:apiRateLimited,secondary_rate_limited:secondaryRateLimited,optional_rate_limited:optionalRateLimited,optional_access_blocked:optionalAccessBlocked}};
 }
 
 
