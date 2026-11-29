@@ -663,7 +663,7 @@ async function runSync(reason="manual"){
       if(reason==="periodic"&&temporary!==null&&
         Number.isInteger(detailSync.attempted)&&detailSync.attempted<=2&&
         !detailSync.api_rate_limited&&!detailSync.rate_limited&&!detailSync.access_blocked&&
-        !detailSync.optional_rate_limited&&!detailSync.secondary_rate_limited){
+        !detailSync.optional_rate_limited&&!detailSync.optional_access_blocked&&!detailSync.secondary_rate_limited){
         try{probe=await probeScheduledListingAge(tab,tabUrl.origin,snapshot.listings)}
         catch(error){await logDiagnostic("ages.rendered.failed",String(error?.message||error),"warn")}
       }
@@ -688,8 +688,8 @@ async function runSync(reason="manual"){
         detail_rate_limited:detailRateLimited,
         api_rate_limited:apiRateLimited,
         api_cooldown_until:apiRateLimited?Date.now()+VINTED_ACCESS_COOLDOWN_MS:0,
-        vinted_cooldown_until:probe.blocked?Date.now()+VINTED_ACCESS_COOLDOWN_MS:0,
-        page_cooldown_until:probe.blocked?Date.now()+VINTED_ACCESS_COOLDOWN_MS:0,
+        vinted_cooldown_until:probe.blocked?Date.now()+VINTED_ACCESS_COOLDOWN_MS:Math.max(0,pageCooldownUntil>Date.now()?pageCooldownUntil:0),
+        page_cooldown_until:probe.blocked?Date.now()+VINTED_ACCESS_COOLDOWN_MS:Math.max(0,pageCooldownUntil>Date.now()?pageCooldownUntil:0),
         age_scan_running:ageJob.remaining>0,
         age_scan_remaining:ageJob.remaining,
         age_scan_scanned:probe.scanned,
