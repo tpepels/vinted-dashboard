@@ -7,6 +7,8 @@ const source = fs.readFileSync(
   "utf8",
 );
 
+const ageSource = fs.readFileSync(path.join(__dirname,"..","app","extension","vinted_age.js"),"utf8");
+
 function response(status, body) {
   return {
     ok: status >= 200 && status < 300,
@@ -32,6 +34,19 @@ async function scenario(mode) {
     price: { amount: "5.00", currency_code: "EUR" },
     url: "https://www.vinted.pt/items/" + (index + 1) + "-item",
   }));
+
+  if(["cachedComplete","cachedAge"].includes(mode)){
+    storage.vintedListingDetailCacheV4=Object.fromEntries(items.map(item=>[item.id,{
+      metadata:{description:"Cached description",category:"Books"},
+      image_urls:["https://images1.vinted.net/t/"+item.id+".jpg"],listed_at:null
+    }]));
+  }
+  if(mode==="cachedAge"){
+    storage.vintedListingPageAgeCacheV2=Object.fromEntries(items.map(item=>[item.id,{
+      listed_age_seconds:14*86400,listed_age_text:"2 weeks ago",
+      age_observed_at:Date.now()/1000-7*86400
+    }]));
+  }
 
   const context = {
     console,
@@ -106,6 +121,7 @@ async function scenario(mode) {
         if (mode === "detail403") return response(403, "");
         const item = {
           id, title:"Item " + id, description: "Description " + id,
+          ...(mode==="noAge"?{}:{created_at_ts:Math.floor(Date.now()/1000)-30*86400}),
           catalog_title: "Books",
           photos: [{ url: "https://images1.vinted.net/t/" + id + ".jpg" }],
         };
@@ -123,6 +139,7 @@ async function scenario(mode) {
   };
 
   vm.createContext(context);
+  vm.runInContext(ageSource, context, { filename: "vinted_age.js" });
   vm.runInContext(source, context, { filename: "content.js" });
   if (listeners.length !== 1) throw new Error("content listener not installed");
 
@@ -135,7 +152,7 @@ async function scenario(mode) {
   }
   const result=await collect();
   const firstIds=[...detailIds];
-  const second=(mode==="page404"||mode==="unrecognizedPage")?await collect():null;
+  const second=["page404","unrecognizedPage","cachedComplete","noAge"].includes(mode)?await collect():null;
   return {result,second,firstIds,detailIds,detailRequests,
     optionalRequests,currentRequestOptions,diagnosticEvents};
 }
@@ -167,6 +184,23 @@ function assert(condition, message) {
 
   assert(unlimited.result.snapshot.inventory_complete === true,
     "Success must explicitly confirm complete wardrobe pagination");
+  const cachedComplete=await scenario("cachedComplete");
+  assert(cachedComplete.firstIds.join(",")==="1,2,3"&&cachedComplete.detailIds.slice(3).join(",")==="4,5,6",
+    "Metadata cache must not suppress publication-age recovery or re-fetch known dates");
+  assert(cachedComplete.second.snapshot.listings.slice(0,6).every(row=>row.listed_at),
+    "Verified dates must survive subsequent inventory syncs");
+  const cachedAge=await scenario("cachedAge");
+  assert(cachedAge.detailRequests===0&&cachedAge.result.snapshot.listings.every(row=>
+    row.listed_age_seconds>=21*86400-1&&row.listed_age_source==="vinted_page_cache"),
+    "Stored Vinted ages must advance without extra item-page requests");
+  const noAge=await scenario("noAge");
+  assert(noAge.result.snapshot.detail_sync.pending===50&&noAge.result.snapshot.detail_sync.cooldown===3,
+    "Successful metadata without publication evidence must remain pending with a retry cooldown");
+  assert(noAge.detailIds.slice(3).join(",")==="4,5,6",
+    "Missing publication evidence must not starve other listings");
+  assert(noAge.result.snapshot.listings.every(row=>row.listed_at==null&&row.listed_age_seconds==null),
+    "Unknown age must never be replaced by collection time");
+
   const multipage = await scenario("multiPage");
   assert(multipage.result.ok === true && multipage.result.snapshot.listings.length === 202,
     "All wardrobe pages must be collected without duplicates");
