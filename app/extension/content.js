@@ -3,10 +3,10 @@ if (globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ === 14) return;
 globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ = 14;
 const BRIDGE_CONTENT_PROTOCOL=14;
 // Diagnostic events contain only step names, counts and errors, never account data.
-function traceBridge(stage,detail="",level="info"){
+function traceBridge(stage,detail="",level="info",metadata={}){
   try{
     const pending=chrome.runtime.sendMessage({
-      type:"bridge-diagnostic-event",stage,detail:String(detail||"").slice(0,600),level,
+      type:"bridge-diagnostic-event",stage,detail:String(detail||"").slice(0,600),level,...metadata,
     });
     if(pending&&typeof pending.catch==="function")pending.catch(()=>{});
   }catch{}
@@ -690,9 +690,11 @@ function startCollection(reason,id){
     job.result={ok:true,snapshot};
     job.status="done";
   }).catch(error=>{
-    traceBridge("collect.failed",error?.stack||error?.message||error,"error");
     job.result={ok:false,error:error instanceof Error?error.message:String(error),
       rate_limited:isRateLimitError(error),access_blocked:isAccessError(error)};
+    traceBridge("collect.failed",error?.stack||error?.message||error,"error",{
+      job_id:job.id,rate_limited:job.result.rate_limited,access_blocked:job.result.access_blocked,
+    });
     job.status="done";
   });
   return {ok:true,started:true};
