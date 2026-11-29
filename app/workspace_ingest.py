@@ -377,19 +377,23 @@ def _listing_item(
     incoming_listed_at = _exact_vinted_iso(row.get("listed_at"))
     existing_listed_at = _exact_vinted_iso(existing_extra.get("listed_at"))
     page_age_bridge = _version_at_least(extension_version, (2, 7, 0))
-    listed_at = (
-        incoming_listed_at
-        if page_age_bridge
-        else (incoming_listed_at or existing_listed_at)
+    # A later partial detail sync must not erase a previously verified
+    # publication timestamp. Do not retain the ambiguous legacy "vinted"
+    # source: it could have been populated from a first-seen fallback.
+    existing_source = str(existing_extra.get("listed_at_source") or "").strip()
+    trusted_exact_sources = {
+        "list", "vinted_page", "vinted_exact_cache", "vinted_detail_cache",
+    }
+    keep_existing_exact = bool(
+        existing_listed_at and (
+            not page_age_bridge or existing_source in trusted_exact_sources
+        )
     )
+    listed_at = incoming_listed_at or (existing_listed_at if keep_existing_exact else None)
     listed_at_source = (
         str(row.get("listed_at_source") or "vinted")
         if incoming_listed_at
-        else (
-            str(existing_extra.get("listed_at_source") or "vinted")
-            if existing_listed_at and not page_age_bridge
-            else None
-        )
+        else ((existing_source or "vinted") if keep_existing_exact else None)
     )
     incoming_age_seconds = _relative_vinted_age_seconds(row.get("listed_age_seconds"))
     incoming_age_source = str(row.get("listed_age_source") or "").strip() or None
