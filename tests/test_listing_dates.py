@@ -601,3 +601,24 @@ def test_bridge_can_incrementally_write_rendered_uploaded_ages(monkeypatch):
     assert row["listed_age_source"] == "vinted_page_uploaded"
     assert row["listed_age_text"] == "5 weeks ago"
     assert row["listed_age_seconds"] >= 5 * 7 * 86400
+
+
+def test_verified_vinted_publication_date_survives_missing_sync_evidence():
+    workspace_id = _workspace("verified-age-survives")
+    published = NOW - timedelta(days=65)
+    original = _snapshot(listed_at=published.isoformat(), collected_at=NOW)
+    original["listings"][0]["listed_at_source"] = "vinted_page"
+    record_workspace_snapshot(workspace_id, original, extension_version="3.4.17")
+
+    subsequent = _snapshot(listed_at=None, collected_at=NOW + timedelta(hours=2))
+    record_workspace_snapshot(workspace_id, subsequent, extension_version="3.4.17")
+
+    with db.session_scope() as session:
+        listing = session.execute(
+            select(models.ChannelListing).where(
+                models.ChannelListing.workspace_id == workspace_id,
+                models.ChannelListing.external_id == "V-DATE-1",
+            )
+        ).scalar_one()
+        assert datetime.fromisoformat(listing.extra["listed_at"]) == published
+        assert listing.extra["listed_at_source"] == "vinted_page"
