@@ -86,6 +86,22 @@ function allowedVintedOrigin(raw){
     return allowed?url.origin:null;
   }catch{return null}
 }
+// A first "complete" can precede Vinted's client-side authentication redirect.
+async function waitForStableSyncTab(tabId,timeout=30000){
+  const deadline=Date.now()+timeout;
+  let readySince=null,lastUrl=null;
+  while(Date.now()<deadline){
+    const tab=await chrome.tabs.get(tabId);
+    const url=String(tab.url||"");
+    if(tab.status==="complete"&&!tab.pendingUrl&&allowedVintedOrigin(url)){
+      if(url!==lastUrl||readySince===null)readySince=Date.now();
+      if(Date.now()-readySince>=3000)return tab;
+    }else readySince=null;
+    lastUrl=url;
+    await sleep(300);
+  }
+  throw new Error("Vinted tab did not settle after navigation. No inventory request was made.");
+}
 async function createSyncTab(){
   const data=await chrome.storage.local.get(["vintedOrigin","vintedAccountId"]);
   const origin=allowedVintedOrigin(data?.vintedOrigin)||"https://www.vinted.pt";
@@ -94,7 +110,7 @@ async function createSyncTab(){
   const created=await chrome.tabs.create({url:origin+path,active:false});
   if(created?.id==null)throw new Error("Chrome could not open a Vinted tab for this update.");
   try{
-    return{tab:await waitForTab(created.id,30000),temporary:true};
+    return{tab:await waitForStableSyncTab(created.id),temporary:true};
   }catch(error){
     // Never leave an unsuccessful temporary navigation behind.
     try{await chrome.tabs.remove(created.id)}catch{}
@@ -146,7 +162,7 @@ async function ensureCurrentContentScript(tab,reason="periodic",temporary=false)
     await chrome.tabs.reload(tab.id);
     // Allow Chrome to enter the loading state before polling for completion.
     await sleep(300);
-    const reloaded=await waitForTab(tab.id,30000);
+    const reloaded=temporary?await waitForStableSyncTab(tab.id):await waitForTab(tab.id,30000);
     return await probeCurrentContentScript(reloaded);
   }
 }
@@ -155,7 +171,7 @@ async function collectFromVintedTab(tab,reason){
   // taken about 25 seconds. Each IPC request now returns immediately; the
   // actual scrape continues once in the content script and can be polled.
   const jobId=String(Date.now())+"-"+String(Math.random()).slice(2);
-  activeCollectionContext={tabId:tab.id,reportedFailure:null};
+  activeCollectionContext={tabId:tab.id,jobId,reportedFailure:null};
   await logDiagnostic("collect.start","tab="+tab.id+" job="+jobId+" reason="+reason);
   let started;
   try{
@@ -170,7 +186,7 @@ async function collectFromVintedTab(tab,reason){
     await sleep(1200);
     let response;
     try{
-      response=await message(tab.id,{type:"collect-vinted-result",job_id:jobId});
+      response=await chrome.tabs.sendMessage(tab.id,{type:"collect-vinted-result",job_id:jobId});
     }catch(error){
       await logDiagnostic("collect.poll.channel.error",error?.stack||error?.message||error,"error");
       // Never restart after losing a port: a second scrape doubles requests.
@@ -179,8 +195,8 @@ async function collectFromVintedTab(tab,reason){
       const reported=activeCollectionContext?.tabId===tab.id
         ? activeCollectionContext.reportedFailure:null;
       if(reported){
-        await logDiagnostic("collect.reported.failure",reported,"error");
-        throw new Error(reported+" (Vinted tab connection also closed.)");
+        await logDiagnostic("collect.reported.failure",reported.error,"error");
+        return {...reported,ok:false,error:reported.error+" (Vinted tab connection also closed.)"};
       }
       throw new Error("Vinted collection connection was interrupted: "+String(error?.message||error));
     }
@@ -191,6 +207,11 @@ async function collectFromVintedTab(tab,reason){
         const location=new URL(String(live?.url||""));
         await logDiagnostic("collect.context.lost","tab="+tab.id+" path="+location.pathname+" status="+live?.status,"error");
       }catch(error){await logDiagnostic("collect.context.lost","tab missing: "+String(error?.message||error),"error")}
+      const reported=activeCollectionContext?.tabId===tab.id?activeCollectionContext.reportedFailure:null;
+      if(reported){
+        await logDiagnostic("collect.reported.failure",reported.error,"error");
+        return {...reported,ok:false,error:reported.error+" (Vinted tab reloaded during collection.)"};
+      }
     }
     await logDiagnostic(response?.ok?"collect.reply.ok":"collect.reply.error",
       response?.ok?"Snapshot received":response?.error||"Empty reply",
@@ -768,10 +789,12 @@ chrome.runtime.onMessage.addListener((msg,_sender,sendResponse)=>{
     if(msg?.type==="diagnostics-clear"){await clearDiagnostics();return sendResponse({ok:true})}
     if(msg?.type==="bridge-diagnostic-event"){
       if(allowedVintedOrigin(_sender?.tab?.url)){
-        if(msg.stage==="collect.failed"&&activeCollectionContext?.tabId===_sender?.tab?.id){
+        if(msg.stage==="collect.failed"&&activeCollectionContext?.tabId===_sender?.tab?.id&&(!msg.job_id||msg.job_id===activeCollectionContext.jobId)){
           // Only accept failure metadata from the exact tab being collected.
-          activeCollectionContext.reportedFailure=
-            safeDiagnosticText(String(msg.detail||"").split("\n")[0].replace(/^Error:\s*/,"")).slice(0,400);
+          const error=safeDiagnosticText(String(msg.detail||"").split("\n")[0].replace(/^Error:\s*/,"")).slice(0,400);
+          const rate_limited=Boolean(msg.rate_limited)||/rate limit|too many requests|HTTP 429/i.test(error);
+          const access_blocked=Boolean(msg.access_blocked)||rate_limited||/HTTP 40[13]|challeng|access denied|forbidden/i.test(error);
+          activeCollectionContext.reportedFailure={error,rate_limited,access_blocked};
         }
         await logDiagnostic("vinted."+String(msg.stage||"step"),msg.detail||"",msg.level==="error"?"error":"info");
       }
