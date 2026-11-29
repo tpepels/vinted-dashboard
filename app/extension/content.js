@@ -43,10 +43,10 @@ function ageObservation(age){
 // Only use a dedicated Uploaded label and its adjacent value. Never infer
 // publication age from arbitrary text elsewhere in the item page.
 function explicitUploadedAge(doc){
-  if(!doc?.body?.querySelectorAll||!VintedAge.normalize)return null;
+  if(!doc?.body||!VintedAge.normalize)return null;
   const labels=/^(uploaded|carregado|publicado|subido|televerse|mis en ligne|caricato|hochgeladen|geupload|dodano):?$/;
   const normalize=VintedAge.normalize;
-  for(const node of doc.body.querySelectorAll("span,div,dt,th,td,p,label")){
+  for(const node of (doc.body.querySelectorAll?.("span,div,dt,dd,th,td,p,label")||[])){
     const label=normalize(node.textContent);
     if(!labels.test(label))continue;
     const parent=node.parentElement;
@@ -58,6 +58,15 @@ function explicitUploadedAge(doc){
       const age=VintedAge.fromUploadedText?.(label+" "+value);
       if(age&&[age.text,age.text+" fa",age.text+" geleden",age.text+" temu"].includes(value))return age;
     }
+  }
+  // Rendered pages can put the label and value on separate visual lines.
+  // A bare relative phrase elsewhere in the document is never sufficient.
+  const lines=String(doc.body.innerText||"").split(/\n/).map(normalize).filter(Boolean);
+  for(let i=0;i<lines.length-1;i++){
+    if(!labels.test(lines[i]))continue;
+    const value=lines[i+1].replace(/^(ha|il y a|vor|hace|circa)\s+/,"");
+    const age=VintedAge.fromUploadedText?.(lines[i]+" "+value);
+    if(age&&[age.text,age.text+" fa",age.text+" geleden",age.text+" temu"].includes(value))return age;
   }
   return null;
 }
@@ -398,10 +407,13 @@ async function enrichListingDetails(listings,reason="periodic"){
     }
     missing.push(row);
   }
+  // Scheduled checks reserve one of the existing three detail slots for a
+  // rendered item if any publication age remains unknown.
+  const reserveRendered=reason==="periodic"&&eligible.some(row=>!hasListingAge(row));
   const queue=missing.filter(row=>{
     const attempt=retries[row.id];
     return !attempt||Number(attempt.next_retry_at||0)<=now;
-  }).slice(0,3);
+  }).slice(0,reserveRendered?2:3);
   let enriched=0,rateLimited=false,accessBlocked=false,failures=0;
   for(const [index,row] of queue.entries()){
     try{
@@ -725,7 +737,7 @@ chrome.runtime.onMessage.addListener((message,_sender,sendResponse)=>{
     const access=renderedPageAccessState();
     const currentId=location.pathname.match(/\/items\/(\d+)/)?.[1]||null;
     const age=!access.rate_limited&&!access.challenged&&currentId&&String(currentId)===String(message.item_id)
-      ? VintedAge.fromRenderedDocument(document)
+      ? explicitUploadedAge(document)
       : null;
     sendResponse({ok:true,age,...access});
   }
