@@ -58,15 +58,18 @@ async function scenario(mode, reason = "manual", lastAttempt = 0) {
           return {ok:true,started:true};
         }
         if(payload.type==="collect-vinted-result"){
-          if(mode==="reported401"||mode==="foreign401"){
+          if(["reported401","foreign401","reloaded401","foreignJob401"].includes(mode)){
             // The content script reports the API error, then Chrome navigates
             // its tab to an error page and drops the polling port.
             await new Promise(resolve=>onMessage({
               type:"bridge-diagnostic-event",
               stage:"collect.failed",
+              job_id:mode==="foreignJob401"?"old-job":payload.job_id,
+              access_blocked:true,
               detail:"Error: Vinted refused the inventory API request (HTTP 401) for /api/v2/users/current.\n    at fetchJson",
               level:"error",
             },{tab:{id:mode==="foreign401"?999:id,url:"https://www.vinted.pt/member/42"}},resolve));
+            if(mode==="reloaded401"||mode==="foreignJob401")return {ok:false,error:"Vinted collection lost its context (tab reloaded or replaced). No data was uploaded."};
             throw Error("Frame with ID 0 is showing error page");
           }
           if(["recover","periodic-lost","double-lost"].includes(mode))throw Error(LOST);
@@ -145,6 +148,16 @@ async function scenario(mode, reason = "manual", lastAttempt = 0) {
   assert.equal(preserved.sentToDashboard,0,"Never upload a partial inventory after a 401");
   assert.equal(preserved.collections,1,"A collection failure must not trigger another attempt");
   assert.equal(preserved.closedWorkers,1,"The temporary tab must be closed");
+
+  assert(preserved.result.api_cooldown_until>Date.now()+23*60*60*1000);
+  const reloaded=await scenario("reloaded401","periodic",0);
+  assert.match(reloaded.result.error,/HTTP 401/);
+  assert(reloaded.result.api_cooldown_until>Date.now()+23*60*60*1000);
+  assert.equal(reloaded.collections,1);
+  assert.equal(reloaded.sentToDashboard,0);
+  const wrongJob=await scenario("foreignJob401","periodic",0);
+  assert.doesNotMatch(wrongJob.result.error,/HTTP 401/);
+  assert.equal(wrongJob.result.api_cooldown_until,0);
 
   const foreign=await scenario("foreign401","periodic",0);
   assert.doesNotMatch(foreign.result.error,/HTTP 401/,
