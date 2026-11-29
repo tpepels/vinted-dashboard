@@ -17,6 +17,50 @@ function nameOf(v){if(v&&typeof v==="object")v=first(v,"login","username","name"
 function money(v){let currency="EUR";if(v&&typeof v==="object"){currency=String(first(v,"currency_code","currency","code")||"EUR");v=first(v,"amount","value","price")}if(v==null||v==="")return [null,currency];const n=Number.parseFloat(String(v).replace("€","").replaceAll(" ","").replace(",","."));return [Number.isFinite(n)?Math.round(n*100):null,currency]}
 function stamp(v){if(v==null||v==="")return null;const t=String(v).trim();if(/^\d+(?:\.\d+)?$/.test(t)){let n=Number(t);if(n<1e11)n*=1000;const d=new Date(n);if(!Number.isNaN(d.getTime()))return d.toISOString()}return String(v)}
 function exactStamp(v){const normalized=stamp(v);if(!normalized)return null;const d=new Date(normalized);return Number.isNaN(d.getTime())?null:d.toISOString()}
+function listingTimestamp(raw){
+  for(const key of ["created_at_ts","created_timestamp_ts","uploaded_ts","upload_date_dte"]){
+    const value=exactStamp(raw?.[key]);
+    if(value)return value;
+  }
+  return null;
+}
+function hasListingAge(row){
+  return Boolean(row.listed_at)||(row.listed_age_seconds!=null
+    &&String(row.listed_age_source||"").startsWith("vinted_page"));
+}
+function applyPageAge(row,cached,source){
+  if(row.listed_at||!cached)return;
+  const age=VintedAge.advanceCached(cached);
+  if(age==null)return;
+  row.listed_age_seconds=age;
+  row.listed_age_source=source;
+  row.listed_age_text=cached.listed_age_text||null;
+}
+function ageObservation(age){
+  return {listed_age_seconds:age.seconds,listed_age_text:age.text||null,
+    age_observed_at:Date.now()/1000};
+}
+// Only use a dedicated Uploaded label and its adjacent value. Never infer
+// publication age from arbitrary text elsewhere in the item page.
+function explicitUploadedAge(doc){
+  if(!doc?.body?.querySelectorAll||!VintedAge.normalize)return null;
+  const labels=/^(uploaded|carregado|publicado|subido|televerse|mis en ligne|caricato|hochgeladen|geupload|dodano):?$/;
+  const normalize=VintedAge.normalize;
+  for(const node of doc.body.querySelectorAll("span,div,dt,th,td,p,label")){
+    const label=normalize(node.textContent);
+    if(!labels.test(label))continue;
+    const parent=node.parentElement;
+    const candidates=[node.nextElementSibling?.textContent,
+      normalize(parent?.textContent)===label?parent?.nextElementSibling?.textContent:null,
+      normalize(parent?.textContent).startsWith(label+" ")?normalize(parent.textContent).slice(label.length).trim():null];
+    for(const candidate of candidates){
+      const value=normalize(candidate).replace(/^(ha|il y a|vor|hace|circa)\s+/,"");
+      const age=VintedAge.fromUploadedText?.(label+" "+value);
+      if(age&&[age.text,age.text+" fa",age.text+" geleden",age.text+" temu"].includes(value))return age;
+    }
+  }
+  return null;
+}
 function metaText(v){if(v==null||v==="")return null;if(Array.isArray(v)){const values=v.map(metaText).filter(Boolean);return values.length?values.join(", "):null}if(typeof v==="object")v=first(v,"title","name","label","display_value","value","text");return v==null||v===""?null:String(v).trim()||null}
 function metaKey(v){return String(v||"").toLowerCase().replace(/[^a-z0-9]+/g,"")}
 function attributeValue(raw,...names){const wanted=new Set(names.map(metaKey));for(const [key,value] of Object.entries(raw||{})){if(wanted.has(metaKey(key))){const text=metaText(value);if(text)return text}}for(const group of[first(raw,"attributes","item_attributes","details","item_details"),first(raw,"item","product")]){if(!group)continue;if(Array.isArray(group)){for(const entry of group){if(!entry||typeof entry!=="object")continue;const key=first(entry,"code","key","name","title","label","type");if(!wanted.has(metaKey(key)))continue;const text=metaText(first(entry,"value","value_name","display_value","selected_value","title","name","label"));if(text)return text}}else if(typeof group==="object"){for(const [key,value] of Object.entries(group)){if(wanted.has(metaKey(key))){const text=metaText(value);if(text)return text}}}}return null}
@@ -40,7 +84,7 @@ function imageUrls(raw){const rows=[];for(const group of[first(raw,"photos","ite
 function listFrom(payload,keys){if(Array.isArray(payload))return payload;if(!payload||typeof payload!=="object")return[];for(const k of keys)if(Array.isArray(payload[k]))return payload[k];const d=payload.data;if(Array.isArray(d))return d;if(d&&typeof d==="object")for(const k of keys)if(Array.isArray(d[k]))return d[k];return[]}
 function closed(v){const s=String(v||"").toLowerCase().replaceAll("-","_").replaceAll(" ","_");return["cancelled","canceled","completed","complete","closed","finished","refunded","failed"].some(x=>s.includes(x))}
 function listingStatus(raw,forced){if(raw?.is_reserved)return"reserved";if(raw?.is_hidden)return"hidden";if(raw?.is_draft)return"draft";if(raw?.is_closed||raw?.is_sold)return"sold";if(forced)return forced==="closed"?"sold":forced;const s=String(first(raw,"state","item_status","listing_status")||"").toLowerCase();return["sold","reserved","hidden","draft"].includes(s)?s:"active"}
-function listingRow(raw,forced){const [price,currency]=money(first(raw,"price","total_item_price","item_price"));const itemId=idOf(first(raw,"id","item_id"));let url=first(raw,"url","web_url");if(url)url=new URL(String(url),location.origin).href;else if(itemId)url=`${location.origin}/items/${itemId}`;const listedAt=exactStamp(first(raw,"created_at_ts","created_timestamp_ts","uploaded_ts","upload_date_dte"));const images=imageUrls(raw);return{id:itemId,title:String(first(raw,"title","name")||"Untitled"),price_cents:price,currency,status:listingStatus(raw,forced),vinted_url:url||null,image_url:images[0]||null,image_urls:images,listed_at:listedAt,listed_at_source:listedAt?"list":null,listed_age_seconds:null,listed_age_source:null,listed_age_text:null,favourites:first(raw,"favourite_count","favorites_count","favourites_count"),views:first(raw,"view_count","views_count"),metadata:listingMetadata(raw)}}
+function listingRow(raw,forced){const [price,currency]=money(first(raw,"price","total_item_price","item_price"));const itemId=idOf(first(raw,"id","item_id"));let url=first(raw,"url","web_url");if(url)url=new URL(String(url),location.origin).href;else if(itemId)url=`${location.origin}/items/${itemId}`;const listedAt=listingTimestamp(raw);const images=imageUrls(raw);return{id:itemId,title:String(first(raw,"title","name")||"Untitled"),price_cents:price,currency,status:listingStatus(raw,forced),vinted_url:url||null,image_url:images[0]||null,image_urls:images,listed_at:listedAt,listed_at_source:listedAt?"list":null,listed_age_seconds:null,listed_age_source:null,listed_age_text:null,favourites:first(raw,"favourite_count","favorites_count","favourites_count"),views:first(raw,"view_count","views_count"),metadata:listingMetadata(raw)}}
 function orderQuantity(raw){
   // Only accept explicit item counts or actual bundle item arrays.
   // Avoid inferring from a single product field: bundles may have a cover item.
@@ -244,7 +288,7 @@ function itemPageData(html,id){
   }
   let metadata=chosen?listingMetadata(chosen):{};
   let images=chosen?imageUrls(chosen):[];
-  let created=chosen?exactStamp(first(chosen,"created_at_ts","created_timestamp_ts","uploaded_ts","upload_date_dte")):null;
+  let created=chosen?listingTimestamp(chosen):null;
   if(product){
     if(!metadata.description&&typeof product.description==="string")
       metadata.description=product.description.slice(0,2000);
@@ -262,7 +306,12 @@ function itemPageData(html,id){
     if(!source)source="json_ld";
   }
   if(!source||(!Object.keys(metadata).length&&!images.length&&!created))return null;
-  return {metadata,images,created,source};
+  let age=null;
+  // Reuse the already downloaded item response, with no extra Vinted request.
+  if(!created&&typeof DOMParser!=="undefined"){
+    try{age=explicitUploadedAge(new DOMParser().parseFromString(html,"text/html"))}catch{}
+  }
+  return {metadata,images,created,source,age};
 }
 async function fetchItemPage(row){
   const numericId=String(row.id||"");
@@ -295,6 +344,11 @@ async function fetchItemPage(row){
     error.detailReason="http_"+status;
     throw error;
   }
+  if(response.url){
+    const finalUrl=new URL(response.url,location.origin);
+    if(finalUrl.origin!==location.origin||!new RegExp("^/items/"+numericId+"(?:-|$)").test(finalUrl.pathname))
+      throw Object.assign(new Error("Vinted item page redirected away from the requested listing"),{detailReason:"wrong_item"});
+  }
   const body=await response.text();
   const detail=itemPageData(body,numericId);
   if(!detail)throw Object.assign(new Error("No item metadata in Vinted page"),{detailReason:"unrecognized_page"});
@@ -316,6 +370,7 @@ async function enrichListingDetails(listings,reason="periodic"){
       const exact=exactStamp(cached.listed_at);
       if(exact){row.listed_at=exact;row.listed_at_source="vinted_detail_cache"}
     }
+    if(!hasListingAge(row))applyPageAge(row,cached.age,"vinted_page_cache");
   }
   function needsDetail(row){
     const metadata=row.metadata||{};
@@ -328,13 +383,15 @@ async function enrichListingDetails(listings,reason="periodic"){
     const cached=cache[row.id];
     if(cached&&typeof cached==="object"){
       applyCached(row,cached);
+      if(!hasListingAge(row))missing.push(row);
       continue;
     }
-    if(!needsDetail(row)){
+    if(!needsDetail(row)&&hasListingAge(row)){
       cache[row.id]={
         metadata:{...(row.metadata||{})},
         image_urls:Array.isArray(row.image_urls)?row.image_urls.filter(Boolean):[],
         listed_at:exactStamp(row.listed_at)||null,
+        age:null,
       };
       changed=true;
       continue;
@@ -352,13 +409,21 @@ async function enrichListingDetails(listings,reason="periodic"){
       row.metadata={...detail.metadata,...(row.metadata||{})};
       if(detail.images.length){row.image_urls=detail.images;row.image_url=detail.images[0]}
       if(detail.created&&!row.listed_at){row.listed_at=detail.created;row.listed_at_source="vinted_page"}
+      const observation=detail.age?ageObservation(detail.age):null;
+      if(observation&&!hasListingAge(row))applyPageAge(row,observation,"vinted_page_uploaded");
       cache[row.id]={
-        metadata:detail.metadata,
-        image_urls:detail.images.slice(0,20),
-        listed_at:detail.created||null,
+        metadata:{...(cache[row.id]?.metadata||{}),...detail.metadata},
+        image_urls:detail.images.length?detail.images.slice(0,20):(cache[row.id]?.image_urls||[]),
+        listed_at:exactStamp(row.listed_at)||null,
+        age:observation||cache[row.id]?.age||null,
       };
       changed=true;
-      if(retries[row.id]){delete retries[row.id];retryChanged=true}
+      if(!hasListingAge(row)){
+        // A page can provide good metadata but no publication evidence.
+        // Defer it so unknown ages cannot starve later listings.
+        retries[row.id]={failures:0,next_retry_at:Date.now()+168*3600000,reason:"missing_upload_age"};
+        retryChanged=true;
+      }else if(retries[row.id]){delete retries[row.id];retryChanged=true}
       enriched++;
       traceBridge("details.item.ok","attempt="+(index+1)+" source="+detail.source);
     }catch(error){
@@ -397,11 +462,11 @@ async function enrichListingDetails(listings,reason="periodic"){
       await chrome.storage.local.set(data);
     }catch{}
   }
-  const pending=Math.max(0,missing.length-enriched);
+  const pending=missing.filter(row=>!hasListingAge(row)||!cache[row.id]).length;
   // Only failed requests with a future retry deadline are cooling down.
   // Items waiting for the three-per-sync budget are pending but NOT blocked.
   const cooldown=missing.filter(row=>
-    !cache[row.id]&&Number(retries[row.id]?.next_retry_at||0)>Date.now()
+    (!hasListingAge(row)||!cache[row.id])&&Number(retries[row.id]?.next_retry_at||0)>Date.now()
   ).length;
   return {
     enriched,attempted:queue.length,failed:failures,
@@ -519,14 +584,33 @@ async function collectVintedData(reason="periodic"){
   // Save the account identifier locally so subsequent unattended checks can
   // use the stable profile URL instead of the redirecting Vinted homepage.
   try{await chrome.storage.local.set({vintedAccountId:userId})}catch{}
+  // Restore previously observed exact and relative publication evidence even
+  // when all other listing metadata was already cached.
+  await enrichListingDates(listings);
+  const visibleId=location.pathname.match(/^\/items\/(\d+)(?:-|$)/)?.[1];
+  const visibleRow=visibleId?listings.get(visibleId):null;
+  if(visibleRow&&!visibleRow.listed_at&&typeof document!=="undefined"){
+    const access=renderedPageAccessState();
+    const age=!access.rate_limited&&!access.challenged?explicitUploadedAge(document):null;
+    if(age){
+      const observation=ageObservation(age);
+      applyPageAge(visibleRow,observation,"vinted_page_uploaded");
+      try{
+        const stored=await chrome.storage.local.get([LISTING_PAGE_AGE_CACHE_KEY]);
+        const cache=stored[LISTING_PAGE_AGE_CACHE_KEY]||{};
+        cache[visibleId]=observation;
+        await chrome.storage.local.set({[LISTING_PAGE_AGE_CACHE_KEY]:cache});
+      }catch{}
+    }
+  }
   const detailEligible=[...listings.values()].filter(row=>row?.id&&["active","reserved","hidden","draft"].includes(String(row.status||"active"))).length;
   const detailSync=secondaryAccessBlocked
     ? {enriched:0,attempted:0,pending:detailEligible,deferred:detailEligible,rate_limited:secondaryRateLimited,access_blocked:true}
     : await enrichListingDetails(listings,reason);
   traceBridge("details.done","enriched="+detailSync.enriched+" attempted="+detailSync.attempted+" failed="+(detailSync.failed||0)+" pending="+detailSync.pending+" cooldown="+(detailSync.cooldown||0)+" blocked="+Boolean(detailSync.access_blocked));
-  // Historical multi-tab page-age scans are disabled; cached values may
-  // still be used locally without opening Vinted pages.
+  // No separate age-page sweep: publication evidence travels in the normal snapshot.
   const ageScanItems=[];
+  traceBridge("ages.coverage","known="+[...listings.values()].filter(hasListingAge).length+" total="+listings.size);
 
   let notifications=[];
   const orders=[];
