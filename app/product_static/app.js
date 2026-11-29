@@ -4850,7 +4850,9 @@ function duplicateInfo(rows) {
 }
 
 function listingDisplayDate(row) {
-  return row.listed_at || null;
+  const source = String(row?.listed_at_source || "").toLowerCase();
+  if (["first_seen", "first_seen_at", "first-seen", "first observed"].includes(source)) return null;
+  return row?.listed_at || null;
 }
 
 function listingAgeSeconds(row) {
@@ -4869,7 +4871,7 @@ function listingAgeLabel(row) {
   const seconds = listingAgeSeconds(row);
   if (seconds == null) return "—";
   // The original Uploaded wording is evidence, not a live age label.
-  const approximate = !row.listed_at && row.listed_age_seconds != null;
+  const approximate = !listingDisplayDate(row) && row.listed_age_seconds != null;
   if (seconds < 3600) {
     const minutes = Math.max(0, Math.floor(seconds / 60));
     return (approximate ? "≈ " : "") + (minutes < 1 ? "<1 min" : minutes + " min");
@@ -4883,7 +4885,8 @@ function listingAgeLabel(row) {
 }
 
 function listingShownDate(row) {
-  if (row.listed_at) return { text: dateOnly(row.listed_at), approximate: false };
+  const date = listingDisplayDate(row);
+  if (date) return { text: dateOnly(date), approximate: false };
   const seconds = listingAgeSeconds(row);
   if (seconds == null) return { text: "—", approximate: false };
   return {
