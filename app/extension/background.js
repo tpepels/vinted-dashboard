@@ -572,15 +572,17 @@ async function pair(code){const response=await fetch(API_ORIGIN+"/api/extension/
 async function unpair(){await stopLegacyAgeScan();await chrome.storage.local.remove(["bridgeToken","bridgeWorkspace","syncStatus","manualSyncProgress","vintedAccountId","vintedOrigin","lastSyncAttemptAt","lastSuccessfulSyncAt",AGE_CACHE_KEY,AGE_FAILURES_KEY,AGE_JOB_KEY])}
 async function connectionStatus(){
   const data=await stored();
-  const progress=(await chrome.storage.local.get(["manualSyncProgress"])).manualSyncProgress;
+  const local=await chrome.storage.local.get(["manualSyncProgress","lastSyncAttemptAt","lastSuccessfulSyncAt"]);
+  const progress=local.manualSyncProgress;
+  const next_sync_at=Math.max(Number(local.lastSyncAttemptAt||0),Number(local.lastSuccessfulSyncAt||0))+SYNC_INTERVAL_MS;
   const tabs=await chrome.tabs.query({url:VINTED_PATTERNS}).catch(()=>[]);
   const vinted_tab_open=tabs.some(tab=>tab?.id!=null);
-  if(!data.bridgeToken)return{paired:false,status:data.syncStatus||null,apiOrigin:API_ORIGIN,vinted_tab_open,manualSyncProgress:progress};
+  if(!data.bridgeToken)return{paired:false,status:data.syncStatus||null,apiOrigin:API_ORIGIN,vinted_tab_open,manualSyncProgress:progress,next_sync_at};
   try{
     const remote=await api("/api/extension/status");
-    return{paired:true,workspace:data.bridgeWorkspace,remote,status:data.syncStatus||null,apiOrigin:API_ORIGIN,vinted_tab_open,manualSyncProgress:progress};
+    return{paired:true,workspace:data.bridgeWorkspace,remote,status:data.syncStatus||null,apiOrigin:API_ORIGIN,vinted_tab_open,manualSyncProgress:progress,next_sync_at};
   }catch(error){
-    return{paired:true,workspace:data.bridgeWorkspace,status:data.syncStatus||null,error:error instanceof Error?error.message:String(error),apiOrigin:API_ORIGIN,vinted_tab_open,manualSyncProgress:progress};
+    return{paired:true,workspace:data.bridgeWorkspace,status:data.syncStatus||null,error:error instanceof Error?error.message:String(error),apiOrigin:API_ORIGIN,vinted_tab_open,manualSyncProgress:progress,next_sync_at};
   }
 }
 // Every trigger shares the same in-flight promise and persisted attempt gate.
