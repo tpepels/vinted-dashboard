@@ -77,8 +77,9 @@ vm.createContext(ctx);
     api_cooldown_until:Date.now()+60*60*1000,
   }};
   await ctx.refresh();
-  assert.match(elements["#status"].textContent, /Automatic checks paused until/);
-  assert.match(elements["#detail-info"].textContent, /Manual checks remain available/);
+  assert.match(elements["#status"].textContent, /All checks paused until/);
+  assert.match(elements["#detail-info"].textContent, /All checks are paused until/);
+  assert.equal(elements["#sync"].disabled,true);
   response = {paired:true,vinted_tab_open:false,workspace:"Personal Workspace",status:{
     ok:true,at:"2026-10-12T10:28:20Z",listings:280,
   }};
