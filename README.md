@@ -164,7 +164,7 @@ the current extension folder in place, and remembers the folder for next time:
 ```bash
 # First update: specify the folder ALREADY loaded in Chrome:
 python scripts/update_chrome_bridge.py \
-  ~/Downloads/reseller-dashboard-chrome-bridge-v3.4.17.zip \
+  ~/Downloads/reseller-dashboard-chrome-bridge-v3.4.18.zip \
   --extension-dir /path/to/your/current/extension
 
 # Later versions: only supply the new downloaded ZIP:
@@ -195,7 +195,7 @@ still syncs, detail enrichment stops for that pass, and optional API calls are
 skipped. If the core inventory endpoint itself remains rate-limited after
 backoff, the bridge aborts instead of sending a partial inventory snapshot.
 
-### Posting age (Chrome Bridge 3.4.17)
+### Posting age (Chrome Bridge 3.4.18)
 
 The bridge distinguishes actual Vinted publication timestamps, approximate
 ages read from an explicitly labelled `Uploaded` field, and the dashboard's
@@ -209,7 +209,7 @@ one of its three detail slots is reserved for a rendered item-page check in
 the same temporary sync tab; the user’s tabs are not navigated. No multi-tab
 worker, burst scan or extra sweep alarm is started. An unsuccessful age probe
 is deferred for at least 24 hours, and a page challenge or rate limit pauses
-automatic sync for 24 hours. A manual sync on an open own-item page can also
+all syncs for 24 hours. Manual and automatic attempts share a two-hour minimum interval, including failed attempts. A manual sync on an open own-item page can also
 read the visible Uploaded field without navigating the tab.
 
 Verified dates survive subsequent snapshots without publication evidence.
@@ -218,7 +218,7 @@ approximate elapsed ages. If Vinted provides neither reliable date nor age,
 the listing remains unknown and is retried within the bounded collection
 budget. Backfill is gradual, not an instant wardrobe-wide page scan.
 
-Bridge 3.4.17 uses content protocol 13; update the already installed extension
+Bridge 3.4.18 uses content protocol 14; update the already installed extension
 in place and reload it in Chrome to preserve the existing pairing. Age
 parsing is in `app/extension/vinted_age.js` and `content.js`; the bounded
 scheduled rendered check is in `background.js`.
