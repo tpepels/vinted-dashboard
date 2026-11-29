@@ -11,6 +11,9 @@ const tabsReloaded = [];
 const windowsRemoved = [];
 const tabsRemoved = [];
 let temporaryTab = null;
+let probeMode = "";
+const navigations = [];
+const uploads = [];
 let collectCount = 0;
 let blocked = false;
 let forbidden = false;
@@ -38,10 +41,16 @@ const chrome = {
       return temporaryTab;
     },
     async get(id){if(temporaryTab?.id===id)return temporaryTab;throw Error("Unknown tab");},
+    async update(id,args){assert.equal(id,temporaryTab?.id);navigations.push(args.url);temporaryTab={...temporaryTab,...args,status:"complete"};return temporaryTab;},
     async remove(id){tabsRemoved.push(id);temporaryTab=null;},
     async reload(id){tabsReloaded.push(id);throw Error("Extension must not reload user tabs");},
     async sendMessage(id,payload){
       if(payload.type==="bridge-content-protocol")return{protocol:13};
+      if(payload.type==="read-vinted-uploaded-age"){
+        assert.equal(id,temporaryTab?.id);
+        assert.equal(payload.item_id,"1");
+        return probeMode==="challenge"?{ok:true,challenged:true}:{ok:true,age:{seconds:35*86400,text:"5 weeks ago"}};
+      }
       if(payload.type==="collect-vinted-start"){collectCount++;return {ok:true,started:true}}
       if(payload.type==="collect-vinted-result"){
         if(blocked)return {ok:false,rate_limited:true,error:"Vinted API rate limited the inventory sync."};
@@ -49,7 +58,7 @@ const chrome = {
         return{ok:true,snapshot:{
           listings:[{id:"1",status:"active"}],orders:[],notifications:[],
           current_user:{id:"42"},age_scan_items:[{id:"1",url:"https://www.vinted.pt/items/1"}],
-          detail_sync:{enriched:0,pending:3},inventory_complete:true,
+          detail_sync:{enriched:0,pending:3,...(probeMode?{attempted:2}:{} )},inventory_complete:true,
         }};
       }
       throw Error("Unexpected page message");
@@ -70,7 +79,7 @@ const chrome = {
 const context={
   console,chrome,Date,URL,
   setTimeout,clearTimeout,
-  fetch:async url=>({ok:true,async json(){return{listings:1};}}),
+  fetch:async (url,options)=>{if(String(url).endsWith("/api/extension/browser-sync"))uploads.push(JSON.parse(options.body));return{ok:true,async json(){return{listings:1};}};},
 };
 vm.createContext(context);
 vm.runInContext(source,context,{filename:"background.js"});
@@ -141,5 +150,27 @@ vm.runInContext(source,context,{filename:"background.js"});
     "Clean up every temporary tab, including after failed checks");
   assert(tabsReloaded.length===0,"No existing Vinted tabs should be reloaded");
   assert(windowsRemoved.length===0,"No worker windows should be necessary");
-  console.log("Vinted bridge: unattended periodic sync, successful-only schedule, manual override and cooldown: ok");
+  // The real periodic age probe uses the existing temporary tab and the
+  // one reserved detail slot, never creates another tab or worker.
+  probeMode="success";
+  state.lastSuccessfulSyncAt=Date.now()-2*60*60*1000-1000;
+  const withAge=await context.runSync("periodic");
+  assert(withAge.ok&&withAge.age_scan_updated===1&&withAge.age_scan_remaining===0);
+  assert.deepEqual(navigations,["https://www.vinted.pt/items/1"]);
+  assert.equal(tabsCreated.length,6);
+  assert.equal(tabsRemoved.length,6);
+  const uploaded=uploads.at(-1).listings[0];
+  assert.equal(uploaded.listed_age_seconds,35*86400);
+  assert.equal(uploaded.listed_age_source,"vinted_page_uploaded");
+  assert.equal(state.vintedListingPageAgeCacheV2["1"].listed_age_seconds,35*86400);
+
+  probeMode="challenge";
+  state.lastSuccessfulSyncAt=Date.now()-2*60*60*1000-1000;
+  const challenged=await context.runSync("periodic");
+  assert(challenged.ok&&challenged.age_scan_failed===1&&challenged.page_cooldown_until>Date.now()+23*60*60*1000);
+  const navCount=navigations.length;
+  const paused=await context.runSync("periodic");
+  assert(paused.sync_skipped_for_api_cooldown&&navigations.length===navCount);
+  assert.equal(tabsCreated.length,tabsRemoved.length);
+  console.log("Vinted bridge: unattended sync, bounded age probe and cooldown: ok");
 })().catch(error=>{console.error(error);process.exitCode=1;});
