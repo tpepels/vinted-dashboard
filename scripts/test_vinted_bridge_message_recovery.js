@@ -7,7 +7,7 @@ const vm = require("node:vm");
 const source = fs.readFileSync("app/extension/background.js", "utf8");
 const LOST = "A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received";
 
-async function scenario(mode, reason = "manual", lastAttempt = Date.now()) {
+async function scenario(mode, reason = "manual", lastAttempt = 0) {
   const state = {bridgeToken:"paired-token",bridgeWorkspace:"Personal",
     syncStatus:lastAttempt>0?{ok:true}:{},
     lastSyncAttemptAt:lastAttempt,lastSuccessfulSyncAt:lastAttempt};
@@ -104,12 +104,16 @@ async function scenario(mode, reason = "manual", lastAttempt = Date.now()) {
 (async()=>{
   const manual=await scenario("normal","manual");
   assert.equal(manual.result.ok,true);
-  assert.equal(manual.collections,1,"Manual request should bypass existing two-hour interval");
+  assert.equal(manual.collections,1,"Due manual request must collect once");
   assert.equal(manual.sentToDashboard,1);
 
-  const background=await scenario("normal","periodic");
+  const background=await scenario("normal","periodic",Date.now());
   assert.equal(background.result.sync_skipped_for_interval,true);
   assert.equal(background.collections,0,"Automatic refresh must retain two-hour interval");
+
+  const throttled=await scenario("normal","manual",Date.now());
+  assert.equal(throttled.result.sync_skipped_for_interval,true);
+  assert.equal(throttled.collections,0);
 
   const lost=await scenario("recover","manual");
   assert.equal(lost.result.ok,false,"Lost polling channel must fail without restarting");
@@ -168,5 +172,5 @@ async function scenario(mode, reason = "manual", lastAttempt = Date.now()) {
   assert.equal(limited.result.api_rate_limited,true);
   assert(limited.result.api_cooldown_until>Date.now()+23*60*60*1000,
     "Real Vinted API rate limits still create the existing cooldown");
-  console.log("Vinted bridge message-channel recovery and manual interval bypass: ok");
+  console.log("Vinted bridge message-channel recovery and shared attempt interval: ok");
 })().catch(error=>{console.error(error);process.exitCode=1;});
