@@ -315,9 +315,10 @@ def test_vinted_detail_parser_prefers_direct_category_and_description_fields():
 def test_vinted_cooldown_and_dormant_age_job_are_not_reenabled():
     background = (ROOT / "app" / "extension" / "background.js").read_text(encoding="utf-8")
     assert "sync_skipped_for_api_cooldown:true" in background
-    assert 'if(reason==="periodic"&&apiCooldownUntil>Date.now())' in background
+    assert 'if(until>Date.now())' in background
     assert "sync_skipped_for_interval:true" in background
     assert "lastSuccessfulSyncAt" in background
+    assert "if(lastAttempt>0&&Date.now()-lastAttempt<SYNC_INTERVAL_MS)" in background
     assert 'if(a.name===AGE_JOB_ALARM)return stopLegacyAgeScan();' in background
     assert 'reason==="periodic"' in background
     assert 'if(reason==="periodic")return createSyncTab();' in background
