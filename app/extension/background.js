@@ -583,43 +583,28 @@ async function connectionStatus(){
     return{paired:true,workspace:data.bridgeWorkspace,status:data.syncStatus||null,error:error instanceof Error?error.message:String(error),apiOrigin:API_ORIGIN,vinted_tab_open,manualSyncProgress:progress};
   }
 }
-async function runSync(reason="manual"){
-  if(syncInFlight){
-    if(reason!=="manual")return syncInFlight;
-    // A click during an automatic check must still make a deliberate,
-    // unrestricted check after the automatic check finishes.
-    await syncInFlight;
-    return runSync("manual");
-  }
+// Every trigger shares the same in-flight promise and persisted attempt gate.
+function runSync(reason="manual"){
+  if(syncInFlight)return syncInFlight;
+  syncInFlight=runGuardedSync(reason).finally(()=>{syncInFlight=null});
+  return syncInFlight;
+}
+async function runGuardedSync(reason){
   const statusData=await chrome.storage.local.get(["syncStatus","lastSyncAttemptAt","lastSuccessfulSyncAt"]);
   const previousStatus=statusData?.syncStatus||{};
-  // Previously lastSyncAttemptAt was stored before requests that might fail.
-  const lastSuccess=Number(statusData?.lastSuccessfulSyncAt
-    || (previousStatus.ok===true?statusData?.lastSyncAttemptAt:0)||0);
-  const previousError=String(previousStatus.error||"");
-  // A stale 403 must not keep automatic checks paused.
-  const apiCooldownUntil=/HTTP 403|HTTP 401|challeng|not signed in|access denied/i.test(previousError)
-    ? 0 : Number(previousStatus.api_cooldown_until||0);
-  // Automatic polling respects access-denial cooldowns. Explicit user actions
-  // must always make a fresh attempt, even while automatic polling is paused.
+  const lastAttempt=Math.max(Number(statusData?.lastSyncAttemptAt||0),Number(statusData?.lastSuccessfulSyncAt||0));
+  const apiCooldownUntil=Number(previousStatus.api_cooldown_until||0);
   const pageCooldownUntil=Number(previousStatus.page_cooldown_until||0);
-  if(reason==="periodic"&&Math.max(apiCooldownUntil,pageCooldownUntil)>Date.now()){
-    return{
-      ...previousStatus,
-      ok:true,
-      reason,
-      sync_skipped_for_api_cooldown:true,
-      api_cooldown_until:apiCooldownUntil,
-      page_cooldown_until:pageCooldownUntil,
-    };
+  const until=Math.max(apiCooldownUntil,pageCooldownUntil,Number(previousStatus.vinted_cooldown_until||0));
+  if(until>Date.now()){
+    return{...previousStatus,ok:true,reason,sync_skipped_for_api_cooldown:true,
+      api_cooldown_until:apiCooldownUntil,page_cooldown_until:pageCooldownUntil,next_sync_at:until};
   }
-  const recentSuccess=lastSuccess>0&&Date.now()-lastSuccess<SYNC_INTERVAL_MS;
-  if(reason==="periodic"&&recentSuccess)return{
-    ...previousStatus,reason,
-    sync_skipped_for_interval:true,
-    next_sync_at:lastSuccess+SYNC_INTERVAL_MS,
-  };
-  syncInFlight=(async()=>{
+  if(lastAttempt>0&&Date.now()-lastAttempt<SYNC_INTERVAL_MS){
+    return{...previousStatus,ok:true,reason,sync_skipped_for_interval:true,next_sync_at:lastAttempt+SYNC_INTERVAL_MS};
+  }
+  // Persist before any Vinted navigation, even when the collection fails.
+  await chrome.storage.local.set({lastSyncAttemptAt:Date.now()});
     let temporary=null;
     await logDiagnostic("sync.start","reason="+reason+" bridge="+chrome.runtime.getManifest().version);
     try{
@@ -635,14 +620,14 @@ async function runSync(reason="manual"){
       await chrome.storage.local.set({vintedOrigin:tabUrl.origin});
       const response=await collectFromVintedTab(tab,reason);
       if(!response?.ok){
-        if(response?.rate_limited){
+        if(response?.rate_limited||response?.access_blocked){
           const cooldownUntil=Date.now()+VINTED_ACCESS_COOLDOWN_MS;
           const status={
             ok:false,
             at:new Date().toISOString(),
             reason,
             error:response?.error||"Vinted API rate limited the inventory sync.",
-            api_rate_limited:true,
+            api_rate_limited:Boolean(response.rate_limited),
             api_cooldown_until:cooldownUntil,
             vinted_cooldown_until:0,
           };
@@ -667,6 +652,15 @@ async function runSync(reason="manual"){
         try{probe=await probeScheduledListingAge(tab,tabUrl.origin,snapshot.listings)}
         catch(error){await logDiagnostic("ages.rendered.failed",String(error?.message||error),"warn")}
       }
+      const accessBlocked=Boolean(detailSync.api_rate_limited||detailSync.rate_limited||detailSync.access_blocked||detailSync.optional_access_blocked||detailSync.secondary_rate_limited||probe.blocked);
+      const blockedUntil=accessBlocked?Date.now()+VINTED_ACCESS_COOLDOWN_MS:0;
+      // Persist denial even if the subsequent dashboard upload fails.
+      if(blockedUntil){
+        await chrome.storage.local.set({syncStatus:{...previousStatus,
+          api_rate_limited:Boolean(detailSync.api_rate_limited||detailSync.rate_limited),
+          api_cooldown_until:blockedUntil,page_cooldown_until:probe.blocked?blockedUntil:0,
+          vinted_cooldown_until:blockedUntil}});
+      }
       await logDiagnostic("ages.rendered","scanned="+probe.scanned+" updated="+probe.updated+" blocked="+probe.blocked);
       await logDiagnostic("sync.dashboard.upload","listings="+snapshot.listings.length+" orders="+snapshot.orders.length);
 
@@ -687,7 +681,7 @@ async function runSync(reason="manual"){
         detail_deferred:Number(detailSync.pending??detailSync.deferred??0),
         detail_rate_limited:detailRateLimited,
         api_rate_limited:apiRateLimited,
-        api_cooldown_until:apiRateLimited?Date.now()+VINTED_ACCESS_COOLDOWN_MS:0,
+        api_cooldown_until:blockedUntil,
         vinted_cooldown_until:probe.blocked?Date.now()+VINTED_ACCESS_COOLDOWN_MS:Math.max(0,pageCooldownUntil>Date.now()?pageCooldownUntil:0),
         page_cooldown_until:probe.blocked?Date.now()+VINTED_ACCESS_COOLDOWN_MS:Math.max(0,pageCooldownUntil>Date.now()?pageCooldownUntil:0),
         age_scan_running:ageJob.remaining>0,
@@ -708,22 +702,23 @@ async function runSync(reason="manual"){
       await logDiagnostic("sync.failed",error?.stack||message,"error");
       const rateLimited=/rate limit|too many requests|HTTP 429/i.test(message)
         && !/HTTP 403|HTTP 401|challeng|not signed in/i.test(message);
+      const accessDenied=/HTTP 40[13]|challeng|access denied|forbidden|refused the inventory API/i.test(message);
+      const saved=(await chrome.storage.local.get(["syncStatus"])).syncStatus||{};
+      const cooldown=Math.max(Number(saved.api_cooldown_until||0),
+        Number(saved.page_cooldown_until||0),Number(saved.vinted_cooldown_until||0),
+        (rateLimited||accessDenied)?Date.now()+VINTED_ACCESS_COOLDOWN_MS:0);
       const status={
         ok:false,at:new Date().toISOString(),reason,error:message,
         api_rate_limited:rateLimited,
-        api_cooldown_until:rateLimited?Date.now()+VINTED_ACCESS_COOLDOWN_MS:0,
+        api_cooldown_until:cooldown,
       };
-      // Automatic tab/auth failures do not replace the last successful status.
-      if(reason==="manual"||rateLimited)await chrome.storage.local.set({syncStatus:status});
+      await chrome.storage.local.set({syncStatus:status});
       return status;
     }finally{
       if(temporary!==null){try{await chrome.tabs.remove(temporary)}catch{}}
       await logDiagnostic("sync.finished","temporary tab closed="+(temporary!==null));
       activeCollectionContext=null;
-      syncInFlight=null;
     }
-  })();
-  return syncInFlight;
 }
 async function startManualSync(){
   const previous=(await chrome.storage.local.get(["manualSyncProgress"])).manualSyncProgress;
