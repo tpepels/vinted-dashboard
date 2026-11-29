@@ -5571,15 +5571,16 @@ function renderVintedBehavior(data) {
         const title = row.url
           ? '<a href="' + esc(row.url) + '" target="_blank" rel="noreferrer">' + esc(row.title) + '</a>'
           : esc(row.title);
+        const soldAt = row.sold_at_source === "order" ? row.sold_at : null;
+        const daysOnline = soldAt ? row.days_online : null;
         return '<tr><td><div class="title">' + title + '</div></td>'
           + '<td>' + esc(row.category) + '</td>'
           + '<td data-sort-value="' + esc(row.listed_at ? new Date(row.listed_at).getTime() : "") + '">'
           + (row.listed_at ? esc(when(row.listed_at)) : "—") + '</td>'
-          + '<td data-sort-value="' + esc(new Date(row.sold_at).getTime()) + '">' + esc(when(row.sold_at))
-          + (row.sold_at_source === "first_seen" ? '<div class="sub">first observed</div>' : "")
-          + '</td>'
-          + '<td data-sort-value="' + esc(row.days_online == null ? "" : row.days_online) + '">'
-          + (row.days_online == null ? "—" : esc(row.days_online) + " d") + '</td>'
+          + '<td data-sort-value="' + esc(soldAt ? new Date(soldAt).getTime() : "") + '">'
+          + (soldAt ? esc(when(soldAt)) : "—") + '</td>'
+          + '<td data-sort-value="' + esc(daysOnline == null ? "" : daysOnline) + '">'
+          + (daysOnline == null ? "—" : esc(daysOnline) + " d") + '</td>'
           + '<td data-sort-value="' + esc(row.sale_total_cents == null ? "" : row.sale_total_cents) + '">'
           + money(row.sale_total_cents, row.currency) + '</td>'
           + '<td>' + esc(row.external_order_id || "—") + '</td></tr>';
