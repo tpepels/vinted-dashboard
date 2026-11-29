@@ -563,7 +563,7 @@ async function collectVintedData(reason="periodic"){
   try{
     const profilePayload=await fetchJson(`/api/v2/users/${userId}`,{localize:"false"});
     profileRaw=profilePayload?.user||profilePayload||currentRaw;
-  }catch{}
+  }catch(error){if(isAccessError(error))throw error}
 
   const countValue=(...keys)=>{
     const value=first(profileRaw,...keys);
@@ -692,7 +692,7 @@ function startCollection(reason,id){
   }).catch(error=>{
     traceBridge("collect.failed",error?.stack||error?.message||error,"error");
     job.result={ok:false,error:error instanceof Error?error.message:String(error),
-      rate_limited:isRateLimitError(error)};
+      rate_limited:isRateLimitError(error),access_blocked:isAccessError(error)};
     job.status="done";
   });
   return {ok:true,started:true};
@@ -728,7 +728,7 @@ chrome.runtime.onMessage.addListener((message,_sender,sendResponse)=>{
         sendResponse({
         ok:false,
         error:error instanceof Error?error.message:String(error),
-        rate_limited:isRateLimitError(error),
+        rate_limited:isRateLimitError(error),access_blocked:isAccessError(error),
       });
       });
     return true;
