@@ -164,7 +164,7 @@ the current extension folder in place, and remembers the folder for next time:
 ```bash
 # First update: specify the folder ALREADY loaded in Chrome:
 python scripts/update_chrome_bridge.py \
-  ~/Downloads/reseller-dashboard-chrome-bridge-v3.4.16.zip \
+  ~/Downloads/reseller-dashboard-chrome-bridge-v3.4.17.zip \
   --extension-dir /path/to/your/current/extension
 
 # Later versions: only supply the new downloaded ZIP:
@@ -195,39 +195,33 @@ still syncs, detail enrichment stops for that pass, and optional API calls are
 skipped. If the core inventory endpoint itself remains rate-limited after
 backoff, the bridge aborts instead of sending a partial inventory snapshot.
 
-When Vinted does not expose a trustworthy absolute posting timestamp, the bridge
-reads the visible `Uploaded` value from the **rendered** Vinted item page, for
-example `5 weeks ago`. Missing ages form one finite persisted job. A single
-minimized worker window uses 4 reusable tabs. Tab navigation is globally spaced
-by at least 1.8 seconds, the queue is checkpointed after every wave, and each
-service-worker event handles a bounded number of waves so Chrome can
-terminate/restart the Manifest V3 worker without losing progress. The same
-window is reused until the finite queue finishes, then it is closed. If a
-rendered page shows a Vinted rate-limit or anti-bot challenge, the window closes
-and the job pauses for a persisted cooldown (starting at 30 minutes and backing
-off up to 6 hours) rather than continuing to hit the site. Successful item IDs
-are cached and are not rescanned. Ordinary unread pages are cooldown-marked for
-24 hours on periodic syncs; an explicit manual sync can retry them after the
-current finite job completes. API inventory/detail sync and rendered-page age scanning use independent
-cooldowns. An API 429 pauses API sync without stopping the rendered-page age
-job, while a rendered-page rate-limit or anti-bot challenge pauses only the age
-job.
+### Posting age (Chrome Bridge 3.4.17)
 
-The dashboard and server accept Vinted relative age only when it came from the
-rendered page collector (`vinted_page_*`). Generic API-relative ages,
-`first_seen_at`, and old `Today` fallbacks are never treated as posting age.
-Bridge 3.4.1 also performs a content-script protocol handshake and reloads an
-already-open Vinted tab once when it is still running code from an older bridge.
-The content script itself is idempotent: if Chrome or the service worker injects
-it again into the same Vinted tab, a protocol guard exits before redeclaring
-cache constants or registering a second message listener. Bridge 3.4.1 uses
-content protocol 10, so tabs still running an older bridge script are forcibly
-reloaded once.
+The bridge distinguishes actual Vinted publication timestamps, approximate
+ages read from an explicitly labelled `Uploaded` field, and the dashboard's
+first-seen timestamp. First-seen is never a substitute for publication age.
 
+Each sync restores cached publication evidence before choosing detail work.
+A missing publication date keeps an item eligible even if its description and
+photos are already cached. Item-page responses are examined for exact timestamps
+and explicit Uploaded labels. When a scheduled sync still has unknown ages,
+one of its three detail slots is reserved for a rendered item-page check in
+the same temporary sync tab; the user’s tabs are not navigated. No multi-tab
+worker, burst scan or extra sweep alarm is started. An unsuccessful age probe
+is deferred for at least 24 hours, and a page challenge or rate limit pauses
+automatic sync for 24 hours. A manual sync on an open own-item page can also
+read the visible Uploaded field without navigating the tab.
 
-Age parsing is isolated in `app/extension/vinted_age.js`; the finite rendered
-page burst stays in `background.js`; normal Vinted snapshot collection stays
-in `content.js`.
+Verified dates survive subsequent snapshots without publication evidence.
+Relative ages advance from their observation time and are displayed as
+approximate elapsed ages. If Vinted provides neither reliable date nor age,
+the listing remains unknown and is retried within the bounded collection
+budget. Backfill is gradual, not an instant wardrobe-wide page scan.
+
+Bridge 3.4.17 uses content protocol 13; update the already installed extension
+in place and reload it in Chrome to preserve the existing pairing. Age
+parsing is in `app/extension/vinted_age.js` and `content.js`; the bounded
+scheduled rendered check is in `background.js`.
 
 Bridge releases follow a visible-version invariant: the downloaded ZIP filename
 contains the manifest version, the extension popup displays
