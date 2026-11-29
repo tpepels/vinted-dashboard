@@ -16,7 +16,7 @@ function localDateTime(value) {
 }
 
 function pausedUntil(status) {
-  const until = Number(status?.api_cooldown_until || 0);
+  const until = Math.max(Number(status?.api_cooldown_until || 0),Number(status?.page_cooldown_until || 0),Number(status?.vinted_cooldown_until || 0));
   return until > Date.now() ? localDateTime(until) : null;
 }
 
@@ -34,7 +34,7 @@ function syncDetails(status) {
       + "additional listings per update.");
   }
   if (enriched > 0) notes.push("Extra details checked for " + enriched + " listings in the last update.");
-  if (paused) notes.push("Vinted limited requests. Automatic checks are paused until " + paused + ". Manual checks remain available.");
+  if (paused) notes.push("Vinted access was limited. All checks are paused until " + paused + ".");
   const unread = Number(status.age_scan_failed || 0);
   if (unread) notes.push(unread + " older listing dates could not be checked.");
   panel.classList.toggle("hidden", notes.length === 0);
@@ -54,7 +54,7 @@ async function refresh() {
   const status = response.status || {};
   const last = status.at ? localDateTime(status.at) : null;
   const paused = pausedUntil(status);
-  $("#sync").disabled = response.manualSyncProgress?.state === "running";
+  $("#sync").disabled = response.manualSyncProgress?.state === "running" || Boolean(paused) || Number(response.next_sync_at||0)>Date.now();
   if (response.manualSyncProgress?.state === "running") {
     show("Checking Vinted for changes… Keep the browser running. You can reopen this popup to check progress.");
   } else if (status.ok === false) {
@@ -64,7 +64,7 @@ async function refresh() {
     const count = Number(status.listings || 0);
     const summary = count + " Vinted listing" + (count === 1 ? "" : "s") + " synced";
     show(summary + "\nLast checked: " + last
-      + (paused ? "\nAutomatic checks paused until " + paused + " (manual check available)" : ""));
+      + (paused ? "\nAll checks paused until " + paused : Number(response.next_sync_at||0)>Date.now() ? "\nNext check available: " + localDateTime(response.next_sync_at) : ""));
   } else if (response.vinted_tab_open === false) {
     show("Automatic Vinted checks run every two hours while Chrome is running. You can also check now.");
   } else {
@@ -104,6 +104,7 @@ $("#sync").onclick = async () => {
       if (reply?.progress?.state === "done") {
         await refresh();
         if (!reply.progress.result?.ok) $("#diagnostics").open = true;
+        if(reply.progress.result?.sync_skipped_for_api_cooldown||reply.progress.result?.sync_skipped_for_interval) show("Next check available: "+localDateTime(reply.progress.result.next_sync_at));
         break;
       }
       await new Promise(resolve => setTimeout(resolve, 1500));
@@ -111,7 +112,7 @@ $("#sync").onclick = async () => {
   } catch (error) {
     show("Could not check Vinted: " + String(error?.message || error), true);
   } finally {
-    button.disabled = false;
+    await refresh();
     if ($("#diagnostics").open) await loadDiagnostics();
   }
 };
