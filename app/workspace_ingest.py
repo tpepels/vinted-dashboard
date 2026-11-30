@@ -19,6 +19,7 @@ from sqlalchemy import select
 from app import db, models
 from app.connectors.workspace_sync import recompute_inventory_item
 from app.stock_relations import create_provisional_item, is_physical
+from app.vinted_publication import EXACT_SOURCES, recover_publication_evidence
 from app.cross_channel import auto_link_unlinked_sales, reconcile_sale_state
 from app.constants import (
     Channel,
@@ -381,9 +382,7 @@ def _listing_item(
     # publication timestamp. Do not retain the ambiguous legacy "vinted"
     # source: it could have been populated from a first-seen fallback.
     existing_source = str(existing_extra.get("listed_at_source") or "").strip()
-    trusted_exact_sources = {
-        "list", "vinted_page", "vinted_exact_cache", "vinted_detail_cache",
-    }
+    trusted_exact_sources = EXACT_SOURCES
     keep_existing_exact = bool(
         existing_listed_at and (
             not page_age_bridge or existing_source in trusted_exact_sources
@@ -548,6 +547,17 @@ def record_workspace_snapshot(
             if listing is not None:
                 seen.add(listing.external_id)
                 listing_by_external[listing.external_id] = listing
+
+        # Restore earlier verified observations even if a previous release
+        # cleared their latest listing fields. No Vinted requests are needed.
+        publication_by_id = recover_publication_evidence(session, listing_by_external.values())
+        for listing in listing_by_external.values():
+            recovered = publication_by_id.get(listing.id)
+            if recovered:
+                extra = dict(listing.extra or {})
+                merged = {**extra, **recovered}
+                if merged != extra:
+                    listing.extra = merged
 
         # Do not retire listings on older/partial extension snapshots. Only a
         # verified, paginated wardrobe may authoritatively mark missing stock.
