@@ -23,12 +23,15 @@ async function scenario(mode) {
   const listeners = [];
   const storage = {};
   let detailRequests = 0;
+  const detailTimes=[];
+  let clock=Date.now();
+  class SimDate extends Date { constructor(...args){super(...(args.length?args:[clock]));} static now(){return clock;} }
   const detailIds=[];
   const diagnosticEvents=[];
   let optionalRequests = 0;
   let currentRequestOptions = null;
 
-  const items = Array.from({ length: mode === "multiPage" ? 202 : 50 }, (_, index) => ({
+  const items = Array.from({ length: mode === "multiPage" ? 202 : ["fast","maximum","maximumPeriodic","maximum429","invalidSpeed"].includes(mode)?100:50 }, (_, index) => ({
     id: String(index + 1),
     title: "Item " + (index + 1),
     price: { amount: "5.00", currency_code: "EUR" },
@@ -51,12 +54,12 @@ async function scenario(mode) {
   const context = {
     console,
     URL,
-    Date,
+    Date:SimDate,
     location: {
       origin: "https://www.vinted.pt",
       pathname: "/",
     },
-    setTimeout(fn) { fn(); return 0; },
+    setTimeout(fn,ms) { clock+=Math.max(0,Number(ms)||0);fn(); return 0; },
     clearTimeout() {},
     chrome: {
       runtime: {
@@ -117,7 +120,8 @@ async function scenario(mode) {
         const id = pathname.match(/^\/items\/(\d+)/)?.[1];
         detailRequests += 1;
         detailIds.push(id);
-        if (["detail429","accelerated429"].includes(mode) && detailRequests > 1) return response(429, {});
+        detailTimes.push(clock);
+        if (["detail429","accelerated429","maximum429"].includes(mode) && detailRequests > 1) return response(429, {});
         if (mode === "page404") return response(404, "");
         if (mode === "unrecognizedPage") return response(200, "<html><body>No item data here</body></html>");
         if (mode === "detail403") return response(403, "");
@@ -147,7 +151,7 @@ async function scenario(mode) {
 
   function collect() {
     return new Promise((resolve) => listeners[0](
-      { type: "collect-vinted-data", reason: "manual", accelerated:mode.startsWith("accelerated"),
+      { type: "collect-vinted-data", reason: mode==="maximumPeriodic"?"periodic":"manual", recovery_speed:mode.startsWith("accelerated")?"moderate":mode.startsWith("maximum")?"maximum":mode==="fast"?"fast":mode==="invalidSpeed"?"unbounded":"normal",
         age_evidence:mode==="serverEvidence"?Object.fromEntries(items.map(item=>[item.id,{listed_at:new Date(Date.now()-30*86400*1000).toISOString(),listed_at_source:"vinted_detail"}])):{} },
       {},
       (result) => resolve(result),
@@ -157,7 +161,7 @@ async function scenario(mode) {
   const firstIds=[...detailIds];
   const second=["page404","unrecognizedPage","cachedComplete","noAge"].includes(mode)?await collect():null;
   return {result,second,firstIds,detailIds,detailRequests,
-    optionalRequests,currentRequestOptions,diagnosticEvents};
+    optionalRequests,currentRequestOptions,diagnosticEvents,detailTimes};
 }
 
 function assert(condition, message) {
@@ -190,6 +194,14 @@ function assert(condition, message) {
   const accelerated=await scenario("accelerated");
   assert(accelerated.result.ok&&accelerated.detailRequests===24,"Opt-in backfill must have exactly the bounded 24-page budget");
   assert(accelerated.result.snapshot.detail_sync.age_known===24,"Count actual recovered dates");
+  for(const [mode,budget,spacing] of [["normal",3,6000],["accelerated",24,15000],["fast",48,10000],["maximum",72,6000],["maximumPeriodic",71,6000],["invalidSpeed",3,6000]]){
+    const run=await scenario(mode);
+    assert(run.result.ok&&run.detailRequests===budget,mode+" must respect the request budget");
+    assert(run.detailTimes.slice(1).every((time,i)=>time-run.detailTimes[i]>=spacing),mode+" must respect request spacing");
+    assert(run.result.snapshot.detail_sync.age_known===budget,mode+" must report actual dates recovered");
+  }
+  const maxDenied=await scenario("maximum429");
+  assert(maxDenied.detailRequests===2&&maxDenied.optionalRequests===0&&maxDenied.result.snapshot.detail_sync.rate_limited,"Maximum mode must stop on the first denial");
   const stopped=await scenario("accelerated429");
   assert(stopped.detailRequests===2&&stopped.optionalRequests===0&&stopped.result.snapshot.detail_sync.rate_limited,
     "Accelerated backfill must stop immediately after denial");
