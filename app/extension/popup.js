@@ -27,11 +27,14 @@ function syncDetails(status) {
   const enriched = Number(status.detail_enriched || 0);
   const paused = pausedUntil(status);
   const notes = [];
+  if (Number.isFinite(status.age_known)&&Number.isFinite(status.age_total)) {
+    notes.push(status.age_known+" of "+status.age_total+" published listings have a known posting age.");
+    if(status.age_restored>0)notes.push(status.age_restored+" ages recovered from dashboard history.");
+  }
   if (pending > 0) {
     notes.push(pending + " listings still need optional details checked on Vinted. "
       + "Your basic listing update has already been sent. "
-      + "To reduce the risk of Vinted blocking access, the bridge checks up to three "
-      + "additional listings per update.");
+      + "The bridge checks up to "+(status.detail_budget>3?status.detail_budget:"three")+" additional listings per update.");
   }
   if (enriched > 0) notes.push("Extra details checked for " + enriched + " listings in the last update.");
   if (paused) notes.push("Vinted access was limited. All checks are paused until " + paused + ".");
@@ -52,6 +55,9 @@ async function refresh() {
     return show("Not connected. Enter the pairing code shown in your dashboard.");
   }
   const status = response.status || {};
+  const recovery = $("#accelerated-age-recovery");
+  recovery.checked = response.accelerated_age_recovery === true;
+  recovery.disabled = response.manualSyncProgress?.state === "running";
   const last = status.at ? localDateTime(status.at) : null;
   const paused = pausedUntil(status);
   $("#sync").disabled = response.manualSyncProgress?.state === "running" || Boolean(paused) || Number(response.next_sync_at||0)>Date.now();
@@ -115,6 +121,13 @@ $("#sync").onclick = async () => {
     await refresh();
     if ($("#diagnostics").open) await loadDiagnostics();
   }
+};
+
+$("#accelerated-age-recovery").onchange = async () => {
+  const control = $("#accelerated-age-recovery");
+  const response = await send({type:"set-accelerated-age-recovery",enabled:control.checked});
+  if(!response?.ok)show(response?.error||"Could not change recovery mode.",true);
+  await refresh();
 };
 
 $("#dashboard").onclick = async () => {
