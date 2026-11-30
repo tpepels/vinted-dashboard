@@ -25,8 +25,14 @@
     <div id="paired" class="hidden">
       <button id="sync" class="primary">Check Vinted for updates</button>
       <button id="dashboard">Open dashboard</button>
-      <label><input id="accelerated-age-recovery" type="checkbox"> Faster posting-age recovery</label>
-      <p>Optional: up to 24 item pages per two-hour check, sequentially, with 15-second spacing. This can increase the risk of Vinted limiting access. Automatically returns to normal when all published ages are known or Vinted denies access.</p>
+      <label for="age-recovery-speed">Posting-age recovery speed</label>
+      <select id="age-recovery-speed">
+        <option value="normal">Normal — 3 pages / check (6 s)</option>
+        <option value="moderate">Moderate — 24 pages / check (15 s)</option>
+        <option value="fast">Fast — 48 pages / check (10 s)</option>
+        <option value="maximum">Maximum — 72 pages / check (6 s)</option>
+      </select>
+      <p>Applies to the next permitted check. Faster modes increase access-limit risk. Checks remain two hours apart, with one request at a time. Returns to Normal when all published ages are known or Vinted denies access.</p>
       <details class="info-panel secondary">
         <summary>Connection settings</summary>
         <button id="unpair">Disconnect this browser</button>
