@@ -164,7 +164,7 @@ the current extension folder in place, and remembers the folder for next time:
 ```bash
 # First update: specify the folder ALREADY loaded in Chrome:
 python scripts/update_chrome_bridge.py \
-  ~/Downloads/reseller-dashboard-chrome-bridge-v3.4.19.zip \
+  ~/Downloads/reseller-dashboard-chrome-bridge-v3.4.20.zip \
   --extension-dir /path/to/your/current/extension
 
 # Later versions: only supply the new downloaded ZIP:
@@ -195,7 +195,7 @@ still syncs, detail enrichment stops for that pass, and optional API calls are
 skipped. If the core inventory endpoint itself remains rate-limited after
 backoff, the bridge aborts instead of sending a partial inventory snapshot.
 
-### Posting age (Chrome Bridge 3.4.19)
+### Posting age (Chrome Bridge 3.4.20)
 
 The bridge distinguishes actual Vinted publication timestamps, approximate
 ages read from an explicitly labelled `Uploaded` field, and the dashboard's
@@ -216,9 +216,9 @@ Verified dates survive subsequent snapshots without publication evidence.
 Relative ages advance from their observation time and are displayed as
 approximate elapsed ages. If Vinted provides neither reliable date nor age,
 the listing remains unknown and is retried within the bounded collection
-budget. Backfill is gradual, not an instant wardrobe-wide page scan.
+budget. The dashboard also restores verified publication evidence from historical snapshots and gives it back to the paired bridge, without additional Vinted traffic. Faster posting-age recovery is an opt-in checkbox in the bridge popup: up to 24 item pages per two-hour check, sequentially with 15-second item-page spacing, until ages are known or access is denied. Default checks retain the three-page limit. The faster mode carries additional access-limit risk.
 
-Bridge 3.4.19 uses content protocol 15; update the already installed extension
+Bridge 3.4.20 uses content protocol 16; update the already installed extension
 in place and reload it in Chrome to preserve the existing pairing. Age
 parsing is in `app/extension/vinted_age.js` and `content.js`; the bounded
 scheduled rendered check is in `background.js`.
