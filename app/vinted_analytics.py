@@ -21,6 +21,7 @@ from app import models
 from app.constants import Channel, ListingStatus
 from app.stock_policy import sale_counts_as_sold
 from app.sale_costs import sale_acquisition_cost
+from app.vinted_publication import recover_publication_evidence
 
 
 @dataclass(frozen=True)
@@ -149,14 +150,17 @@ def _parse_datetime(value: Any) -> datetime | None:
     return parsed.astimezone(timezone.utc)
 
 
-def listing_started_at(listing: models.ChannelListing) -> datetime | None:
-    return _parse_datetime((listing.extra or {}).get("listed_at"))
-
-
-def listing_started_source(listing: models.ChannelListing) -> str | None:
-    if listing_started_at(listing) is None:
+def listing_started_at(listing: models.ChannelListing, evidence: dict | None = None) -> datetime | None:
+    extra = {**(listing.extra or {}), **(evidence or {})}
+    if str(extra.get("listed_at_source") or "").lower() in {"first_seen", "first_seen_at", "first-seen", "first observed"}:
         return None
-    return str((listing.extra or {}).get("listed_at_source") or "vinted")
+    return _parse_datetime(extra.get("listed_at"))
+
+
+def listing_started_source(listing: models.ChannelListing, evidence: dict | None = None) -> str | None:
+    if listing_started_at(listing, evidence) is None:
+        return None
+    return str(({**(listing.extra or {}), **(evidence or {})}).get("listed_at_source") or "vinted")
 
 
 def sale_time(sale: models.Sale) -> tuple[datetime | None, str | None]:
@@ -287,6 +291,7 @@ def build_vinted_analytics(
             models.ChannelListing.channel == Channel.VINTED,
         )
     ).scalars().all()
+    publication_by_id = recover_publication_evidence(session, listings)
     listing_ids = [row.id for row in listings]
     series_by_listing = daily_snapshot_series(session, listing_ids, analysis_start)
 
@@ -325,6 +330,7 @@ def build_vinted_analytics(
 
     rows: list[dict[str, Any]] = []
     actual_age_count = 0
+    approximate_age_count = 0
     segments = {
         "momentum": 0,
         "high_interest_stale": 0,
@@ -342,13 +348,22 @@ def build_vinted_analytics(
     for listing in listings:
         if listing.status != ListingStatus.ACTIVE:
             continue
-        started = listing_started_at(listing)
-        started_source = listing_started_source(listing)
+        evidence = publication_by_id.get(listing.id)
+        started = listing_started_at(listing, evidence)
+        started_source = listing_started_source(listing, evidence)
         age_days = (
             max(0, int((now - started).total_seconds() // 86400))
             if started is not None
             else None
         )
+        approximate = False
+        if age_days is None and evidence and evidence.get("listed_age_seconds") is not None:
+            observed = _parse_datetime(evidence.get("listed_age_observed_at"))
+            if observed is not None:
+                seconds = evidence["listed_age_seconds"] + max(0, (now - observed).total_seconds())
+                age_days = max(0, int(seconds // 86400))
+                approximate = True
+                approximate_age_count += 1
         if age_days is not None:
             actual_age_count += 1
             if age_days < 30:
@@ -443,6 +458,7 @@ def build_vinted_analytics(
                 "url": listing.url,
                 "category": category,
                 "age_days": age_days,
+                "age_days_approximate": approximate,
                 "listed_at": started.isoformat() if started is not None else None,
                 "listed_at_source": started_source,
                 "price_cents": latest.price_cents if latest else listing.price_cents,
@@ -491,7 +507,7 @@ def build_vinted_analytics(
             continue
         dated_candidates = []
         for listing in item_listings:
-            started = listing_started_at(listing)
+            started = listing_started_at(listing, publication_by_id.get(listing.id))
             if started is not None and started <= sold_at:
                 dated_candidates.append((started, listing))
         if dated_candidates:
@@ -521,7 +537,7 @@ def build_vinted_analytics(
                 "category": category,
                 "url": _listing.url,
                 "listed_at": started.isoformat() if started is not None else None,
-                "listed_at_source": listing_started_source(_listing),
+                "listed_at_source": listing_started_source(_listing, publication_by_id.get(_listing.id)),
                 "sold_at": sold_at.isoformat(),
                 "sold_at_source": sold_at_source,
                 "days_online": round(days_to_sale, 1) if days_to_sale is not None else None,
@@ -648,6 +664,7 @@ def build_vinted_analytics(
             ),
             "median_active_age_days": _median([float(value) for value in active_ages]),
             "actual_age_count": actual_age_count,
+            "approximate_age_count": approximate_age_count,
             "unknown_age_count": len(rows) - actual_age_count,
             "linked_sales": linked_sales,
             "costed_linked_sales": len(complete_sold_rows),
