@@ -28,6 +28,7 @@ from app.biblio_pause import biblio_paused_until, set_biblio_pause
 from app.stock_relations import record_physical_quantity, confirm_physical_relation, is_physical, is_provisional
 from app.diagnostics import build_bundle, recent_logs, redact_text
 from app.bridge_package import extension_source_version
+from app.vinted_publication import recover_publication_evidence
 from app.connectors.biblio_format import parse_biblio_inventory
 from app.connectors.development import contract as marketplace_contract
 from app.marketplace_operations import (
@@ -867,6 +868,7 @@ def listings(
         rows = session.execute(
             query.order_by(models.ChannelListing.first_seen_at.desc()).limit(5000)
         ).all()
+        publication_by_id = recover_publication_evidence(session, [listing for listing, _ in rows])
         linked_item_ids = {
             listing.inventory_item_id
             for listing, _snapshot in rows
@@ -888,7 +890,7 @@ def listings(
     result = []
     now = datetime.now(timezone.utc)
     for listing, snapshot in rows:
-        extra = dict(listing.extra or {})
+        extra = {**(listing.extra or {}), **publication_by_id.get(listing.id, {})}
         if listing.channel == Channel.BIBLIO and extra.get("dashboard_removed"):
             continue
         linked_item = item_by_id.get(listing.inventory_item_id)
