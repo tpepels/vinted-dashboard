@@ -28,7 +28,7 @@ const elements = Object.fromEntries([
   "#status", "#bridge-version", "#sync-details", "#detail-info",
   "#pair", "#paired", "#sync", "#pair-btn", "#code", "#dashboard", "#unpair",
   "#diagnostics", "#diagnostic-console", "#diagnostic-feedback",
-  "#refresh-logs", "#copy-logs", "#clear-logs",
+  "#refresh-logs", "#copy-logs", "#clear-logs", "#accelerated-age-recovery",
 ].map(id => [id, element()]));
 let copiedText = null;
 let response = {
