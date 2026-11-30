@@ -322,7 +322,7 @@ function itemPageData(html,id){
   }
   return {metadata,images,created,source,age};
 }
-async function fetchItemPage(row){
+async function fetchItemPage(row,minDelayMs=6000){
   const numericId=String(row.id||"");
   if(!/^\d+$/.test(numericId))throw Object.assign(new Error("Invalid item identifier"),{detailReason:"invalid_id"});
   let path="/items/"+numericId;
@@ -332,7 +332,7 @@ async function fetchItemPage(row){
       path=supplied.pathname;
     }
   }catch{}
-  const delay=6000-(Date.now()-lastVintedFetchAt);
+  const delay=minDelayMs-(Date.now()-lastVintedFetchAt);
   if(delay>0)await wait(delay);
   lastVintedFetchAt=Date.now();
   const response=await fetch(new URL(path,location.origin),{
@@ -340,6 +340,7 @@ async function fetchItemPage(row){
     referrer:location.origin+"/",headers:{"Accept":"text/html,application/xhtml+xml"},
   });
   const status=Number(response.status);
+  if(String(response.headers?.get?.("cf-mitigated")||"").toLowerCase()==="challenge")throw Object.assign(new Error("Vinted item page challenge"),{vintedChallenged:true,detailReason:"challenge"});
   if(status===401||status===403||status===429){
     const error=new Error("Vinted item page HTTP "+status);
     error.detailReason="http_"+status;
@@ -359,11 +360,16 @@ async function fetchItemPage(row){
       throw Object.assign(new Error("Vinted item page redirected away from the requested listing"),{detailReason:"wrong_item"});
   }
   const body=await response.text();
+  const pageTitle=body.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]||"";
+  if(/too many requests|rate limit exceeded|you are rate limited/i.test(pageTitle))
+    throw Object.assign(new Error("Vinted item page rate limit"),{vintedRateLimited:true,detailReason:"rate_limit"});
+  if(/access denied|verify you are human|just a moment|security check|captcha/i.test(pageTitle))
+    throw Object.assign(new Error("Vinted item page challenge"),{vintedChallenged:true,detailReason:"challenge"});
   const detail=itemPageData(body,numericId);
   if(!detail)throw Object.assign(new Error("No item metadata in Vinted page"),{detailReason:"unrecognized_page"});
   return detail;
 }
-async function enrichListingDetails(listings,reason="periodic"){
+async function enrichListingDetails(listings,reason="periodic",accelerated=false){
   let stored={};
   try{stored=await chrome.storage.local.get([LISTING_DETAIL_CACHE_KEY,LISTING_DETAIL_RETRY_KEY])}catch{}
   const cache=(stored&&typeof stored[LISTING_DETAIL_CACHE_KEY]==="object"&&stored[LISTING_DETAIL_CACHE_KEY])||{};
@@ -410,14 +416,17 @@ async function enrichListingDetails(listings,reason="periodic"){
   // Scheduled checks reserve one of the existing three detail slots for a
   // rendered item if any publication age remains unknown.
   const reserveRendered=reason==="periodic"&&eligible.some(row=>!hasListingAge(row));
+  const budget=accelerated&&eligible.some(row=>!hasListingAge(row))?24:3;
   const queue=missing.filter(row=>{
     const attempt=retries[row.id];
     return !attempt||Number(attempt.next_retry_at||0)<=now;
-  }).slice(0,reserveRendered?2:3);
-  let enriched=0,rateLimited=false,accessBlocked=false,failures=0;
+  }).sort((a,b)=>Number(hasListingAge(a))-Number(hasListingAge(b)))
+    .slice(0,budget-(reserveRendered?1:0));
+  let enriched=0,rateLimited=false,accessBlocked=false,failures=0,attempted=0;
   for(const [index,row] of queue.entries()){
     try{
-      const detail=await fetchItemPage(row);
+      attempted++;
+      const detail=await fetchItemPage(row,budget>3?15000:6000);
       row.metadata={...detail.metadata,...(row.metadata||{})};
       if(detail.images.length){row.image_urls=detail.images;row.image_url=detail.images[0]}
       if(detail.created&&!row.listed_at){row.listed_at=detail.created;row.listed_at_source="vinted_page"}
@@ -481,7 +490,7 @@ async function enrichListingDetails(listings,reason="periodic"){
     (!hasListingAge(row)||!cache[row.id])&&Number(retries[row.id]?.next_retry_at||0)>Date.now()
   ).length;
   return {
-    enriched,attempted:queue.length,failed:failures,
+    enriched,attempted,budget,failed:failures,
     pending,deferred:pending,cooldown,
     rate_limited:rateLimited,access_blocked:accessBlocked,
   };
@@ -550,7 +559,26 @@ async function paged(path,keys,params={},perPage=96,required=false){
   return rows;
 }
 
-async function collectVintedData(reason="periodic"){
+function applyServerPublicationEvidence(listings,evidence){
+  let restored=0;
+  for(const row of listings.values()){
+    const data=evidence?.[row.id];
+    if(!data||row.listed_at)continue;
+    const exact=exactStamp(data.listed_at);
+    if(exact&&["list","vinted_page","vinted_detail","vinted_exact_cache","vinted_detail_cache"].includes(data.listed_at_source)){
+      row.listed_at=exact;row.listed_at_source=data.listed_at_source;restored++;continue;
+    }
+    if(hasListingAge(row)||!String(data.listed_age_source||"").startsWith("vinted_page"))continue;
+    const observed=Date.parse(data.listed_age_observed_at||"")/1000;
+    if(!Number.isFinite(observed)||observed<=0)continue;
+    const age=VintedAge.advanceCached({listed_age_seconds:data.listed_age_seconds,age_observed_at:observed});
+    if(age==null)continue;
+    row.listed_age_seconds=age;row.listed_age_source=data.listed_age_source;row.listed_age_text=data.listed_age_text||null;
+    restored++;
+  }
+  return restored;
+}
+async function collectVintedData(reason="periodic",serverEvidence={},accelerated=false){
   traceBridge("collect.start","reason="+reason);
   const currentPayload=await fetchJson("/api/v2/users/current");
   const currentRaw=currentPayload?.user||currentPayload||{};
@@ -599,6 +627,8 @@ async function collectVintedData(reason="periodic"){
   // Restore previously observed exact and relative publication evidence even
   // when all other listing metadata was already cached.
   await enrichListingDates(listings);
+  const restored=applyServerPublicationEvidence(listings,serverEvidence);
+  traceBridge("ages.server.restored","count="+restored);
   const visibleId=location.pathname.match(/^\/items\/(\d+)(?:-|$)/)?.[1];
   const visibleRow=visibleId?listings.get(visibleId):null;
   if(visibleRow&&!visibleRow.listed_at&&typeof document!=="undefined"){
@@ -618,11 +648,13 @@ async function collectVintedData(reason="periodic"){
   const detailEligible=[...listings.values()].filter(row=>row?.id&&["active","reserved","hidden","draft"].includes(String(row.status||"active"))).length;
   const detailSync=secondaryAccessBlocked
     ? {enriched:0,attempted:0,pending:detailEligible,deferred:detailEligible,rate_limited:secondaryRateLimited,access_blocked:true}
-    : await enrichListingDetails(listings,reason);
+    : await enrichListingDetails(listings,reason,accelerated);
   traceBridge("details.done","enriched="+detailSync.enriched+" attempted="+detailSync.attempted+" failed="+(detailSync.failed||0)+" pending="+detailSync.pending+" cooldown="+(detailSync.cooldown||0)+" blocked="+Boolean(detailSync.access_blocked));
   // No separate age-page sweep: publication evidence travels in the normal snapshot.
   const ageScanItems=[];
-  traceBridge("ages.coverage","known="+[...listings.values()].filter(hasListingAge).length+" total="+listings.size);
+  const activeAgeRows=[...listings.values()].filter(row=>["active","reserved","hidden","draft"].includes(String(row.status||"active")));
+  const knownAges=activeAgeRows.filter(hasListingAge).length;
+  traceBridge("ages.coverage","known="+knownAges+" total="+activeAgeRows.length+" inventory="+listings.size);
 
   let notifications=[];
   const orders=[];
@@ -654,7 +686,7 @@ async function collectVintedData(reason="periodic"){
 
   const apiRateLimited=Boolean(detailSync.rate_limited||secondaryRateLimited||optionalRateLimited);
   traceBridge("snapshot.ready","listings="+listings.size+" orders="+orders.length+" rateLimited="+apiRateLimited);
-  return{collected_at:Date.now()/1000,inventory_complete:true,current_user:currentUser,listings:[...listings.values()],notifications,orders,market_results:[],age_scan_items:ageScanItems,detail_sync:{...detailSync,api_rate_limited:apiRateLimited,detail_endpoint_rate_limited:Boolean(detailSync.rate_limited),rate_limited:apiRateLimited,secondary_rate_limited:secondaryRateLimited,optional_rate_limited:optionalRateLimited,optional_access_blocked:optionalAccessBlocked}};
+  return{collected_at:Date.now()/1000,inventory_complete:true,current_user:currentUser,listings:[...listings.values()],notifications,orders,market_results:[],age_scan_items:ageScanItems,detail_sync:{...detailSync,age_known:knownAges,age_total:activeAgeRows.length,age_restored:restored,api_rate_limited:apiRateLimited,detail_endpoint_rate_limited:Boolean(detailSync.rate_limited),rate_limited:apiRateLimited,secondary_rate_limited:secondaryRateLimited,optional_rate_limited:optionalRateLimited,optional_access_blocked:optionalAccessBlocked}};
 }
 
 
@@ -681,12 +713,12 @@ function renderedPageAccessState(){
 
 // A collection may take minutes. Never hold a Chrome message port open.
 let collectionJob=null;
-function startCollection(reason,id){
+function startCollection(reason,id,serverEvidence={},accelerated=false){
   if(collectionJob?.status==="running")
     return {ok:false,error:"A Vinted collection is already running."};
   collectionJob={id,status:"running",startedAt:Date.now()};
   const job=collectionJob;
-  collectVintedData(reason).then(snapshot=>{
+  collectVintedData(reason,serverEvidence,accelerated).then(snapshot=>{
     job.result={ok:true,snapshot};
     job.status="done";
   }).catch(error=>{
@@ -701,7 +733,7 @@ function startCollection(reason,id){
 }
 chrome.runtime.onMessage.addListener((message,_sender,sendResponse)=>{
   if(message?.type==="collect-vinted-start"){
-    sendResponse(startCollection(message.reason||"periodic",String(message.job_id||"")));
+    sendResponse(startCollection(message.reason||"periodic",String(message.job_id||""),message.age_evidence||{},message.accelerated===true));
     return;
   }
   if(message?.type==="collect-vinted-result"){
@@ -723,7 +755,7 @@ chrome.runtime.onMessage.addListener((message,_sender,sendResponse)=>{
     return;
   }
   if(message?.type==="collect-vinted-data"){
-    collectVintedData(message.reason||"periodic")
+    collectVintedData(message.reason||"periodic",message.age_evidence||{},message.accelerated===true)
       .then(snapshot=>sendResponse({ok:true,snapshot}))
       .catch(error=>{
         traceBridge("collect.failed",error?.stack||error?.message||error,"error");
