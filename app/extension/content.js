@@ -415,12 +415,13 @@ async function enrichListingDetails(listings,reason="periodic",accelerated=false
   }
   // Scheduled checks reserve one of the existing three detail slots for a
   // rendered item if any publication age remains unknown.
-  const reserveRendered=reason==="periodic"&&eligible.some(row=>!hasListingAge(row));
-  const budget=accelerated&&eligible.some(row=>!hasListingAge(row))?24:3;
+  const missingPublishedAge=row=>row.status!=="draft"&&!hasListingAge(row);
+  const reserveRendered=reason==="periodic"&&eligible.some(missingPublishedAge);
+  const budget=accelerated&&eligible.some(missingPublishedAge)?24:3;
   const queue=missing.filter(row=>{
     const attempt=retries[row.id];
     return !attempt||Number(attempt.next_retry_at||0)<=now;
-  }).sort((a,b)=>Number(hasListingAge(a))-Number(hasListingAge(b)))
+  }).sort((a,b)=>Number(missingPublishedAge(b))-Number(missingPublishedAge(a)))
     .slice(0,budget-(reserveRendered?1:0));
   let enriched=0,rateLimited=false,accessBlocked=false,failures=0,attempted=0;
   for(const [index,row] of queue.entries()){
@@ -652,7 +653,7 @@ async function collectVintedData(reason="periodic",serverEvidence={},accelerated
   traceBridge("details.done","enriched="+detailSync.enriched+" attempted="+detailSync.attempted+" failed="+(detailSync.failed||0)+" pending="+detailSync.pending+" cooldown="+(detailSync.cooldown||0)+" blocked="+Boolean(detailSync.access_blocked));
   // No separate age-page sweep: publication evidence travels in the normal snapshot.
   const ageScanItems=[];
-  const activeAgeRows=[...listings.values()].filter(row=>["active","reserved","hidden","draft"].includes(String(row.status||"active")));
+  const activeAgeRows=[...listings.values()].filter(row=>["active","reserved","hidden"].includes(String(row.status||"active")));
   const knownAges=activeAgeRows.filter(hasListingAge).length;
   traceBridge("ages.coverage","known="+knownAges+" total="+activeAgeRows.length+" inventory="+listings.size);
 
