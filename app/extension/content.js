@@ -1,7 +1,7 @@
 (() => {
-if (globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ === 15) return;
-globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ = 15;
-const BRIDGE_CONTENT_PROTOCOL=15;
+if (globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ === 16) return;
+globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ = 16;
+const BRIDGE_CONTENT_PROTOCOL=16;
 // Diagnostic events contain only step names, counts and errors, never account data.
 function traceBridge(stage,detail="",level="info",metadata={}){
   try{
