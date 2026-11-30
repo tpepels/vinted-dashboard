@@ -55,9 +55,9 @@ async function refresh() {
     return show("Not connected. Enter the pairing code shown in your dashboard.");
   }
   const status = response.status || {};
-  const recovery = $("#accelerated-age-recovery");
-  recovery.checked = response.accelerated_age_recovery === true;
-  recovery.disabled = response.manualSyncProgress?.state === "running";
+  const recovery = $("#age-recovery-speed");
+  recovery.value = response.recovery_speed || "normal";
+  recovery.disabled = response.manualSyncProgress?.state === "running" || Boolean(pausedUntil(status));
   const last = status.at ? localDateTime(status.at) : null;
   const paused = pausedUntil(status);
   $("#sync").disabled = response.manualSyncProgress?.state === "running" || Boolean(paused) || Number(response.next_sync_at||0)>Date.now();
@@ -123,11 +123,11 @@ $("#sync").onclick = async () => {
   }
 };
 
-$("#accelerated-age-recovery").onchange = async () => {
-  const control = $("#accelerated-age-recovery");
-  const response = await send({type:"set-accelerated-age-recovery",enabled:control.checked});
-  if(!response?.ok)show(response?.error||"Could not change recovery mode.",true);
+$("#age-recovery-speed").onchange = async () => {
+  const control = $("#age-recovery-speed");
+  const response = await send({type:"set-age-recovery-speed",speed:control.value});
   await refresh();
+  if(!response?.ok)show(response?.error||"Could not change recovery speed.",true);
 };
 
 $("#dashboard").onclick = async () => {
