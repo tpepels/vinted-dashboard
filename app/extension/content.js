@@ -1,7 +1,18 @@
 (() => {
-if (globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ === 16) return;
-globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ = 16;
-const BRIDGE_CONTENT_PROTOCOL=16;
+if (globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ === 17) return;
+globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ = 17;
+const BRIDGE_CONTENT_PROTOCOL=17;
+// Keep these bounded presets identical in the background and content contexts.
+const AGE_RECOVERY_PRESETS=Object.freeze({
+  normal:Object.freeze({budget:3,spacing:6000}),
+  moderate:Object.freeze({budget:24,spacing:15000}),
+  fast:Object.freeze({budget:48,spacing:10000}),
+  maximum:Object.freeze({budget:72,spacing:6000}),
+});
+function recoverySpeed(value){
+  return typeof value==="string"&&Object.hasOwn(AGE_RECOVERY_PRESETS,value)?value:"normal";
+}
+
 // Diagnostic events contain only step names, counts and errors, never account data.
 function traceBridge(stage,detail="",level="info",metadata={}){
   try{
@@ -371,7 +382,7 @@ async function fetchItemPage(row,minDelayMs=6000){
   if(!detail)throw Object.assign(new Error("No item metadata in Vinted page"),{detailReason:"unrecognized_page"});
   return detail;
 }
-async function enrichListingDetails(listings,reason="periodic",accelerated=false){
+async function enrichListingDetails(listings,reason="periodic",speed="normal"){
   let stored={};
   try{stored=await chrome.storage.local.get([LISTING_DETAIL_CACHE_KEY,LISTING_DETAIL_RETRY_KEY])}catch{}
   const cache=(stored&&typeof stored[LISTING_DETAIL_CACHE_KEY]==="object"&&stored[LISTING_DETAIL_CACHE_KEY])||{};
@@ -419,17 +430,21 @@ async function enrichListingDetails(listings,reason="periodic",accelerated=false
   // rendered item if any publication age remains unknown.
   const missingPublishedAge=row=>row.status!=="draft"&&!hasListingAge(row);
   const reserveRendered=reason==="periodic"&&eligible.some(missingPublishedAge);
-  const budget=accelerated&&eligible.some(missingPublishedAge)?24:3;
+  const effectiveSpeed=eligible.some(missingPublishedAge)?recoverySpeed(speed):"normal";
+  const {budget,spacing}=AGE_RECOVERY_PRESETS[effectiveSpeed];
   const queue=missing.filter(row=>{
     const attempt=retries[row.id];
     return !attempt||Number(attempt.next_retry_at||0)<=now;
-  }).sort((a,b)=>Number(missingPublishedAge(b))-Number(missingPublishedAge(a)))
+  }).filter(row=>effectiveSpeed==="normal"||missingPublishedAge(row))
+    .sort((a,b)=>Number(missingPublishedAge(b))-Number(missingPublishedAge(a)))
     .slice(0,budget-(reserveRendered?1:0));
   let enriched=0,rateLimited=false,accessBlocked=false,failures=0,attempted=0;
+  const deadline=Date.now()+9*60*1000;
   for(const [index,row] of queue.entries()){
+    if(Date.now()+spacing>=deadline)break;
     try{
       attempted++;
-      const detail=await fetchItemPage(row,budget>3?15000:6000);
+      const detail=await fetchItemPage(row,spacing);
       row.metadata={...detail.metadata,...(row.metadata||{})};
       if(detail.images.length){row.image_urls=detail.images;row.image_url=detail.images[0]}
       if(detail.created&&!row.listed_at){row.listed_at=detail.created;row.listed_at_source="vinted_page"}
@@ -449,7 +464,7 @@ async function enrichListingDetails(listings,reason="periodic",accelerated=false
         retryChanged=true;
       }else if(retries[row.id]){delete retries[row.id];retryChanged=true}
       enriched++;
-      traceBridge("details.item.ok","attempt="+(index+1)+" source="+detail.source);
+      traceBridge("details.item.ok","attempt="+(index+1)+" source="+detail.source+" age="+(hasListingAge(row)?"known":"unknown"));
     }catch(error){
       failures++;
       const label=String(error?.detailReason||"fetch_error").slice(0,50);
@@ -493,7 +508,7 @@ async function enrichListingDetails(listings,reason="periodic",accelerated=false
     (!hasListingAge(row)||!cache[row.id])&&Number(retries[row.id]?.next_retry_at||0)>Date.now()
   ).length;
   return {
-    enriched,attempted,budget,failed:failures,
+    enriched,attempted,budget,spacing_ms:spacing,recovery_speed:effectiveSpeed,failed:failures,
     pending,deferred:pending,cooldown,
     rate_limited:rateLimited,access_blocked:accessBlocked,
   };
@@ -581,7 +596,7 @@ function applyServerPublicationEvidence(listings,evidence){
   }
   return restored;
 }
-async function collectVintedData(reason="periodic",serverEvidence={},accelerated=false){
+async function collectVintedData(reason="periodic",serverEvidence={},speed="normal"){
   traceBridge("collect.start","reason="+reason);
   const currentPayload=await fetchJson("/api/v2/users/current");
   const currentRaw=currentPayload?.user||currentPayload||{};
@@ -651,7 +666,7 @@ async function collectVintedData(reason="periodic",serverEvidence={},accelerated
   const detailEligible=[...listings.values()].filter(row=>row?.id&&["active","reserved","hidden","draft"].includes(String(row.status||"active"))).length;
   const detailSync=secondaryAccessBlocked
     ? {enriched:0,attempted:0,pending:detailEligible,deferred:detailEligible,rate_limited:secondaryRateLimited,access_blocked:true}
-    : await enrichListingDetails(listings,reason,accelerated);
+    : await enrichListingDetails(listings,reason,speed);
   traceBridge("details.done","enriched="+detailSync.enriched+" attempted="+detailSync.attempted+" failed="+(detailSync.failed||0)+" pending="+detailSync.pending+" cooldown="+(detailSync.cooldown||0)+" blocked="+Boolean(detailSync.access_blocked));
   // No separate age-page sweep: publication evidence travels in the normal snapshot.
   const ageScanItems=[];
@@ -716,12 +731,12 @@ function renderedPageAccessState(){
 
 // A collection may take minutes. Never hold a Chrome message port open.
 let collectionJob=null;
-function startCollection(reason,id,serverEvidence={},accelerated=false){
+function startCollection(reason,id,serverEvidence={},speed="normal"){
   if(collectionJob?.status==="running")
     return {ok:false,error:"A Vinted collection is already running."};
   collectionJob={id,status:"running",startedAt:Date.now()};
   const job=collectionJob;
-  collectVintedData(reason,serverEvidence,accelerated).then(snapshot=>{
+  collectVintedData(reason,serverEvidence,speed).then(snapshot=>{
     job.result={ok:true,snapshot};
     job.status="done";
   }).catch(error=>{
@@ -736,7 +751,7 @@ function startCollection(reason,id,serverEvidence={},accelerated=false){
 }
 chrome.runtime.onMessage.addListener((message,_sender,sendResponse)=>{
   if(message?.type==="collect-vinted-start"){
-    sendResponse(startCollection(message.reason||"periodic",String(message.job_id||""),message.age_evidence||{},message.accelerated===true));
+    sendResponse(startCollection(message.reason||"periodic",String(message.job_id||""),message.age_evidence||{},recoverySpeed(message.recovery_speed)));
     return;
   }
   if(message?.type==="collect-vinted-result"){
@@ -758,7 +773,7 @@ chrome.runtime.onMessage.addListener((message,_sender,sendResponse)=>{
     return;
   }
   if(message?.type==="collect-vinted-data"){
-    collectVintedData(message.reason||"periodic",message.age_evidence||{},message.accelerated===true)
+    collectVintedData(message.reason||"periodic",message.age_evidence||{},recoverySpeed(message.recovery_speed))
       .then(snapshot=>sendResponse({ok:true,snapshot}))
       .catch(error=>{
         traceBridge("collect.failed",error?.stack||error?.message||error,"error");
