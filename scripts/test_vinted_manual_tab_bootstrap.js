@@ -21,7 +21,7 @@ async function scenario(mode,reason="manual",rememberedOrigin=null,accountId=nul
     runtime:{
       getManifest:()=>({content_scripts:[{matches:[
         "https://www.vinted.pt/*","https://www.vinted.nl/*",
-      ]}],version:"3.4.20"}),
+      ]}],version:"3.4.21"}),
       onInstalled:{addListener(){}},onStartup:{addListener(){}},
       onMessage:{addListener(){}},
     },
@@ -61,7 +61,7 @@ async function scenario(mode,reason="manual",rememberedOrigin=null,accountId=nul
       async sendMessage(id,request){
         assert(tabs.some(t=>t.id===id),"Messages must target a real tab");
         if(request.type==="bridge-content-protocol"){
-          return {protocol:mode==="stale"&&id===10&&!reloaded.length?9:16};
+          return {protocol:mode==="stale"&&id===10&&!reloaded.length?9:17};
         }
         if(request.type==="collect-vinted-start"){
           if(mode==="redirecting"){assert(getCalls>=12,"Wait for navigation to settle before collection");assert.equal(tabs.find(t=>t.id===id).url,"https://www.vinted.pt/member/42");}
