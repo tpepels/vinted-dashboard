@@ -622,3 +622,49 @@ def test_verified_vinted_publication_date_survives_missing_sync_evidence():
         ).scalar_one()
         assert datetime.fromisoformat(listing.extra["listed_at"]) == published
         assert listing.extra["listed_at_source"] == "vinted_page"
+
+
+def test_publication_history_restores_lost_exact_and_relative_dates():
+    workspace_id = _workspace("recover-publication-history")
+    published = NOW - timedelta(days=80)
+    snap = _snapshot(listed_at=published.isoformat(), collected_at=NOW - timedelta(days=5))
+    snap["listings"][0]["listed_at_source"] = "vinted_detail"
+    relative = {
+        **snap["listings"][0], "id": "V-DATE-2", "listed_at": None,
+        "listed_at_source": None, "listed_age_seconds": 21 * 86400,
+        "listed_age_source": "vinted_page_uploaded", "listed_age_text": "3 weeks ago",
+    }
+    unrelated = {
+        **snap["listings"][0], "id": "V-DATE-3", "listed_at_source": "first_seen",
+    }
+    snap["listings"].extend([relative, unrelated])
+    record_workspace_snapshot(workspace_id, snap, extension_version="3.4.19")
+    # Simulate the previously deployed regression clearing the current listing.
+    with db.session_scope() as session:
+        for listing in session.execute(
+            select(models.ChannelListing).where(models.ChannelListing.workspace_id == workspace_id)
+        ).scalars():
+            listing.extra = {}
+    from app.vinted_publication import recover_publication_evidence
+    with db.session_scope() as session:
+        listings = session.execute(
+            select(models.ChannelListing).where(models.ChannelListing.workspace_id == workspace_id)
+        ).scalars().all()
+        found = recover_publication_evidence(session, listings)
+        rows = {row.external_id: found.get(row.id) for row in listings}
+        assert datetime.fromisoformat(rows["V-DATE-1"]["listed_at"]) == published
+        assert rows["V-DATE-2"]["listed_age_seconds"] == 21 * 86400
+        assert datetime.fromisoformat(rows["V-DATE-2"]["listed_age_observed_at"]) == NOW - timedelta(days=5)
+        assert rows["V-DATE-3"] is None
+        analytics = build_vinted_analytics(session, workspace_id, days=90, strategy=DEFAULT_STRATEGY, now=NOW)
+        assert analytics["summary"]["actual_age_count"] == 2
+        assert analytics["summary"]["approximate_age_count"] == 1
+        assert analytics["summary"]["unknown_age_count"] == 1
+    fresh = _snapshot(listed_at=None, collected_at=NOW)
+    record_workspace_snapshot(workspace_id, fresh, extension_version="3.4.19")
+    with db.session_scope() as session:
+        listing = session.execute(select(models.ChannelListing).where(
+            models.ChannelListing.workspace_id == workspace_id,
+            models.ChannelListing.external_id == "V-DATE-1",
+        )).scalar_one()
+        assert datetime.fromisoformat(listing.extra["listed_at"]) == published
