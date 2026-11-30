@@ -229,11 +229,11 @@ def test_ci_does_not_commit_a_static_fernet_key():
 def test_content_script_caches_rich_vinted_listing_details_for_cross_listing():
     content = (ROOT / "app" / "extension" / "content.js").read_text(encoding="utf-8")
     assert 'LISTING_DETAIL_CACHE_KEY="vintedListingDetailCacheV4"' in content
-    assert 'function enrichListingDetails(listings,reason="periodic")' in content
+    assert 'function enrichListingDetails(listings,reason="periodic",speed="normal")' in content
     assert "image_urls:detail.images.slice(0,20)" in content
-    assert ": await enrichListingDetails(listings,reason);" in content
+    assert ": await enrichListingDetails(listings,reason,speed);" in content
     assert "const queue=missing.filter(row=>" in content
-    assert "async function fetchItemPage(row)" in content
+    assert "async function fetchItemPage(row,minDelayMs=6000)" in content
     assert "function itemPageData(html,id)" in content
     assert "vintedListingDetailRetryV1" in content
     assert '"/api/v2/items/"' not in content
@@ -246,7 +246,7 @@ def test_content_script_does_not_trust_generic_api_dates_for_posting_age():
     age = (ROOT / "app" / "extension" / "vinted_age.js").read_text(encoding="utf-8")
     assert "function secondsFromRelative(value)" in age
     assert "relativeAgeFromRaw" not in content
-    assert 'first(raw,"created_at_ts","created_timestamp_ts","uploaded_ts","upload_date_dte")' in content
+    assert '["created_at_ts","created_timestamp_ts","uploaded_ts","upload_date_dte"]' in content
     assert '"created_at","uploaded_at","posted_at"' not in content
     assert 'listed_age_seconds:null,listed_age_source:null,listed_age_text:null' in content
 
@@ -358,3 +358,14 @@ def test_vinted_age_worker_detects_site_rate_limit_and_pauses():
     assert "AGE_RATE_LIMIT_BASE_COOLDOWN_MS" in background
     assert "job.cooldown_until=Date.now()+cooldown" in background
     assert "await closeAgeWorkerWindow(job)" in background
+
+
+def test_age_recovery_presets_are_consistent_and_bounded():
+    content = (ROOT / "app" / "extension" / "content.js").read_text(encoding="utf-8")
+    background = (ROOT / "app" / "extension" / "background.js").read_text(encoding="utf-8")
+    for preset in ("normal:Object.freeze({budget:3,spacing:6000})",
+                   "moderate:Object.freeze({budget:24,spacing:15000})",
+                   "fast:Object.freeze({budget:48,spacing:10000})",
+                   "maximum:Object.freeze({budget:72,spacing:6000})"):
+        assert preset in content
+        assert preset in background
