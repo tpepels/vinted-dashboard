@@ -320,7 +320,7 @@ async function updateAgeFailures(scanned,ages){
 // new tab, independent sweep, alarm or additional detail request budget.
 async function probeScheduledListingAge(tab,origin,listings){
   const candidates=listings.filter(row=>/^[0-9]+$/.test(String(row.id||""))
-    &&["active","reserved","hidden","draft"].includes(String(row.status||"active"))
+    &&["active","reserved","hidden"].includes(String(row.status||"active"))
     &&!row.listed_at
     &&!(row.listed_age_seconds!=null&&String(row.listed_age_source||"").startsWith("vinted_page")))
     .map(row=>({id:String(row.id),url:origin+"/items/"+row.id}));
