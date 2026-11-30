@@ -15,7 +15,24 @@ const AGE_RATE_LIMIT_MAX_COOLDOWN_MS=6*60*60*1000;
 const API_RATE_LIMIT_COOLDOWN_MS=60*60*1000;
 const AGE_FAILURE_COOLDOWN_MS=24*60*60*1000;
 const AGE_JOB_WATCHDOG_MS=240000;
-const CONTENT_PROTOCOL=16;
+const CONTENT_PROTOCOL=17;
+// Keep these bounded presets identical in the background and content contexts.
+const AGE_RECOVERY_PRESETS=Object.freeze({
+  normal:Object.freeze({budget:3,spacing:6000}),
+  moderate:Object.freeze({budget:24,spacing:15000}),
+  fast:Object.freeze({budget:48,spacing:10000}),
+  maximum:Object.freeze({budget:72,spacing:6000}),
+});
+function recoverySpeed(value){
+  return typeof value==="string"&&Object.hasOwn(AGE_RECOVERY_PRESETS,value)?value:"normal";
+}
+// Migrate the old checkbox without resetting an already enabled recovery.
+function savedRecoverySpeed(data){
+  return data.ageRecoverySpeed===undefined
+    ?(data.acceleratedAgeRecovery===true?"moderate":"normal")
+    :recoverySpeed(data.ageRecoverySpeed);
+}
+
 const DIAGNOSTIC_LOG_KEY="bridgeDiagnosticLogV1";
 const DIAGNOSTIC_LOG_LIMIT=160;
 const LOST_MESSAGE_CHANNEL=/A listener indicated an asynchronous response|message (?:port|channel) closed|The message port closed before a response was received/i;
@@ -166,7 +183,7 @@ async function ensureCurrentContentScript(tab,reason="periodic",temporary=false)
     return await probeCurrentContentScript(reloaded);
   }
 }
-async function collectFromVintedTab(tab,reason,ageEvidence={},accelerated=false){
+async function collectFromVintedTab(tab,reason,ageEvidence={},speed="normal"){
   // Long-lived sendMessage replies are dropped after the Vinted fetch has
   // taken about 25 seconds. Each IPC request now returns immediately; the
   // actual scrape continues once in the content script and can be polled.
@@ -175,7 +192,7 @@ async function collectFromVintedTab(tab,reason,ageEvidence={},accelerated=false)
   await logDiagnostic("collect.start","tab="+tab.id+" job="+jobId+" reason="+reason);
   let started;
   try{
-    started=await message(tab.id,{type:"collect-vinted-start",reason,job_id:jobId,age_evidence:ageEvidence,accelerated});
+    started=await message(tab.id,{type:"collect-vinted-start",reason,job_id:jobId,age_evidence:ageEvidence,recovery_speed:recoverySpeed(speed)});
   }catch(error){
     await logDiagnostic("collect.start.channel.error",error?.message||error,"error");
     throw error;
@@ -590,21 +607,21 @@ async function processAgeJobWave(){
 }
 
 async function pair(code){const response=await fetch(API_ORIGIN+"/api/extension/pair",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:String(code||"").trim().toUpperCase(),extension_version:chrome.runtime.getManifest().version,device_name:"Chrome"})});let body={};try{body=await response.json()}catch{}if(!response.ok)throw new Error(body.detail||"Pairing failed");await chrome.storage.local.set({bridgeToken:body.token,bridgeWorkspace:body.workspace});return body}
-async function unpair(){await stopLegacyAgeScan();await chrome.storage.local.remove(["bridgeToken","bridgeWorkspace","syncStatus","manualSyncProgress","vintedAccountId","vintedOrigin","lastSyncAttemptAt","lastSuccessfulSyncAt","acceleratedAgeRecovery",AGE_CACHE_KEY,AGE_FAILURES_KEY,AGE_JOB_KEY])}
+async function unpair(){await stopLegacyAgeScan();await chrome.storage.local.remove(["bridgeToken","bridgeWorkspace","syncStatus","manualSyncProgress","vintedAccountId","vintedOrigin","lastSyncAttemptAt","lastSuccessfulSyncAt","acceleratedAgeRecovery","ageRecoverySpeed",AGE_CACHE_KEY,AGE_FAILURES_KEY,AGE_JOB_KEY])}
 async function connectionStatus(){
   const data=await stored();
-  const local=await chrome.storage.local.get(["manualSyncProgress","lastSyncAttemptAt","lastSuccessfulSyncAt","acceleratedAgeRecovery"]);
+  const local=await chrome.storage.local.get(["manualSyncProgress","lastSyncAttemptAt","lastSuccessfulSyncAt","acceleratedAgeRecovery","ageRecoverySpeed"]);
   const progress=local.manualSyncProgress;
   const next_sync_at=Number(local.lastSyncAttemptAt||local.lastSuccessfulSyncAt||0)+SYNC_INTERVAL_MS;
-  const accelerated_age_recovery=local.acceleratedAgeRecovery===true;
+  const recovery_speed=savedRecoverySpeed(local);
   const tabs=await chrome.tabs.query({url:VINTED_PATTERNS}).catch(()=>[]);
   const vinted_tab_open=tabs.some(tab=>tab?.id!=null);
-  if(!data.bridgeToken)return{paired:false,status:data.syncStatus||null,apiOrigin:API_ORIGIN,vinted_tab_open,manualSyncProgress:progress,next_sync_at,accelerated_age_recovery};
+  if(!data.bridgeToken)return{paired:false,status:data.syncStatus||null,apiOrigin:API_ORIGIN,vinted_tab_open,manualSyncProgress:progress,next_sync_at,recovery_speed};
   try{
     const remote=await api("/api/extension/status");
-    return{paired:true,workspace:data.bridgeWorkspace,remote,status:data.syncStatus||null,apiOrigin:API_ORIGIN,vinted_tab_open,manualSyncProgress:progress,next_sync_at,accelerated_age_recovery};
+    return{paired:true,workspace:data.bridgeWorkspace,remote,status:data.syncStatus||null,apiOrigin:API_ORIGIN,vinted_tab_open,manualSyncProgress:progress,next_sync_at,recovery_speed};
   }catch(error){
-    return{paired:true,workspace:data.bridgeWorkspace,status:data.syncStatus||null,error:error instanceof Error?error.message:String(error),apiOrigin:API_ORIGIN,vinted_tab_open,manualSyncProgress:progress,next_sync_at,accelerated_age_recovery};
+    return{paired:true,workspace:data.bridgeWorkspace,status:data.syncStatus||null,error:error instanceof Error?error.message:String(error),apiOrigin:API_ORIGIN,vinted_tab_open,manualSyncProgress:progress,next_sync_at,recovery_speed};
   }
 }
 // Every trigger shares the same in-flight promise and persisted attempt gate.
@@ -614,7 +631,7 @@ function runSync(reason="manual"){
   return syncInFlight;
 }
 async function runGuardedSync(reason){
-  const statusData=await chrome.storage.local.get(["syncStatus","lastSyncAttemptAt","lastSuccessfulSyncAt","acceleratedAgeRecovery"]);
+  const statusData=await chrome.storage.local.get(["syncStatus","lastSyncAttemptAt","lastSuccessfulSyncAt","acceleratedAgeRecovery","ageRecoverySpeed"]);
   const previousStatus=statusData?.syncStatus||{};
   const lastAttempt=Number(statusData?.lastSyncAttemptAt||statusData?.lastSuccessfulSyncAt||0);
   const apiCooldownUntil=Number(previousStatus.api_cooldown_until||0);
@@ -651,8 +668,10 @@ async function runGuardedSync(reason){
         if(saved?.ages&&typeof saved.ages==="object"&&!Array.isArray(saved.ages))ageEvidence=saved.ages;
       }catch(error){await logDiagnostic("ages.server.unavailable",String(error?.message||error),"warn")}
       await logDiagnostic("ages.server.available","count="+Object.keys(ageEvidence).length);
-      const accelerated=statusData.acceleratedAgeRecovery===true;
-      const response=await collectFromVintedTab(tab,reason,ageEvidence,accelerated);
+      const speed=savedRecoverySpeed(statusData);
+      const recovery=AGE_RECOVERY_PRESETS[speed];
+      await logDiagnostic("ages.recovery.policy","speed="+speed+" budget="+recovery.budget+" spacing_ms="+recovery.spacing);
+      const response=await collectFromVintedTab(tab,reason,ageEvidence,speed);
       if(!response?.ok){
         if(response?.rate_limited||response?.access_blocked){
           const cooldownUntil=Date.now()+VINTED_ACCESS_COOLDOWN_MS;
@@ -665,7 +684,7 @@ async function runGuardedSync(reason){
             api_cooldown_until:cooldownUntil,
             vinted_cooldown_until:0,
           };
-          await chrome.storage.local.set({syncStatus:status,acceleratedAgeRecovery:false});
+          await chrome.storage.local.set({syncStatus:status,ageRecoverySpeed:"normal",acceleratedAgeRecovery:false});
           return status;
         }
         throw new Error(response?.error||"Could not read Vinted data.");
@@ -680,10 +699,10 @@ async function runGuardedSync(reason){
         throw new Error("Refusing an empty or incomplete Vinted inventory snapshot; existing active listings are protected.");
       let probe={scanned:0,updated:0,failed:0,blocked:false};
       if(reason==="periodic"&&temporary!==null&&
-        Number.isInteger(detailSync.attempted)&&detailSync.attempted<Math.min(accelerated?24:3,Number(detailSync.budget||3))&&
+        Number.isInteger(detailSync.attempted)&&detailSync.attempted<Math.min(recovery.budget,Number(detailSync.budget||3))&&
         !detailSync.api_rate_limited&&!detailSync.rate_limited&&!detailSync.access_blocked&&
         !detailSync.optional_rate_limited&&!detailSync.optional_access_blocked&&!detailSync.secondary_rate_limited){
-        try{await sleep(accelerated?15000:6000);probe=await probeScheduledListingAge(tab,tabUrl.origin,snapshot.listings)}
+        try{await sleep(recovery.spacing);probe=await probeScheduledListingAge(tab,tabUrl.origin,snapshot.listings)}
         catch(error){await logDiagnostic("ages.rendered.failed",String(error?.message||error),"warn")}
       }
       const accessBlocked=Boolean(detailSync.api_rate_limited||detailSync.rate_limited||detailSync.access_blocked||detailSync.optional_access_blocked||detailSync.secondary_rate_limited||probe.blocked);
@@ -693,7 +712,7 @@ async function runGuardedSync(reason){
         await chrome.storage.local.set({syncStatus:{...previousStatus,
           api_rate_limited:Boolean(detailSync.api_rate_limited||detailSync.rate_limited),
           api_cooldown_until:blockedUntil,page_cooldown_until:probe.blocked?blockedUntil:0,
-          vinted_cooldown_until:blockedUntil},acceleratedAgeRecovery:false});
+          vinted_cooldown_until:blockedUntil},ageRecoverySpeed:"normal",acceleratedAgeRecovery:false});
       }
       await logDiagnostic("ages.rendered","scanned="+probe.scanned+" updated="+probe.updated+" blocked="+probe.blocked);
       await logDiagnostic("sync.dashboard.upload","listings="+snapshot.listings.length+" orders="+snapshot.orders.length);
@@ -716,6 +735,8 @@ async function runGuardedSync(reason){
         age_total:ageRows.length,
         age_restored:Number(detailSync.age_restored||0),
         detail_budget:Number(detailSync.budget||3),
+        recovery_speed:speed,
+        detail_spacing_ms:Number(detailSync.spacing_ms||recovery.spacing),
         detail_enriched:Number(detailSync.enriched||0),
         detail_pending:Number(detailSync.pending??detailSync.deferred??0),
         detail_deferred:Number(detailSync.pending??detailSync.deferred??0),
@@ -735,7 +756,7 @@ async function runGuardedSync(reason){
       await chrome.storage.local.set({
         syncStatus:status,lastSuccessfulSyncAt:succeededAt,
       });
-      if(ageKnown===ageRows.length&&accelerated)await chrome.storage.local.set({acceleratedAgeRecovery:false});
+      if(ageKnown===ageRows.length&&speed!=="normal")await chrome.storage.local.set({ageRecoverySpeed:"normal",acceleratedAgeRecovery:false});
       await logDiagnostic("sync.success","listings="+status.listings+" orders="+status.orders+" ages="+ageKnown+"/"+ageRows.length);
       return status;
     }catch(error){
@@ -753,7 +774,7 @@ async function runGuardedSync(reason){
         api_rate_limited:rateLimited,
         api_cooldown_until:cooldown,
       };
-      await chrome.storage.local.set({syncStatus:status,...(cooldown>Date.now()?{acceleratedAgeRecovery:false}:{})});
+      await chrome.storage.local.set({syncStatus:status,...(cooldown>Date.now()?{ageRecoverySpeed:"normal",acceleratedAgeRecovery:false}:{})});
       return status;
     }finally{
       if(temporary!==null){try{await chrome.tabs.remove(temporary)}catch{}}
@@ -801,10 +822,16 @@ chrome.runtime.onMessage.addListener((msg,_sender,sendResponse)=>{
   (async()=>{
     if(msg?.type==="pair")return sendResponse(await pair(msg.code));
     if(msg?.type==="unpair"){await unpair();return sendResponse({ok:true})}
-    if(msg?.type==="set-accelerated-age-recovery"){
+    if(msg?.type==="set-age-recovery-speed"){
       if(!(await stored()).bridgeToken)throw new Error("Pair this extension first.");
-      await chrome.storage.local.set({acceleratedAgeRecovery:msg.enabled===true});
-      return sendResponse({ok:true});
+      if(syncInFlight)throw new Error("Change recovery speed after the current check finishes.");
+      if(typeof msg.speed!=="string"||!Object.hasOwn(AGE_RECOVERY_PRESETS,msg.speed))
+        throw new Error("Unknown recovery speed.");
+      const previous=(await chrome.storage.local.get(["syncStatus"])).syncStatus||{};
+      const until=Math.max(Number(previous.api_cooldown_until||0),Number(previous.page_cooldown_until||0),Number(previous.vinted_cooldown_until||0));
+      if(msg.speed!=="normal"&&until>Date.now())throw new Error("Vinted access is paused until the cooldown ends.");
+      await chrome.storage.local.set({ageRecoverySpeed:msg.speed,acceleratedAgeRecovery:false});
+      return sendResponse({ok:true,recovery_speed:msg.speed});
     }
     if(msg?.type==="sync-now")return sendResponse(await startManualSync());
     if(msg?.type==="sync-progress")return sendResponse({ok:true,progress:(await chrome.storage.local.get(["manualSyncProgress"])).manualSyncProgress||null});
