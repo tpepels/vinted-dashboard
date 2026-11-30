@@ -665,7 +665,7 @@ async function runGuardedSync(reason){
             api_cooldown_until:cooldownUntil,
             vinted_cooldown_until:0,
           };
-          await chrome.storage.local.set({syncStatus:status});
+          await chrome.storage.local.set({syncStatus:status,acceleratedAgeRecovery:false});
           return status;
         }
         throw new Error(response?.error||"Could not read Vinted data.");
@@ -683,7 +683,7 @@ async function runGuardedSync(reason){
         Number.isInteger(detailSync.attempted)&&detailSync.attempted<Math.min(accelerated?24:3,Number(detailSync.budget||3))&&
         !detailSync.api_rate_limited&&!detailSync.rate_limited&&!detailSync.access_blocked&&
         !detailSync.optional_rate_limited&&!detailSync.optional_access_blocked&&!detailSync.secondary_rate_limited){
-        try{probe=await probeScheduledListingAge(tab,tabUrl.origin,snapshot.listings)}
+        try{await sleep(accelerated?15000:6000);probe=await probeScheduledListingAge(tab,tabUrl.origin,snapshot.listings)}
         catch(error){await logDiagnostic("ages.rendered.failed",String(error?.message||error),"warn")}
       }
       const accessBlocked=Boolean(detailSync.api_rate_limited||detailSync.rate_limited||detailSync.access_blocked||detailSync.optional_access_blocked||detailSync.secondary_rate_limited||probe.blocked);
@@ -693,7 +693,7 @@ async function runGuardedSync(reason){
         await chrome.storage.local.set({syncStatus:{...previousStatus,
           api_rate_limited:Boolean(detailSync.api_rate_limited||detailSync.rate_limited),
           api_cooldown_until:blockedUntil,page_cooldown_until:probe.blocked?blockedUntil:0,
-          vinted_cooldown_until:blockedUntil}});
+          vinted_cooldown_until:blockedUntil},acceleratedAgeRecovery:false});
       }
       await logDiagnostic("ages.rendered","scanned="+probe.scanned+" updated="+probe.updated+" blocked="+probe.blocked);
       await logDiagnostic("sync.dashboard.upload","listings="+snapshot.listings.length+" orders="+snapshot.orders.length);
@@ -735,7 +735,7 @@ async function runGuardedSync(reason){
       await chrome.storage.local.set({
         syncStatus:status,lastSuccessfulSyncAt:succeededAt,
       });
-      if(ageRows.length&&ageKnown===ageRows.length&&accelerated)await chrome.storage.local.set({acceleratedAgeRecovery:false});
+      if(ageKnown===ageRows.length&&accelerated)await chrome.storage.local.set({acceleratedAgeRecovery:false});
       await logDiagnostic("sync.success","listings="+status.listings+" orders="+status.orders+" ages="+ageKnown+"/"+ageRows.length);
       return status;
     }catch(error){
@@ -753,7 +753,7 @@ async function runGuardedSync(reason){
         api_rate_limited:rateLimited,
         api_cooldown_until:cooldown,
       };
-      await chrome.storage.local.set({syncStatus:status});
+      await chrome.storage.local.set({syncStatus:status,...(cooldown>Date.now()?{acceleratedAgeRecovery:false}:{})});
       return status;
     }finally{
       if(temporary!==null){try{await chrome.tabs.remove(temporary)}catch{}}
