@@ -5521,7 +5521,8 @@ function renderVintedBehavior(data) {
   const analyticsCurrency = data.currency || "EUR";
   $("#vinted-coverage").textContent =
     (summary.tracked_active_listings || 0) + " of " + (summary.active_listings || 0)
-    + " active listings have snapshot history";
+    + " active listings have snapshot history · "
+    + (summary.actual_age_count || 0) + " have a posting age";
 
   $("#vinted-metrics").innerHTML =
     metric("Views gained", summary.views_gained || 0, data.period_label || data.days + " days")
@@ -5606,7 +5607,7 @@ function renderVintedBehavior(data) {
         return '<tr class="analytics-listing" data-id="' + esc(row.listing_id) + '"><td><div class="title">'
           + title + '</div><div class="sub">' + esc(row.category) + " · "
           + money(row.price_cents, row.currency) + "</div></td><td>"
-          + (row.age_days == null ? "—" : esc(row.age_days) + " d")
+          + (row.age_days == null ? "—" : (row.age_days_approximate ? "≈ " : "") + esc(row.age_days) + " d")
           + "</td><td>"
           + esc(row.views) + '</td><td class="gain">+' + esc(row.views_gain_window)
           + "</td><td>" + esc(row.favourites) + '</td><td class="gain">+' + esc(row.favourites_gain_window)
