@@ -15,6 +15,8 @@ let probeMode = "";
 const navigations = [];
 const uploads = [];
 let collectCount = 0;
+let lastRecoverySpeed;
+let messageListener;
 let blocked = false;
 let forbidden = false;
 let tabOpen = true;
@@ -26,7 +28,7 @@ const chrome = {
   runtime:{
     getManifest:()=>({content_scripts:[{matches:["https://www.vinted.pt/*"]}],version:"3.4.20"}),
     onInstalled:{addListener(){}},onStartup:{addListener(){}},
-    onMessage:{addListener(){}},
+    onMessage:{addListener(listener){messageListener=listener;}},
   },
   storage:{local:{
     async get(keys){return Object.fromEntries((keys||[]).map(key=>[key,state[key]]));},
@@ -51,7 +53,7 @@ const chrome = {
         assert.equal(payload.item_id,"1");
         return probeMode==="challenge"?{ok:true,challenged:true}:{ok:true,age:{seconds:35*86400,text:"5 weeks ago"}};
       }
-      if(payload.type==="collect-vinted-start"){collectCount++;return {ok:true,started:true}}
+      if(payload.type==="collect-vinted-start"){lastRecoverySpeed=payload.recovery_speed;collectCount++;return {ok:true,started:true}}
       if(payload.type==="collect-vinted-result"){
         if(blocked)return {ok:false,rate_limited:true,error:"Vinted API rate limited the inventory sync."};
         if(forbidden)return {ok:false,error:"Vinted denied the signed-in browser API request (HTTP 403) for /api/v2/users/current."};
@@ -102,9 +104,16 @@ vm.runInContext(source,context,{filename:"background.js"});
     due();
   }
 
+  state.acceleratedAgeRecovery=true;
+  assert.equal((await context.connectionStatus()).recovery_speed,"moderate");
+  function setSpeed(speed){return new Promise(resolve=>messageListener({type:"set-age-recovery-speed",speed},{},resolve));}
+  assert.equal((await setSpeed("maximum")).ok,true);
+  assert.equal((await setSpeed("invalid")).ok,false);
+  assert.equal((await context.connectionStatus()).recovery_speed,"maximum");
   tab.active=false;
   const first=await context.runSync("manual");
   assert(first.ok&&collectCount===1,"First due manual sync should succeed");
+  assert.equal(lastRecoverySpeed,"maximum");
   assert(first.age_scan_remaining===0,"No bulk page-age worker");
   const second=await context.runSync("manual");
   assert(second.ok&&collectCount===1&&second.sync_skipped_for_interval,
@@ -123,6 +132,8 @@ vm.runInContext(source,context,{filename:"background.js"});
   blocked=true;
   const denial=await context.runSync("periodic");
   assert(denial.api_rate_limited&&denial.api_cooldown_until>Date.now()+23*60*60*1000);
+  assert.equal(state.ageRecoverySpeed,"normal");
+  assert.equal((await setSpeed("maximum")).ok,false);
   const blockedAgain=await context.runSync("manual");
   const pausedAutomatic=await context.runSync("periodic");
   assert(collectCount===3&&blockedAgain.sync_skipped_for_api_cooldown&&pausedAutomatic.sync_skipped_for_api_cooldown,
