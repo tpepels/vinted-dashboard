@@ -28,9 +28,10 @@ const elements = Object.fromEntries([
   "#status", "#bridge-version", "#sync-details", "#detail-info",
   "#pair", "#paired", "#sync", "#pair-btn", "#code", "#dashboard", "#unpair",
   "#diagnostics", "#diagnostic-console", "#diagnostic-feedback",
-  "#refresh-logs", "#copy-logs", "#clear-logs", "#accelerated-age-recovery",
+  "#refresh-logs", "#copy-logs", "#clear-logs", "#age-recovery-speed",
 ].map(id => [id, element()]));
 let copiedText = null;
+let selectedSpeed = null;
 let response = {
   paired:true, workspace:"Personal Workspace",
   status: {
@@ -44,7 +45,7 @@ const ctx = {
   chrome: {
     runtime: {
       getManifest: () => ({version:"3.4.20"}),
-      sendMessage: async msg => msg.type==="diagnostics"
+      sendMessage: async msg => msg.type==="set-age-recovery-speed" ? (selectedSpeed=msg.speed,response.recovery_speed=msg.speed,{ok:true}) : msg.type==="diagnostics"
         ? {ok:true,lines:["2026-10-23 [ERROR] collect.channel.error: Chrome port closed"]}
         : msg.type==="diagnostics-clear" ? {ok:true} : response,
     },
@@ -64,6 +65,11 @@ vm.createContext(ctx);
   assert.match(elements["#detail-info"].textContent, /basic listing update has already been sent/);
   assert.equal(elements["#sync-details"].classList.contains("hidden"), false);
   assert.equal(elements["#bridge-version"].textContent, "Chrome Bridge v3.4.20");
+  assert.equal(elements["#age-recovery-speed"].value,"normal");
+  elements["#age-recovery-speed"].value="maximum";
+  await elements["#age-recovery-speed"].onchange();
+  assert.equal(selectedSpeed,"maximum");
+  assert.equal(elements["#age-recovery-speed"].value,"maximum");
   const dateLabel=ctx.localDateTime("2026-10-17T21:21:50Z");
   assert.match(dateLabel, /\b26\b/);
   assert.doesNotMatch(dateLabel, /2026|:\d\d:\d\d/);
@@ -80,6 +86,7 @@ vm.createContext(ctx);
   assert.match(elements["#status"].textContent, /All checks paused until/);
   assert.match(elements["#detail-info"].textContent, /All checks are paused until/);
   assert.equal(elements["#sync"].disabled,true);
+  assert.equal(elements["#age-recovery-speed"].disabled,true);
   response = {paired:true,vinted_tab_open:false,workspace:"Personal Workspace",status:{
     ok:true,at:"2026-10-12T10:28:20Z",listings:280,
   }};
