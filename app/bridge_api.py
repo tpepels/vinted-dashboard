@@ -31,6 +31,7 @@ from app.bridge_package import extension_source_version
 from app.constants import Channel, ListingStatus
 from app.product_models import ExtensionCredential, ExtensionPairing
 from app.workspace_ingest import record_workspace_snapshot
+from app.vinted_publication import recover_publication_evidence
 
 router = APIRouter()
 APP_NAME = os.getenv("APP_NAME", "Reseller Dashboard").strip() or "Reseller Dashboard"
@@ -231,6 +232,26 @@ def extension_listing_ages(
         "updated": len(seen),
         "missing": sorted(set(updates) - seen),
     }
+
+
+@router.get("/api/extension/listing-age-evidence")
+def extension_listing_age_evidence(context: RequestContext = Depends(extension_context)):
+    """Only verified publication evidence for the paired workspace's Vinted listings."""
+    with db.session_scope() as session:
+        listings = session.execute(
+            select(models.ChannelListing).where(
+                models.ChannelListing.workspace_id == context.workspace.id,
+                models.ChannelListing.channel == Channel.VINTED,
+                models.ChannelListing.status.in_(("active", "reserved", "hidden", "draft")),
+            )
+        ).scalars().all()
+        evidence = recover_publication_evidence(session, listings)
+        return {
+            "ages": {
+                str(row.external_id): evidence[row.id]
+                for row in listings if row.id in evidence
+            },
+        }
 
 
 @router.get("/api/extension/status")
