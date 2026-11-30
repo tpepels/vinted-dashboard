@@ -147,6 +147,7 @@ async function fetchJson(path,params={},options={}){
         "X-Requested-With":"XMLHttpRequest",
       },
     });
+    if(String(r.headers?.get?.("cf-mitigated")||"").toLowerCase()==="challenge")throw Object.assign(new Error("Vinted API challenged the request."),{vintedChallenged:true,vintedRateLimited:r.status===429});
     if(r.status===404)return null;
     if(r.status===429){
       if(attempt<maxRetries){await wait(rateLimitDelay(r,attempt));continue}
@@ -166,6 +167,7 @@ async function fetchJson(path,params={},options={}){
       throw error;
     }
     if(!r.ok)throw new Error(`Vinted returned HTTP ${r.status} for ${url.pathname}`);
+    if(/text\/html/i.test(String(r.headers?.get?.("content-type")||"")))throw Object.assign(new Error("Vinted API returned an HTML access page."),{vintedChallenged:true});
     return await r.json();
   }
   return null;
