@@ -117,7 +117,7 @@ async function scenario(mode) {
         const id = pathname.match(/^\/items\/(\d+)/)?.[1];
         detailRequests += 1;
         detailIds.push(id);
-        if (mode === "detail429" && detailRequests > 1) return response(429, {});
+        if (["detail429","accelerated429"].includes(mode) && detailRequests > 1) return response(429, {});
         if (mode === "page404") return response(404, "");
         if (mode === "unrecognizedPage") return response(200, "<html><body>No item data here</body></html>");
         if (mode === "detail403") return response(403, "");
@@ -147,7 +147,8 @@ async function scenario(mode) {
 
   function collect() {
     return new Promise((resolve) => listeners[0](
-      { type: "collect-vinted-data", reason: "manual" },
+      { type: "collect-vinted-data", reason: "manual", accelerated:mode.startsWith("accelerated"),
+        age_evidence:mode==="serverEvidence"?Object.fromEntries(items.map(item=>[item.id,{listed_at:new Date(Date.now()-30*86400*1000).toISOString(),listed_at_source:"vinted_detail"}])):{} },
       {},
       (result) => resolve(result),
     ));
@@ -186,6 +187,16 @@ function assert(condition, message) {
 
   assert(unlimited.result.snapshot.inventory_complete === true,
     "Success must explicitly confirm complete wardrobe pagination");
+  const accelerated=await scenario("accelerated");
+  assert(accelerated.result.ok&&accelerated.detailRequests===24,"Opt-in backfill must have exactly the bounded 24-page budget");
+  assert(accelerated.result.snapshot.detail_sync.age_known===24,"Count actual recovered dates");
+  const stopped=await scenario("accelerated429");
+  assert(stopped.detailRequests===2&&stopped.optionalRequests===0&&stopped.result.snapshot.detail_sync.rate_limited,
+    "Accelerated backfill must stop immediately after denial");
+  const serverEvidence=await scenario("serverEvidence");
+  assert(serverEvidence.result.snapshot.listings.every(row=>row.listed_at),
+    "Recover server evidence for every matching listing");
+  assert(serverEvidence.result.snapshot.detail_sync.age_restored===50,"Count recovered ages");
   const cachedComplete=await scenario("cachedComplete");
   assert(cachedComplete.firstIds.join(",")==="1,2,3"&&cachedComplete.detailIds.slice(3).join(",")==="4,5,6",
     "Metadata cache must not suppress publication-age recovery or re-fetch known dates");
