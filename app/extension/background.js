@@ -166,7 +166,7 @@ async function ensureCurrentContentScript(tab,reason="periodic",temporary=false)
     return await probeCurrentContentScript(reloaded);
   }
 }
-async function collectFromVintedTab(tab,reason){
+async function collectFromVintedTab(tab,reason,ageEvidence={},accelerated=false){
   // Long-lived sendMessage replies are dropped after the Vinted fetch has
   // taken about 25 seconds. Each IPC request now returns immediately; the
   // actual scrape continues once in the content script and can be polled.
@@ -175,7 +175,7 @@ async function collectFromVintedTab(tab,reason){
   await logDiagnostic("collect.start","tab="+tab.id+" job="+jobId+" reason="+reason);
   let started;
   try{
-    started=await message(tab.id,{type:"collect-vinted-start",reason,job_id:jobId});
+    started=await message(tab.id,{type:"collect-vinted-start",reason,job_id:jobId,age_evidence:ageEvidence,accelerated});
   }catch(error){
     await logDiagnostic("collect.start.channel.error",error?.message||error,"error");
     throw error;
@@ -590,20 +590,21 @@ async function processAgeJobWave(){
 }
 
 async function pair(code){const response=await fetch(API_ORIGIN+"/api/extension/pair",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:String(code||"").trim().toUpperCase(),extension_version:chrome.runtime.getManifest().version,device_name:"Chrome"})});let body={};try{body=await response.json()}catch{}if(!response.ok)throw new Error(body.detail||"Pairing failed");await chrome.storage.local.set({bridgeToken:body.token,bridgeWorkspace:body.workspace});return body}
-async function unpair(){await stopLegacyAgeScan();await chrome.storage.local.remove(["bridgeToken","bridgeWorkspace","syncStatus","manualSyncProgress","vintedAccountId","vintedOrigin","lastSyncAttemptAt","lastSuccessfulSyncAt",AGE_CACHE_KEY,AGE_FAILURES_KEY,AGE_JOB_KEY])}
+async function unpair(){await stopLegacyAgeScan();await chrome.storage.local.remove(["bridgeToken","bridgeWorkspace","syncStatus","manualSyncProgress","vintedAccountId","vintedOrigin","lastSyncAttemptAt","lastSuccessfulSyncAt","acceleratedAgeRecovery",AGE_CACHE_KEY,AGE_FAILURES_KEY,AGE_JOB_KEY])}
 async function connectionStatus(){
   const data=await stored();
-  const local=await chrome.storage.local.get(["manualSyncProgress","lastSyncAttemptAt","lastSuccessfulSyncAt"]);
+  const local=await chrome.storage.local.get(["manualSyncProgress","lastSyncAttemptAt","lastSuccessfulSyncAt","acceleratedAgeRecovery"]);
   const progress=local.manualSyncProgress;
-  const next_sync_at=Math.max(Number(local.lastSyncAttemptAt||0),Number(local.lastSuccessfulSyncAt||0))+SYNC_INTERVAL_MS;
+  const next_sync_at=Number(local.lastSyncAttemptAt||local.lastSuccessfulSyncAt||0)+SYNC_INTERVAL_MS;
+  const accelerated_age_recovery=local.acceleratedAgeRecovery===true;
   const tabs=await chrome.tabs.query({url:VINTED_PATTERNS}).catch(()=>[]);
   const vinted_tab_open=tabs.some(tab=>tab?.id!=null);
-  if(!data.bridgeToken)return{paired:false,status:data.syncStatus||null,apiOrigin:API_ORIGIN,vinted_tab_open,manualSyncProgress:progress,next_sync_at};
+  if(!data.bridgeToken)return{paired:false,status:data.syncStatus||null,apiOrigin:API_ORIGIN,vinted_tab_open,manualSyncProgress:progress,next_sync_at,accelerated_age_recovery};
   try{
     const remote=await api("/api/extension/status");
-    return{paired:true,workspace:data.bridgeWorkspace,remote,status:data.syncStatus||null,apiOrigin:API_ORIGIN,vinted_tab_open,manualSyncProgress:progress,next_sync_at};
+    return{paired:true,workspace:data.bridgeWorkspace,remote,status:data.syncStatus||null,apiOrigin:API_ORIGIN,vinted_tab_open,manualSyncProgress:progress,next_sync_at,accelerated_age_recovery};
   }catch(error){
-    return{paired:true,workspace:data.bridgeWorkspace,status:data.syncStatus||null,error:error instanceof Error?error.message:String(error),apiOrigin:API_ORIGIN,vinted_tab_open,manualSyncProgress:progress,next_sync_at};
+    return{paired:true,workspace:data.bridgeWorkspace,status:data.syncStatus||null,error:error instanceof Error?error.message:String(error),apiOrigin:API_ORIGIN,vinted_tab_open,manualSyncProgress:progress,next_sync_at,accelerated_age_recovery};
   }
 }
 // Every trigger shares the same in-flight promise and persisted attempt gate.
@@ -613,9 +614,9 @@ function runSync(reason="manual"){
   return syncInFlight;
 }
 async function runGuardedSync(reason){
-  const statusData=await chrome.storage.local.get(["syncStatus","lastSyncAttemptAt","lastSuccessfulSyncAt"]);
+  const statusData=await chrome.storage.local.get(["syncStatus","lastSyncAttemptAt","lastSuccessfulSyncAt","acceleratedAgeRecovery"]);
   const previousStatus=statusData?.syncStatus||{};
-  const lastAttempt=Math.max(Number(statusData?.lastSyncAttemptAt||0),Number(statusData?.lastSuccessfulSyncAt||0));
+  const lastAttempt=Number(statusData?.lastSyncAttemptAt||statusData?.lastSuccessfulSyncAt||0);
   const apiCooldownUntil=Number(previousStatus.api_cooldown_until||0);
   const pageCooldownUntil=Number(previousStatus.page_cooldown_until||0);
   const until=Math.max(apiCooldownUntil,pageCooldownUntil,Number(previousStatus.vinted_cooldown_until||0));
@@ -627,7 +628,10 @@ async function runGuardedSync(reason){
     return{...previousStatus,ok:true,reason,sync_skipped_for_interval:true,next_sync_at:lastAttempt+SYNC_INTERVAL_MS};
   }
   // Persist before any Vinted navigation, even when the collection fails.
-  await chrome.storage.local.set({lastSyncAttemptAt:Date.now()});
+  const attemptedAt=Date.now();
+  await chrome.storage.local.set({lastSyncAttemptAt:attemptedAt});
+  // Re-anchor the same alarm to the actual attempt, not its completion time.
+  chrome.alarms.create(SYNC_ALARM,{when:attemptedAt+SYNC_INTERVAL_MS,periodInMinutes:120});
     let temporary=null;
     await logDiagnostic("sync.start","reason="+reason+" bridge="+chrome.runtime.getManifest().version);
     try{
@@ -641,7 +645,14 @@ async function runGuardedSync(reason){
       const tabUrl=new URL(String(tab.url||""));
       if(!tabUrl.hostname.startsWith("www.vinted."))throw new Error("Open and sign in to Vinted first.");
       await chrome.storage.local.set({vintedOrigin:tabUrl.origin});
-      const response=await collectFromVintedTab(tab,reason);
+      let ageEvidence={};
+      try{
+        const saved=await api("/api/extension/listing-age-evidence");
+        if(saved?.ages&&typeof saved.ages==="object"&&!Array.isArray(saved.ages))ageEvidence=saved.ages;
+      }catch(error){await logDiagnostic("ages.server.unavailable",String(error?.message||error),"warn")}
+      await logDiagnostic("ages.server.available","count="+Object.keys(ageEvidence).length);
+      const accelerated=statusData.acceleratedAgeRecovery===true;
+      const response=await collectFromVintedTab(tab,reason,ageEvidence,accelerated);
       if(!response?.ok){
         if(response?.rate_limited||response?.access_blocked){
           const cooldownUntil=Date.now()+VINTED_ACCESS_COOLDOWN_MS;
@@ -669,7 +680,7 @@ async function runGuardedSync(reason){
         throw new Error("Refusing an empty or incomplete Vinted inventory snapshot; existing active listings are protected.");
       let probe={scanned:0,updated:0,failed:0,blocked:false};
       if(reason==="periodic"&&temporary!==null&&
-        Number.isInteger(detailSync.attempted)&&detailSync.attempted<=2&&
+        Number.isInteger(detailSync.attempted)&&detailSync.attempted<Math.min(accelerated?24:3,Number(detailSync.budget||3))&&
         !detailSync.api_rate_limited&&!detailSync.rate_limited&&!detailSync.access_blocked&&
         !detailSync.optional_rate_limited&&!detailSync.optional_access_blocked&&!detailSync.secondary_rate_limited){
         try{probe=await probeScheduledListingAge(tab,tabUrl.origin,snapshot.listings)}
@@ -693,12 +704,18 @@ async function runGuardedSync(reason){
       // Disabled: mass page-age navigation previously spawned multiple
       // minimized tabs and interfered with regular Vinted browsing.
       const ageJob={remaining:0,scanned:0,updated:0,failed:0,skipped:ageScanItems.length};
+      const ageRows=snapshot.listings.filter(row=>["active","reserved","hidden"].includes(String(row.status||"active")));
+      const ageKnown=ageRows.filter(row=>Boolean(row.listed_at)||(row.listed_age_seconds!=null&&String(row.listed_age_source||"").startsWith("vinted_page"))).length;
       const status={
         ok:true,
         at:new Date().toISOString(),
         reason,
         listings:result.listings||snapshot.listings.length,
         orders:snapshot.orders.length,
+        age_known:ageKnown,
+        age_total:ageRows.length,
+        age_restored:Number(detailSync.age_restored||0),
+        detail_budget:Number(detailSync.budget||3),
         detail_enriched:Number(detailSync.enriched||0),
         detail_pending:Number(detailSync.pending??detailSync.deferred??0),
         detail_deferred:Number(detailSync.pending??detailSync.deferred??0),
@@ -716,9 +733,10 @@ async function runGuardedSync(reason){
       };
       const succeededAt=Date.now();
       await chrome.storage.local.set({
-        syncStatus:status,lastSyncAttemptAt:succeededAt,lastSuccessfulSyncAt:succeededAt,
+        syncStatus:status,lastSuccessfulSyncAt:succeededAt,
       });
-      await logDiagnostic("sync.success","listings="+status.listings+" orders="+status.orders);
+      if(ageRows.length&&ageKnown===ageRows.length&&accelerated)await chrome.storage.local.set({acceleratedAgeRecovery:false});
+      await logDiagnostic("sync.success","listings="+status.listings+" orders="+status.orders+" ages="+ageKnown+"/"+ageRows.length);
       return status;
     }catch(error){
       const message=error instanceof Error?error.message:String(error);
@@ -783,6 +801,11 @@ chrome.runtime.onMessage.addListener((msg,_sender,sendResponse)=>{
   (async()=>{
     if(msg?.type==="pair")return sendResponse(await pair(msg.code));
     if(msg?.type==="unpair"){await unpair();return sendResponse({ok:true})}
+    if(msg?.type==="set-accelerated-age-recovery"){
+      if(!(await stored()).bridgeToken)throw new Error("Pair this extension first.");
+      await chrome.storage.local.set({acceleratedAgeRecovery:msg.enabled===true});
+      return sendResponse({ok:true});
+    }
     if(msg?.type==="sync-now")return sendResponse(await startManualSync());
     if(msg?.type==="sync-progress")return sendResponse({ok:true,progress:(await chrome.storage.local.get(["manualSyncProgress"])).manualSyncProgress||null});
     if(msg?.type==="diagnostics")return sendResponse({ok:true,lines:await getDiagnostics()});
