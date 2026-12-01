@@ -173,7 +173,7 @@ async function enrichFavouriteDetails(rows,reason,{budget=3,spacing=6000,deadlin
   if(entries.length>5000)cache=Object.fromEntries(entries.slice(-5000));
   try{await chrome.storage.local.set({[key]:cache})}catch{}
   traceBridge("favourites.details","attempted="+attempted+" pending="+Math.max(0,pending.length-attempted)+" blocked="+blocked);
-  return{blocked,rateLimited};
+  return{blocked,rateLimited,attempted};
 }
 
 function orderQuantity(raw){
@@ -803,6 +803,7 @@ async function collectVintedData(reason="periodic",serverEvidence={},speed="norm
       budget:favouriteReserve,spacing:effective.spacing,deadline:favouriteDeadline,
       priorityId,checkpoint:rows=>saveFavourites(rows,favouritesReported,true)
     });
+    favouriteReserve=enrichment.attempted;
     if(enrichment.blocked){optionalAccessBlocked=true;optionalRateLimited=enrichment.rateLimited}
   }
   const detailSync=secondaryAccessBlocked||optionalAccessBlocked

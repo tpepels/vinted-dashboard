@@ -2392,6 +2392,7 @@ main > header .eyebrow{color:#436e65}
   border-radius:4px;background:#f2f4f5;
 }
 .favourite-description{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5}
+.clipboard-copy-buffer{position:fixed;left:-10000px;top:0;width:1px;height:1px;opacity:0}
 .favourite-url{overflow-wrap:break-word}
 #favourites-table .favourite-expanded{min-width:0;max-width:100%}
 #favourites-table .favourite-expanded summary{cursor:pointer;color:var(--accent);font-weight:650;overflow-wrap:break-word}

@@ -4963,8 +4963,10 @@ function clearListingFeeds() {
   state.vintedFavourites = [];
   state.favouriteSync = {};
   state.favouriteRowsShown = [];
-  $("#listings-table")?.replaceChildren();
-  $("#favourites-table")?.replaceChildren();
+  for (const selector of ["#listings-table", "#favourites-table"]) {
+    const host = $(selector);
+    if (host) { tableRenderCache.delete(host); host.replaceChildren(); }
+  }
 }
 function invalidateListingFeeds() {
   // Retain the last good rows for display, but force the next navigation to
@@ -5270,7 +5272,13 @@ function renderVintedFavourites() {
 
       }).join("") + "</tbody></table>"
     : '<div class="empty">No matching Vinted favourites. Run a Chrome Bridge sync to import them.</div>';
-  replaceStableTable("#favourites-table", markup);
+  const host = $("#favourites-table");
+  const openDetails = new Set(Array.from(host.querySelectorAll("details[open]"), node => node.closest("[data-favourite-id]")?.dataset.favouriteId));
+  if (replaceStableTable("#favourites-table", markup)) {
+    host.querySelectorAll("[data-favourite-id]").forEach(row => {
+      if (openDetails.has(row.dataset.favouriteId)) row.querySelector("details").open = true;
+    });
+  }
 }
 
 function favouriteFields(row) {
@@ -5341,7 +5349,7 @@ async function copyTextCompat(value) {
   const input = document.createElement("textarea");
   input.value = value;
   input.setAttribute("readonly", "");
-  input.style.cssText = "position:fixed;left:-10000px;top:0";
+  input.className = "clipboard-copy-buffer";
   const previous = document.activeElement;
   document.body.appendChild(input);
   try {

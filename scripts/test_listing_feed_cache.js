@@ -11,7 +11,7 @@ const elements=new Map();
 const state={me:{workspace:{id:"one"}},listings:[],vintedFavourites:[]};
 let now=Date.now();
 class Clock extends Date{static now(){return now}}
-const ctx={state,Date:Clock,Promise,Boolean,
+const ctx={state,Date:Clock,Promise,Boolean,tableRenderCache:new WeakMap(),
   $:selector=>{if(!elements.has(selector))elements.set(selector,{textContent:"",replaceChildren(){}});return elements.get(selector)},
   api:path=>{calls.push(path);return new Promise((resolve,reject)=>pending.push({path,resolve,reject}))},
   renderListings:()=>renders.push(["listings",...state.listings.map(r=>r.id)]),

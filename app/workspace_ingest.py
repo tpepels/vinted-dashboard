@@ -510,20 +510,33 @@ def _listing_item(
     return listing
 
 
+def _lock_vinted_ingestion(session, workspace_id):
+    """Acquire the write lock before reading any existing account state."""
+    # SQLite's first statement must acquire the writer lock before a read
+    # snapshot; PostgreSQL also locks the workspace if the account is new.
+    session.execute(update(models.ChannelAccount).where(
+        models.ChannelAccount.workspace_id == workspace_id,
+        models.ChannelAccount.channel == Channel.VINTED,
+    ).values(config=models.ChannelAccount.config, updated_at=models.ChannelAccount.updated_at))
+    return session.execute(select(models.Workspace).where(
+        models.Workspace.id == workspace_id
+    ).with_for_update()).scalar_one_or_none()
+
+
 def _record_favourites(session, workspace, account, snapshot, captured_at):
     """Merge a favourites observation without touching wardrobe or order data."""
-    # Serialize favourite writes across devices in the same workspace. A
-    # no-op account update takes the database write/row lock on SQLite/Postgres.
-    session.flush()
-    session.execute(update(models.ChannelAccount).where(models.ChannelAccount.id == account.id)
-                    .values(config=models.ChannelAccount.config))
-    session.refresh(account)
+    # Both ingestion entry points already hold the workspace/account lock.
     current = (account.config or {}).get("favourites_sync", {})
     started = snapshot.get("collection_started_at")
     observed = datetime.fromtimestamp(float(started), tz=timezone.utc) if started is not None else captured_at
     previous = current.get("collection_started_at")
     previous_dt = _dt(previous, observed) if previous else None
     collection_id = snapshot.get("collection_id")
+    # Legacy bridges cannot establish when a collection started. Once the
+    # workspace uses ordered observations, they may still sync wardrobe data
+    # but must not overwrite or retire its favourites.
+    if current.get("collection_id") and not collection_id:
+        return 0, False, current.get("state", "partial")
     if previous_dt and observed < previous_dt:
         return 0, False, current.get("state", "partial")
     if previous_dt and observed == previous_dt and current.get("collection_id") not in (None, collection_id):
@@ -633,7 +646,7 @@ def record_favourites_checkpoint(workspace_id: uuid.UUID, snapshot: dict[str, An
     """
     captured_at = datetime.fromtimestamp(float(snapshot["collected_at"]), tz=timezone.utc)
     with db.session_scope() as session:
-        workspace = session.get(models.Workspace, workspace_id)
+        workspace = _lock_vinted_ingestion(session, workspace_id)
         if workspace is None:
             raise ValueError("Workspace does not exist")
         account, _ = get_or_create_channel_account(session, workspace, Channel.VINTED, {})
@@ -657,7 +670,7 @@ def record_workspace_snapshot(
     notifications = list(snapshot.get("notifications") or [])
     orders = list(snapshot.get("orders") or [])
     with db.session_scope() as session:
-        workspace = session.get(models.Workspace, workspace_id)
+        workspace = _lock_vinted_ingestion(session, workspace_id)
         if workspace is None:
             raise ValueError("Workspace does not exist")
         account, _ = get_or_create_channel_account(session, workspace, Channel.VINTED, {})

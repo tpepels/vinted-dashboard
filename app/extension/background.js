@@ -38,6 +38,7 @@ const DIAGNOSTIC_LOG_LIMIT=160;
 const LOST_MESSAGE_CHANNEL=/A listener indicated an asynchronous response|message (?:port|channel) closed|The message port closed before a response was received/i;
 const MISSING_MESSAGE_RECEIVER=/Receiving end does not exist|Could not establish connection/i;
 let syncInFlight=null;
+let manualSyncTask=null;
 // Keep the actual Vinted error if the page disappears before polling completes.
 let activeCollectionContext=null;
 let ageJobInFlight=null;
@@ -795,7 +796,7 @@ async function bridgeUpdate(mode="status",enabled){
     await chrome.storage.local.set({bridgeUpdateRequested:true});
     scheduleBridgeCheck();
   }
-  if(syncInFlight||ageJobInFlight){
+  if(syncInFlight||ageJobInFlight||manualSyncTask){
     const local=await chrome.storage.local.get(["bridgeAutoUpdate","bridgeUpdateRequested"]);
     return{ok:true,installed:bridgeVersion(),state:"waiting",auto:local.bridgeAutoUpdate!==false,
       requested:local.bridgeUpdateRequested===true};
@@ -1015,26 +1016,37 @@ async function runGuardedSync(reason){
     }
 }
 async function startManualSync(){
-  const previous=(await chrome.storage.local.get(["manualSyncProgress"])).manualSyncProgress;
-  if(previous?.state==="running"&&syncInFlight)
-    return {ok:true,started:true,already_running:true};
+  if(manualSyncTask)return {ok:true,started:true,already_running:true};
   const progress={state:"running",started_at:Date.now()};
-  await chrome.storage.local.set({manualSyncProgress:progress});
-  // Reply to the popup immediately rather than holding its Chrome message
-  // channel open while a lengthy Vinted collection runs.
-  void runSync("manual").then(async result=>{
-    await chrome.storage.local.set({manualSyncProgress:{
-      state:"done",started_at:progress.started_at,finished_at:Date.now(),result,
-    }});
-  }).catch(async error=>{
-    const result={ok:false,error:String(error?.message||error)};
-    await logDiagnostic("sync.unexpected.error",result.error,"error");
-    await chrome.storage.local.set({manualSyncProgress:{
-      state:"done",started_at:progress.started_at,finished_at:Date.now(),result,
-    }});
+  let ready;
+  const started=new Promise(resolve=>{ready=resolve});
+  const task=(async()=>{
+    try{
+      await chrome.storage.local.set({manualSyncProgress:progress});
+      ready({ok:true,started:true});
+      const result=await runSync("manual");
+      await chrome.storage.local.set({manualSyncProgress:{
+        state:"done",started_at:progress.started_at,finished_at:Date.now(),result,
+      }});
+    }catch(error){
+      const result={ok:false,error:String(error?.message||error)};
+      ready(result);
+      await logDiagnostic("sync.unexpected.error",result.error,"error");
+      await chrome.storage.local.set({manualSyncProgress:{
+        state:"done",started_at:progress.started_at,finished_at:Date.now(),result,
+      }});
+    }
+  })();
+  manualSyncTask=task;
+  void task.catch(()=>{}).finally(()=>{
+    if(manualSyncTask===task)manualSyncTask=null;
+    void chrome.storage.local.get(["bridgeUpdateRequested"]).then(data=>{
+      if(data.bridgeUpdateRequested)scheduleBridgeCheck();
+    }).catch(()=>{});
   });
-  return {ok:true,started:true};
+  return started;
 }
+
 function alarms(){
   // Retain a due sync through an in-place reload. A first installation has
   // no prior attempt and still waits for the normal interval.
