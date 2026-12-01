@@ -56,15 +56,31 @@ class WorkspaceBrowserSyncPayload(BaseModel):
     favourites_complete: bool = False
     favourites_state: str | None = None
     favourites_reported: int | None = Field(default=None, ge=0)
+    collection_id: str | None = Field(default=None, max_length=100)
+    collection_started_at: float | None = None
     market_results: list[dict[str, Any]] = Field(default_factory=list)
     extension_version: str | None = None
     inventory_complete: bool = False
+
+
+def validate_collection_started_at(value: float | None) -> None:
+    if value is not None and not utcnow().timestamp() - 1800 <= value <= utcnow().timestamp() + 30:
+        raise HTTPException(status_code=422, detail="Invalid or expired collection start")
+
+
+@router.post("/api/extension/collection-start")
+def collection_start(context: RequestContext = Depends(extension_context)):
+    if not billing.workspace_can_write(context.workspace):
+        raise HTTPException(status_code=402, detail="Workspace is read-only")
+    return {"ok": True, "started_at": utcnow().timestamp(), "collection_id": uuid.uuid4().hex}
 
 
 class FavouritesCheckpointRequest(BaseModel):
     favourites: list[dict[str, Any]] = Field(min_length=1, max_length=2880)
     favourites_reported: int | None = Field(default=None, ge=0)
     details_only: bool = False
+    collection_id: str | None = Field(default=None, max_length=100)
+    collection_started_at: float | None = None
 
 
 @router.post("/api/extension/favourites-checkpoint")
@@ -72,8 +88,9 @@ def extension_favourites_checkpoint(
     payload: FavouritesCheckpointRequest,
     context: RequestContext = Depends(extension_context),
 ):
-    # Server observation time; no client-supplied timestamp or completeness
-    # flag can retire rows or reorder a previously recorded observation.
+    if not billing.workspace_can_write(context.workspace):
+        raise HTTPException(status_code=402, detail="Workspace is read-only until the subscription is active or trialing")
+    validate_collection_started_at(payload.collection_started_at)
     return record_favourites_checkpoint(
         context.workspace.id,
         {**payload.model_dump(), "collected_at": utcnow().timestamp()},
@@ -328,6 +345,7 @@ def extension_browser_sync(
             detail="Workspace is read-only until the subscription is active or trialing",
         )
 
+    validate_collection_started_at(payload.collection_started_at)
     data = payload.model_dump()
     version = payload.extension_version or (
         context.extension.extension_version if context.extension else None
