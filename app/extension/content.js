@@ -807,7 +807,7 @@ async function collectVintedData(reason="periodic",serverEvidence={},speed="norm
         else{
           const preset=AGE_RECOVERY_PRESETS[recoverySpeed(speed)];
           const remaining=Math.max(0,preset.budget-Number(detailSync.attempted||0)-(reason==="periodic"?1:0));
-          const enrichment=await enrichFavouriteDetails(favouriteItems,reason,{budget:remaining,spacing:preset.spacing,deadline:favouriteDeadline,checkpoint:rows=>saveFavourites(rows,favouritesReported)});
+          const enrichment=await enrichFavouriteDetails(favouriteItems,reason,{budget:remaining,spacing:preset.spacing,deadline:favouriteDeadline,checkpoint:rows=>saveFavourites(rows,favouritesReported,true)});
           if(enrichment.blocked){optionalAccessBlocked=true;optionalRateLimited=enrichment.rateLimited}
         }
         traceBridge("favourites.done","rows="+favouriteItems.length+" complete="+favouritesComplete);
@@ -866,12 +866,12 @@ function startCollection(reason,id,serverEvidence={},speed="normal"){
     return {ok:false,error:"A Vinted collection is already running."};
   collectionJob={id,status:"running",startedAt:Date.now()};
   const job=collectionJob;
-  const checkpoint=async(rows,reported)=>{
+  const checkpoint=async(rows,reported,detailsOnly=false)=>{
     if(!rows.length)return;
     try{
       const response=await chrome.runtime.sendMessage({
         type:"bridge-favourites-checkpoint",job_id:job.id,
-        favourites:rows,favourites_reported:reported,
+        favourites:rows,favourites_reported:reported,details_only:detailsOnly,
       });
       if(!response?.ok)throw new Error(response?.error||"Checkpoint unavailable");
     }catch(error){
