@@ -6931,8 +6931,21 @@ function mountBridgeUpdater() {
   const auto = panel.querySelector(".bridge-update-auto");
   const checkbox = auto.querySelector("input");
   const setup = panel.querySelector(".bridge-update-setup");
-  const secure = location.protocol === "https:" ||
-    ["localhost","127.0.0.1","[::1]"].includes(location.hostname);
+  const octets = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(location.hostname)
+    ? location.hostname.split(".").map(Number) : [];
+  const privateLan = location.protocol === "http:" && octets.length === 4 &&
+    octets.every(n => n >= 0 && n <= 255) &&
+    (octets[0] === 10 || (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) ||
+      (octets[0] === 192 && octets[1] === 168));
+  const supportedOrigin = location.protocol === "https:" ||
+    ["localhost","127.0.0.1","[::1]"].includes(location.hostname) || privateLan;
+  if (privateLan) {
+    const warning = document.createElement("p");
+    warning.className = "muted";
+    warning.textContent = "Private-network HTTP: the installer asks you to trust " + location.origin +
+      " once. Updates are not authenticated against network tampering.";
+    setup.appendChild(warning);
+  }
   let generation = 0, poll;
   const refresh = async (mode = "status", enabled) => {
     const request = ++generation;
@@ -6941,8 +6954,8 @@ function mountBridgeUpdater() {
     update.disabled = true;
     checkbox.disabled = true;
     if (mode === "manual") text.textContent = "Preparing extension update…";
-    if (!secure) {
-      text.textContent = "Automatic updates require HTTPS or a local dashboard. Use the manual extension download above.";
+    if (!supportedOrigin) {
+      text.textContent = "Automatic updates require HTTPS, loopback HTTP or a trusted private IPv4 dashboard. Use the manual extension download above.";
       versions.textContent = "Available: v" + (panel.dataset.latest || "unknown");
       check.disabled = false;
       return;
