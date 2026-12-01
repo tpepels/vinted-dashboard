@@ -1066,6 +1066,51 @@ def listings(
     return {"listings": result, "count": len(result)}
 
 
+@router.get("/api/app/vinted-favourites")
+def vinted_favourites(
+    context: RequestContext = Depends(require_context),
+):
+    """Current items favourited by the workspace's connected Vinted account.
+
+    Rows are populated by the Chrome bridge. Removed/unfavourited items remain
+    in the database for safe reconciliation but are not returned here.
+    """
+    with db.session_scope() as session:
+        rows = session.execute(
+            select(models.VintedFavourite).where(
+                models.VintedFavourite.workspace_id == context.workspace.id,
+                models.VintedFavourite.removed_at.is_(None),
+            ).order_by(
+                models.VintedFavourite.last_seen_at.desc(),
+                models.VintedFavourite.first_seen_at.desc(),
+            ).limit(5000)
+        ).scalars().all()
+
+        result = [
+            {
+                "id": str(row.id),
+                "external_id": row.external_id,
+                "title": row.title,
+                "seller": row.seller,
+                "price_cents": row.price_cents,
+                "currency": row.currency,
+                "status": row.status,
+                "url": row.url,
+                "image_url": row.image_url,
+                "favourites": row.favourites,
+                "metadata": dict(row.metadata_json or {}),
+                "first_seen_at": (
+                    row.first_seen_at.isoformat() if row.first_seen_at else None
+                ),
+                "last_seen_at": (
+                    row.last_seen_at.isoformat() if row.last_seen_at else None
+                ),
+            }
+            for row in rows
+        ]
+    return {"favourites": result, "count": len(result)}
+
+
 @router.get("/api/app/listing-assistant/status")
 def listing_assistant_status(
     context: RequestContext = Depends(require_context),
