@@ -29,6 +29,7 @@ from app.stock_relations import record_physical_quantity, confirm_physical_relat
 from app.diagnostics import build_bundle, recent_logs, redact_text
 from app.bridge_package import extension_source_version
 from app.vinted_publication import recover_publication_evidence
+from app import vinted_favourites as favourite_exports
 from app.connectors.biblio_format import parse_biblio_inventory
 from app.connectors.development import contract as marketplace_contract
 from app.marketplace_operations import (
@@ -1067,14 +1068,8 @@ def listings(
 
 
 @router.get("/api/app/vinted-favourites")
-def vinted_favourites(
-    context: RequestContext = Depends(require_context),
-):
-    """Current items favourited by the workspace's connected Vinted account.
-
-    Rows are populated by the Chrome bridge. Removed/unfavourited items remain
-    in the database for safe reconciliation but are not returned here.
-    """
+def vinted_favourites(context: RequestContext = Depends(require_context)):
+    """Current favourites and explicit sync coverage for the connected workspace."""
     with db.session_scope() as session:
         rows = session.execute(
             select(models.VintedFavourite).where(
@@ -1085,30 +1080,55 @@ def vinted_favourites(
                 models.VintedFavourite.first_seen_at.desc(),
             ).limit(5000)
         ).scalars().all()
+        account = session.execute(select(models.ChannelAccount).where(
+            models.ChannelAccount.workspace_id == context.workspace.id,
+            models.ChannelAccount.channel == Channel.VINTED,
+        ).limit(1)).scalar_one_or_none()
+        result = [favourite_exports.serialize_favourite(row) for row in rows]
+        sync = dict((account.config or {}).get("favourites_sync") or {}) if account else {}
+    return {"favourites": result, "count": len(result), "sync": sync}
 
-        result = [
-            {
-                "id": str(row.id),
-                "external_id": row.external_id,
-                "title": row.title,
-                "seller": row.seller,
-                "price_cents": row.price_cents,
-                "currency": row.currency,
-                "status": row.status,
-                "url": row.url,
-                "image_url": row.image_url,
-                "favourites": row.favourites,
-                "metadata": dict(row.metadata_json or {}),
-                "first_seen_at": (
-                    row.first_seen_at.isoformat() if row.first_seen_at else None
-                ),
-                "last_seen_at": (
-                    row.last_seen_at.isoformat() if row.last_seen_at else None
-                ),
-            }
-            for row in rows
-        ]
-    return {"favourites": result, "count": len(result)}
+
+def _favourite_export_rows(context, ids):
+    with db.session_scope() as session:
+        rows = session.execute(select(models.VintedFavourite).where(
+            models.VintedFavourite.workspace_id == context.workspace.id,
+            models.VintedFavourite.id.in_(ids),
+            models.VintedFavourite.removed_at.is_(None),
+        )).scalars().all()
+        by_id = {row.id: favourite_exports.serialize_favourite(row) for row in rows}
+        if len(by_id) != len(set(ids)):
+            raise HTTPException(status_code=404, detail="Favourite not found in this workspace")
+        return [by_id[i] for i in dict.fromkeys(ids)]
+
+
+def _favourite_export_response(data, available, total, media_type, filename):
+    return Response(content=data, media_type=media_type, headers={
+        "Content-Disposition": f'attachment; filename="{filename}"',
+        "Cache-Control": "no-store",
+        "X-Photos-Available": str(available),
+        "X-Photos-Total": str(total),
+    })
+
+
+@router.get("/api/app/vinted-favourites/{item_id}/export.png")
+def vinted_favourite_png(item_id: uuid.UUID, context: RequestContext = Depends(require_context)):
+    rate_limiter.check(f"favourite-export:{context.workspace.id}", limit=40, window_seconds=60)
+    row = _favourite_export_rows(context, [item_id])[0]
+    data, available, total = favourite_exports.export_png(row)
+    return _favourite_export_response(data, available, total, "image/png", f"vinted-{row['external_id']}.png")
+
+
+class FavouriteExportRequest(BaseModel):
+    ids: list[uuid.UUID] = Field(min_length=1, max_length=favourite_exports.MAX_EXPORT_ITEMS)
+
+
+@router.post("/api/app/vinted-favourites/export.pdf")
+def vinted_favourites_pdf(payload: FavouriteExportRequest, context: RequestContext = Depends(require_context)):
+    rate_limiter.check(f"favourite-pdf:{context.workspace.id}", limit=5, window_seconds=60)
+    rows = _favourite_export_rows(context, payload.ids)
+    data, available, total = favourite_exports.export_pdf(rows)
+    return _favourite_export_response(data, available, total, "application/pdf", "vinted-favourites.pdf")
 
 
 @router.get("/api/app/listing-assistant/status")

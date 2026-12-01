@@ -114,47 +114,65 @@ function favouriteItemRow(raw){
 }
 // Separate bounded detail cache: never mix favourites with the user's wardrobe.
 // Prefer the currently viewed item; only fetch a few additional pages per sync.
-async function enrichFavouriteDetails(rows,reason){
+async function enrichFavouriteDetails(rows,reason,{budget=3,spacing=6000,deadline=Date.now()+60000}={}){
   const key="vintedFavouriteDetailsV1";
   let cache={};
   try{cache=(await chrome.storage.local.get([key]))[key]||{}}catch{}
   const visible=location.pathname.match(/^\/items\/(\d+)(?:-|$)/)?.[1];
   const pending=[];
-  function apply(row,detail){
-    row.metadata={...(row.metadata||{}),...(detail.metadata||{})};
+  function apply(row,detail,fresh=false){
+    row.metadata=fresh?{...(row.metadata||{}),...(detail.metadata||{})}:{...(detail.metadata||{}),...(row.metadata||{})};
     if(detail.images?.length){row.image_urls=[...new Set([...detail.images,...(row.image_urls||[])])];row.image_url=row.image_urls[0]}
-    if(detail.created){row.listed_at=detail.created;row.listed_at_source="vinted_page"}
-    if(detail.age)applyPageAge(row,detail.age,"vinted_page_uploaded");
+    if(detail.created&&!row.listed_at){row.listed_at=detail.created;row.listed_at_source="vinted_page"}
+    if(detail.age&&!hasListingAge(row))applyPageAge(row,detail.age,"vinted_page_uploaded");
     row.detail_complete=Boolean(detail.full);
+  }
+  function remember(row,detail){
+    const previous=cache[row.id]||{};
+    const record={metadata:{...(previous.metadata||{}),...detail.metadata},
+      images:detail.images?.length?detail.images:previous.images||[],
+      created:detail.created||previous.created||null,
+      age:detail.age?ageObservation(detail.age):previous.age||null,
+      full:detail.source==="next_page"||Boolean(previous.full),retryAt:Date.now()+7*86400000};
+    cache[row.id]=record;apply(row,record,true);
   }
   for(const row of rows){
     const old=cache[row.id];
     if(old)apply(row,old);
-    if(row.id===visible||!old||Number(old.retryAt||0)<=Date.now()&&!old.full)pending.push(row);
+    // If the user opened an item themselves, use its existing HTML rather than
+    // issuing another HTTP request. This also prioritizes that exact item.
+    if(row.id===visible&&typeof document!=="undefined"&&document.documentElement?.outerHTML){
+      try{
+        const access=renderedPageAccessState();
+        if(!access.rate_limited&&!access.challenged){
+          const detail=itemPageData(document.documentElement.outerHTML,row.id);
+          if(detail){remember(row,detail);continue}
+        }
+      }catch{}
+    }
+    if(!old||Number(old.retryAt||0)<=Date.now()||row.id===visible)pending.push(row);
   }
   pending.sort((a,b)=>Number(b.id===visible)-Number(a.id===visible));
   let blocked=false,rateLimited=false,attempted=0;
-  // Do not turn a favourites sync into an unbounded page sweep.
-  for(const row of pending.slice(0,reason==="manual"?3:1)){
+  // Share the existing recovery budget; do not make a second unbounded sweep.
+  for(const row of pending.slice(0,Math.max(0,budget))){
+    if(Date.now()+spacing>=deadline)break;
     try{
-      const detail=await fetchItemPage(row,6000);
       attempted++;
-      const record={metadata:detail.metadata,images:detail.images,created:detail.created,
-        age:detail.age?ageObservation(detail.age):cache[row.id]?.age||null,
-        full:detail.source==="next_page",retryAt:Date.now()+7*86400000};
-      cache[row.id]=record;apply(row,record);
+      const detail=await fetchItemPage(row,spacing);
+      remember(row,detail);
     }catch(error){
       if(isAccessError(error)){blocked=true;rateLimited=isRateLimitError(error);break}
       cache[row.id]={...(cache[row.id]||{}),retryAt:Date.now()+86400000};
     }
   }
-  // Retain a bounded cache even for temporarily absent favourites.
   const entries=Object.entries(cache);
   if(entries.length>5000)cache=Object.fromEntries(entries.slice(-5000));
   try{await chrome.storage.local.set({[key]:cache})}catch{}
-  traceBridge("favourites.details","attempted="+attempted+" pending="+pending.length+" blocked="+blocked);
+  traceBridge("favourites.details","attempted="+attempted+" pending="+Math.max(0,pending.length-attempted)+" blocked="+blocked);
   return{blocked,rateLimited};
 }
+
 function orderQuantity(raw){
   // Only accept explicit item counts or actual bundle item arrays.
   // Avoid inferring from a single product field: bundles may have a cover item.
@@ -570,6 +588,8 @@ async function paged(path,keys,params={},perPage=96,required=false,optionalSnaps
   let expectedTotal=null;
   let reliable=true;
   const seenIds=new Set();
+  let pageError=null;
+  try{
   for(let page=1;page<=30;page++){
     const payload=await fetchJson(path,{...params,page,per_page:perPage});
     if(payload===null){
@@ -600,17 +620,26 @@ async function paged(path,keys,params={},perPage=96,required=false,optionalSnaps
       }
       expectedTotal=Number(rawTotal);
     }
-    if(required){
-      for(const item of chunk){
-        const id=optionalSnapshot?favouriteItemRow(item).id:idOf(item);
-        if(!id||seenIds.has(id)){
-          if(!optionalSnapshot)throw new Error(!id?"Vinted wardrobe returned an item without an ID.":"Vinted wardrobe repeated a listing across pages. No snapshot uploaded.");
+    if(optionalSnapshot){
+      for(const raw of chunk){
+        let item;
+        try{item=favouriteItemRow(raw)}catch{reliable=false;continue}
+        if(!item.id||!/^\d+$/.test(item.id)||seenIds.has(item.id)){
           reliable=false;continue;
         }
-        seenIds.add(id);
+        seenIds.add(item.id);rows.push(item);
       }
+    }else{
+      if(required){
+        for(const item of chunk){
+          const id=idOf(item);
+          if(!id)throw new Error("Vinted wardrobe returned an item without an ID.");
+          if(seenIds.has(id))throw new Error("Vinted wardrobe repeated a listing across pages. No snapshot uploaded.");
+          seenIds.add(id);
+        }
+      }
+      rows.push(...chunk);
     }
-    rows.push(...chunk);
     traceBridge("inventory.page","page="+page+" rows="+chunk.length+" total="+rows.length);
     if(!chunk.length){completed=true;break}
     const totalPages=Number(p?.total_pages??p?.totalPages);
@@ -626,12 +655,14 @@ async function paged(path,keys,params={},perPage=96,required=false,optionalSnaps
       completed=true;break;
     }
   }
+  }catch(error){
+    if(!optionalSnapshot||!rows.length)throw error;
+    pageError=error;reliable=false;
+  }
   if(optionalSnapshot){
-    const unique=new Map();
-    for(const raw of rows){const row=favouriteItemRow(raw);if(row.id)unique.set(row.id,row);}
-    const complete=completed&&reliable&&(expectedTotal===null||unique.size===expectedTotal);
-    if(!complete)traceBridge("favourites.partial","received="+unique.size+" reported="+expectedTotal+"; upsert only; no removals","warn");
-    return {rows:[...unique.values()],complete,reported:expectedTotal};
+    const complete=completed&&reliable&&(expectedTotal===null||rows.length===expectedTotal);
+    if(!complete)traceBridge("favourites.partial","received="+rows.length+" reported="+expectedTotal+"; upsert only; no removals"+(pageError?"; "+String(pageError.message||pageError):""),"warn");
+    return {rows,complete,reported:expectedTotal,blocked:isAccessError(pageError),rateLimited:isRateLimitError(pageError)};
   }
   if(required&&!completed)throw new Error("Vinted wardrobe pagination did not complete; no snapshot uploaded.");
   if(required&&expectedTotal!==null&&rows.length!==expectedTotal)
@@ -660,6 +691,7 @@ function applyServerPublicationEvidence(listings,evidence){
 }
 async function collectVintedData(reason="periodic",serverEvidence={},speed="normal"){
   traceBridge("collect.start","reason="+reason);
+  const favouriteDeadline=Date.now()+9*60*1000;
   const currentPayload=await fetchJson("/api/v2/users/current");
   const currentRaw=currentPayload?.user||currentPayload||{};
   const userId=idOf(currentRaw);
@@ -740,6 +772,7 @@ async function collectVintedData(reason="periodic",serverEvidence={},speed="norm
   const orders=[];
   let favouriteItems=[];
   let favouritesComplete=false;
+  let favouritesState="skipped",favouritesReported=null;
   let optionalRateLimited=false,optionalAccessBlocked=false;
   if(!detailSync.rate_limited&&!detailSync.access_blocked){
     traceBridge("optional.start");
@@ -762,10 +795,18 @@ async function collectVintedData(reason="periodic",serverEvidence={},speed="norm
         );
         favouriteItems=result.rows;
         favouritesComplete=result.complete;
-        const enrichment=await enrichFavouriteDetails(favouriteItems,reason);
-        if(enrichment.blocked){optionalAccessBlocked=true;optionalRateLimited=enrichment.rateLimited}
+        favouritesReported=result.reported;
+        favouritesState=result.complete?"complete":"partial";
+        if(result.blocked){optionalAccessBlocked=true;optionalRateLimited=result.rateLimited}
+        else{
+          const preset=AGE_RECOVERY_PRESETS[recoverySpeed(speed)];
+          const remaining=Math.max(0,preset.budget-Number(detailSync.attempted||0)-(reason==="periodic"?1:0));
+          const enrichment=await enrichFavouriteDetails(favouriteItems,reason,{budget:remaining,spacing:preset.spacing,deadline:favouriteDeadline});
+          if(enrichment.blocked){optionalAccessBlocked=true;optionalRateLimited=enrichment.rateLimited}
+        }
         traceBridge("favourites.done","rows="+favouriteItems.length+" complete="+favouritesComplete);
       }catch(error){
+        favouritesState="failed";
         traceBridge("favourites.failed",error?.message||error,"warn");
         if(isAccessError(error)){
           optionalAccessBlocked=true;
@@ -787,7 +828,7 @@ async function collectVintedData(reason="periodic",serverEvidence={},speed="norm
 
   const apiRateLimited=Boolean(detailSync.rate_limited||secondaryRateLimited||optionalRateLimited);
   traceBridge("snapshot.ready","listings="+listings.size+" favourites="+favouriteItems.length+" orders="+orders.length+" rateLimited="+apiRateLimited);
-  return{collected_at:Date.now()/1000,inventory_complete:true,current_user:currentUser,listings:[...listings.values()],notifications,orders,favourites:favouriteItems,favourites_complete:favouritesComplete,market_results:[],age_scan_items:ageScanItems,detail_sync:{...detailSync,age_known:knownAges,age_total:activeAgeRows.length,age_restored:restored,api_rate_limited:apiRateLimited,detail_endpoint_rate_limited:Boolean(detailSync.rate_limited),rate_limited:apiRateLimited,secondary_rate_limited:secondaryRateLimited,optional_rate_limited:optionalRateLimited,optional_access_blocked:optionalAccessBlocked}};
+  return{collected_at:Date.now()/1000,inventory_complete:true,current_user:currentUser,listings:[...listings.values()],notifications,orders,favourites:favouriteItems,favourites_complete:favouritesComplete,favourites_state:favouritesState,favourites_reported:favouritesReported,market_results:[],age_scan_items:ageScanItems,detail_sync:{...detailSync,age_known:knownAges,age_total:activeAgeRows.length,age_restored:restored,api_rate_limited:apiRateLimited,detail_endpoint_rate_limited:Boolean(detailSync.rate_limited),rate_limited:apiRateLimited,secondary_rate_limited:secondaryRateLimited,optional_rate_limited:optionalRateLimited,optional_access_blocked:optionalAccessBlocked}};
 }
 
 

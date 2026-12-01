@@ -15,7 +15,7 @@ const AGE_RATE_LIMIT_MAX_COOLDOWN_MS=6*60*60*1000;
 const API_RATE_LIMIT_COOLDOWN_MS=60*60*1000;
 const AGE_FAILURE_COOLDOWN_MS=24*60*60*1000;
 const AGE_JOB_WATCHDOG_MS=240000;
-const CONTENT_PROTOCOL=18;
+const CONTENT_PROTOCOL=19;
 // Keep these bounded presets identical in the background and content contexts.
 const AGE_RECOVERY_PRESETS=Object.freeze({
   normal:Object.freeze({budget:3,spacing:6000}),
@@ -715,7 +715,7 @@ async function runGuardedSync(reason){
           vinted_cooldown_until:blockedUntil},ageRecoverySpeed:"normal",acceleratedAgeRecovery:false});
       }
       await logDiagnostic("ages.rendered","scanned="+probe.scanned+" updated="+probe.updated+" blocked="+probe.blocked);
-      await logDiagnostic("sync.dashboard.upload","listings="+snapshot.listings.length+" orders="+snapshot.orders.length);
+      await logDiagnostic("sync.dashboard.upload","listings="+snapshot.listings.length+" favourites="+(snapshot.favourites?.length||0)+" favourites_state="+(snapshot.favourites_state||"unknown")+" orders="+snapshot.orders.length);
 
       const result=await api("/api/extension/browser-sync",{method:"POST",body:JSON.stringify(snapshot)});
       const apiRateLimited=Boolean(detailSync.api_rate_limited??detailSync.rate_limited);
@@ -730,6 +730,8 @@ async function runGuardedSync(reason){
         at:new Date().toISOString(),
         reason,
         listings:result.listings||snapshot.listings.length,
+        favourites:result.favourites_synced??snapshot.favourites?.length??0,
+        favourites_state:snapshot.favourites_state||"unknown",
         orders:snapshot.orders.length,
         age_known:ageKnown,
         age_total:ageRows.length,
@@ -757,7 +759,7 @@ async function runGuardedSync(reason){
         syncStatus:status,lastSuccessfulSyncAt:succeededAt,
       });
       if(ageKnown===ageRows.length&&speed!=="normal")await chrome.storage.local.set({ageRecoverySpeed:"normal",acceleratedAgeRecovery:false});
-      await logDiagnostic("sync.success","listings="+status.listings+" orders="+status.orders+" ages="+ageKnown+"/"+ageRows.length);
+      await logDiagnostic("sync.success","listings="+status.listings+" favourites="+status.favourites+" favourites_state="+status.favourites_state+" orders="+status.orders+" ages="+ageKnown+"/"+ageRows.length);
       return status;
     }catch(error){
       const message=error instanceof Error?error.message:String(error);

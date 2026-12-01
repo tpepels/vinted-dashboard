@@ -113,6 +113,19 @@ async function scenario(mode) {
           pagination:{total_entries:items.length,total_pages:Math.ceil(items.length/perPage)}
         });
       }
+      if (pathname === "/api/v2/users/42/items/favourites") {
+        if (!mode.startsWith("favourites")) return response(200, {items: [], pagination:{total_entries:0,total_pages:1}});
+        const page=Number(url.searchParams.get("page")||1);
+        const perPage=Number(url.searchParams.get("per_page")||96);
+        const all=Array.from({length:102},(_,index)=>({
+          id:String(1000+index),title:"Favourite "+index,price:{amount:"35.00",currency_code:"EUR"},
+          photos:[{url:"https://images1.vinted.net/t/"+index+".jpg"},{url:"https://images2.vinted.net/t/"+index+".jpg"}],
+          description:"Favourite description",user:{login:"other-seller"}
+        }));
+        if(mode==="favouritesBlocked"&&page===2)return response(429,{});
+        return response(200,{items:all.slice((page-1)*perPage,page*perPage),
+          pagination:{total_entries:mode==="favouritesExact"?102:100,total_pages:2}});
+      }
       if (/^\/api\/v2\/items\/\d+$/.test(pathname)) {
         throw new Error("Removed item JSON endpoint must not be requested");
       }
@@ -169,6 +182,15 @@ function assert(condition, message) {
 }
 
 (async () => {
+  const mismatch = await scenario("favouritesMismatch");
+  assert(mismatch.result.ok && mismatch.result.snapshot.favourites.length===102,"102 rows must survive reported count 100");
+  assert(mismatch.result.snapshot.favourites_complete===false && mismatch.result.snapshot.favourites_reported===100,"Mismatched snapshot must not retire favourites");
+  assert(mismatch.result.snapshot.favourites[0].image_urls.length===2 && mismatch.result.snapshot.favourites[0].seller==="other-seller","Favourite detail fields must travel in snapshot");
+  const exact = await scenario("favouritesExact");
+  assert(exact.result.snapshot.favourites_complete===true && exact.result.snapshot.favourites.length===102,"Consistent favourites pagination must reconcile");
+  const blocked = await scenario("favouritesBlocked");
+  assert(blocked.result.ok && blocked.result.snapshot.favourites.length===96 && !blocked.result.snapshot.favourites_complete,"Partial page failure must keep the first 96 rows");
+  assert(blocked.result.snapshot.detail_sync.optional_access_blocked,"A blocked favourites page must stop further requests");
   const unlimited = await scenario("normal");
   assert(unlimited.result.ok === true, "Normal API detail enrichment should succeed");
   assert(unlimited.detailRequests === 3,
