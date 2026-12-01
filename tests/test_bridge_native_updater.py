@@ -191,6 +191,61 @@ def test_remote_plain_http_and_credential_origins_are_rejected():
             updater.origin(url)
 
 
+@pytest.mark.parametrize("dashboard", [
+    "http://192.168.1.200",
+    "http://192.168.1.200:5050",
+    "http://10.1.2.3:8000",
+    "http://172.16.0.1",
+    "http://172.31.255.254",
+])
+def test_private_http_requires_exact_origin_consent(dashboard):
+    with pytest.raises(ValueError, match="one-time trust"):
+        updater.origin(dashboard)
+    assert updater.origin(dashboard, trusted_http_origin=dashboard) == dashboard
+    with pytest.raises(ValueError, match="one-time trust"):
+        updater.origin(dashboard, trusted_http_origin=dashboard + ":9999")
+
+
+@pytest.mark.parametrize("dashboard", [
+    "http://8.8.8.8", "http://172.32.0.1", "http://172.15.0.1",
+    "http://192.168.1.200.evil.test", "http://server.local",
+    "http://169.254.1.2", "http://100.64.0.1", "http://user@192.168.1.200",
+    "http://192.168.1.200:99999", "http://192.168.1.200/path",
+])
+def test_http_consent_cannot_enable_public_hosts_or_invalid_origins(dashboard):
+    with pytest.raises(ValueError):
+        updater.origin(dashboard, trusted_http_origin=dashboard)
+
+
+def test_lan_consent_is_persisted_for_exact_registered_origin(installed, monkeypatch, tmp_path):
+    folder, identifier, state, _ = installed
+    dashboard = "http://192.168.1.200:5050"
+    old = extension_manifest("3.4.23", homepage_url=dashboard,
+        host_permissions=[dashboard.rsplit(":", 1)[0] + "/*", "https://www.vinted.pt/*"])
+    old["permissions"].remove("nativeMessaging")
+    old["content_scripts"].pop()
+    (folder / "manifest.json").write_text(json.dumps(old))
+    (state / "config.json").unlink()
+    overrides = {"homepage_url": dashboard, "host_permissions": old["host_permissions"],
+                 "content_scripts": [
+                     {"matches": ["https://www.vinted.pt/*"], "js": ["content.js"]},
+                     {"matches": ["http://192.168.1.200/*"], "js": ["dashboard_update.js"]},
+                 ]}
+    monkeypatch.setattr(updater, "download", lambda actual, target=None: (package(overrides=overrides), NEW))
+    monkeypatch.setattr(updater, "chrome_host_dir", lambda: tmp_path / "NativeMessagingHosts")
+    with pytest.raises(ValueError, match="one-time trust"):
+        updater.install(folder, identifier)
+    updater.install(folder, identifier, trusted_http_origin=dashboard)
+    assert updater.load_config(state) == (folder, dashboard)
+    config = json.loads((state / "config.json").read_text())
+    assert config["trusted_http_origin"] == dashboard
+    assert updater.command(identifier, {"op": "status"})["disk_version"] == NEW
+    config["origin"] = "http://192.168.1.201:5050"
+    updater.atomic_json(state / "config.json", config)
+    with pytest.raises(ValueError, match="one-time trust"):
+        updater.load_config(state)
+
+
 def test_bootstrap_registration_uses_existing_id_and_native_host_allowlist(installed, tmp_path, monkeypatch):
     folder, identifier, _, pairing = installed
     old = extension_manifest("3.4.23")
