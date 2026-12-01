@@ -2363,8 +2363,57 @@ main > header .eyebrow{color:#436e65}
 #analytics .analytics-monthly-details .analytics-detail-hint{margin:12px 16px 0;font-size:12px}
 #analytics .analytics-monthly-details>.table-wrap{padding:10px 14px 16px}
 
-/* Favourite exports keep actions, photos and original descriptions accessible. */
-.favourite-actions{white-space:normal!important;min-width:160px}.favourite-actions .btn{display:block;width:100%;margin:3px 0;padding:5px 8px;white-space:normal}.favourite-title{display:flex;align-items:center;gap:8px}.favourite-thumb{width:56px;height:56px;object-fit:contain;flex:0 0 56px;border-radius:4px;background:#f2f4f5}.favourite-description{white-space:pre-wrap!important;overflow-wrap:anywhere;max-width:320px}.favourite-url{overflow-wrap:anywhere}#favourites-sync-note{flex:1 1 320px}
+/* Favourite table: fixed shared colgroup; never let photos or blank cells
+   decide the column geometry. Keep horizontal scrolling inside the table. */
+#favourites-table{min-width:0;max-width:100%}
+#favourites-table .favourites-grid{border-collapse:separate;border-spacing:0}
+#favourites-table .favourites-grid th,
+#favourites-table .favourites-grid td{
+  padding:9px 10px;max-width:none;word-break:normal;overflow-wrap:break-word;
+  vertical-align:middle;
+}
+#favourites-table .favourites-grid th{padding-right:18px}
+#favourites-table .favourites-grid th.favourite-number,
+#favourites-table .favourites-grid td.favourite-number{
+  text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;
+  padding-right:18px;
+}
+#favourites-table .favourite-actions{white-space:normal;min-width:0}
+#favourites-table .favourite-actions .btn{
+  display:block;width:100%;margin:2px 0;padding:4px 7px;
+  min-height:28px;font-size:11px;line-height:1.3;white-space:normal;
+}
+.favourite-title{display:flex;align-items:center;gap:10px;min-width:0}
+.favourite-title-text{flex:1 1 0;min-width:0}
+.favourite-title .title{line-height:1.4;overflow-wrap:break-word;word-break:normal}
+.favourite-title .sub{white-space:normal;overflow-wrap:break-word}
+.favourite-thumb{
+  width:56px;height:56px;object-fit:contain;flex:0 0 56px;
+  border-radius:4px;background:#f2f4f5;
+}
+.favourite-description{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5}
+.favourite-url{overflow-wrap:break-word}
+#favourites-sync-note{flex:1 1 320px}
+@container data-table (max-width:580px){
+  #favourites-table .favourites-grid td{
+    max-width:none;white-space:normal;text-align:left;
+  }
+  #favourites-table .favourites-grid td.favourite-item,
+  #favourites-table .favourites-grid td.favourite-description{
+    grid-column:1/-1;
+  }
+  #favourites-table .favourites-grid td.favourite-item::before{display:none}
+  #favourites-table .favourites-grid td.favourite-actions{
+    order:1;
+    grid-column:1/-1;
+    display:flex;flex-wrap:wrap;gap:7px;
+  }
+  #favourites-table .favourites-grid td.favourite-actions .btn{
+    flex:1 1 100px;width:auto;min-height:38px;margin:0;
+  }
+  #favourites-table .favourites-grid td.favourite-number{white-space:normal;text-align:left}
+  #favourites-table .favourites-grid td.favourite-description{white-space:pre-wrap}
+}
 
 /* Native bridge update controls stay within the existing connection card. */
 #connector-detail .bridge-update-setup{flex:1 1 100%;min-width:0;border-top:1px solid var(--line);padding-top:12px}
