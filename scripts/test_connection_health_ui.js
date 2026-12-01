@@ -13,6 +13,7 @@ const calls=[], flashes=[], status={textContent:""};
 const state = {connectorChannel:"shopify"};
 const context = {
   state, Date, Number, String, Boolean,
+  window:{addEventListener(){}},
   connectorSchemas:{shopify:{title:"Shopify",test:true},biblio:{title:"BIBLIO"}},
   api:async (url, options) => {
     calls.push({url, options});
