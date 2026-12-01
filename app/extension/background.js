@@ -194,7 +194,12 @@ async function collectFromVintedTab(tab,reason,ageEvidence={},speed="normal"){
   // taken about 25 seconds. Each IPC request now returns immediately; the
   // actual scrape continues once in the content script and can be polled.
   const jobId=String(Date.now())+"-"+String(Math.random()).slice(2);
-  activeCollectionContext={tabId:tab.id,jobId,reportedFailure:null,favouritesSaved:0,favouriteIds:new Set()};
+  let collection = null;
+  try {
+    const started = await api("/api/extension/collection-start",{method:"POST"});
+    if(started?.collection_id && Number.isFinite(started.started_at))collection=started;
+  }catch(error){await logDiagnostic("collection.identity.unavailable",String(error?.message||error),"warn")}
+  activeCollectionContext={tabId:tab.id,jobId,collection,reportedFailure:null,favouritesSaved:0,favouriteIds:new Set()};
   await logDiagnostic("collect.start","tab="+tab.id+" job="+jobId+" reason="+reason);
   let started;
   try{
@@ -242,6 +247,10 @@ async function collectFromVintedTab(tab,reason,ageEvidence={},speed="normal"){
     await logDiagnostic(response?.ok?"collect.reply.ok":"collect.reply.error",
       response?.ok?"Snapshot received":response?.error||"Empty reply",
       response?.ok?"info":"error");
+    if(response?.ok&&response.snapshot&&collection){
+      response.snapshot.collection_id=collection.collection_id;
+      response.snapshot.collection_started_at=collection.started_at;
+    }
     return response;
   }
   throw new Error("Vinted collection exceeded 12 minutes; no partial inventory was uploaded.");
@@ -1024,7 +1033,7 @@ chrome.runtime.onMessage.addListener((msg,_sender,sendResponse)=>{
       if(!Array.isArray(msg.favourites)||!msg.favourites.length||msg.favourites.length>2880)
         throw new Error("Invalid favourite checkpoint");
       const result=await api("/api/extension/favourites-checkpoint",{
-        method:"POST",body:JSON.stringify({favourites:msg.favourites,favourites_reported:msg.favourites_reported??null,details_only:msg.details_only===true})
+        method:"POST",body:JSON.stringify({favourites:msg.favourites,favourites_reported:msg.favourites_reported??null,details_only:msg.details_only===true,collection_id:context.collection?.collection_id??null,collection_started_at:context.collection?.started_at??null})
       });
       for(const row of msg.favourites)if(row?.id)context.favouriteIds.add(String(row.id));
       context.favouritesSaved=context.favouriteIds.size;
