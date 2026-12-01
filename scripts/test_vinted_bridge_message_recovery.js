@@ -16,6 +16,7 @@ async function scenario(mode, reason = "manual", lastAttempt = 0) {
   let workerOpen = false;
   let closedWorkers = 0;
   let sentToDashboard = 0;
+  let savedFavourites = [];
   let collections = 0;
   let injections = 0;
   let reloads = 0;
@@ -72,6 +73,16 @@ async function scenario(mode, reason = "manual", lastAttempt = 0) {
             if(mode==="reloaded401"||mode==="foreignJob401")return {ok:false,error:"Vinted collection lost its context (tab reloaded or replaced). No data was uploaded."};
             throw Error("Frame with ID 0 is showing error page");
           }
+          if(mode==="favourites-lost"){
+            const checkpoint={type:"bridge-favourites-checkpoint",job_id:payload.job_id,
+              favourites:[{id:"100",title:"A"},{id:"101",title:"B"}],favourites_reported:0};
+            const sender={tab:{id,url:"https://www.vinted.pt/member/42"},frameId:0};
+            const wrong=await new Promise(resolve=>onMessage({...checkpoint,job_id:"old-job"},sender,resolve));
+            assert.equal(wrong.ok,false,"Reject stale checkpoints");
+            const reply=await new Promise(resolve=>onMessage(checkpoint,sender,resolve));
+            assert.equal(reply.ok,true);
+            throw Error("Could not establish connection. Receiving end does not exist.");
+          }
           if(["recover","periodic-lost","double-lost"].includes(mode))throw Error(LOST);
           if(mode==="limited")return {ok:false,rate_limited:true,error:"Vinted API rate limited the inventory sync."};
           return {ok:true,snapshot:{
@@ -94,14 +105,18 @@ async function scenario(mode, reason = "manual", lastAttempt = 0) {
     alarms:{create(){},async clear(){},onAlarm:{addListener(){}}},
   };
   const ctx={chrome,console,Date,URL,Promise,setTimeout,clearTimeout,
-    fetch:async (url)=>{
+    fetch:async (url,options)=>{
+      if(String(url).endsWith("/api/extension/favourites-checkpoint")){
+        savedFavourites.push(...JSON.parse(options.body).favourites);
+        return {ok:true,async json(){return {ok:true,favourites_synced:savedFavourites.length};}};
+      }
       if(String(url).endsWith("/api/extension/browser-sync"))sentToDashboard++;
       return {ok:true,async json(){return {listings:1};}};
     }};
   vm.createContext(ctx);
   vm.runInContext(source,ctx,{filename:"background.js"});
   const result=await ctx.runSync(reason);
-  return {result,state,collections,injections,sentToDashboard,reloads,openedTabs,closedWorkers,workerOpen};
+  return {result,state,collections,injections,sentToDashboard,savedFavourites,reloads,openedTabs,closedWorkers,workerOpen};
 }
 
 (async()=>{
@@ -126,6 +141,12 @@ async function scenario(mode, reason = "manual", lastAttempt = 0) {
   assert.equal(lost.reloads,0);
   assert.equal(lost.openedTabs,0);
 
+  const favouritesLost=await scenario("favourites-lost","manual");
+  assert.equal(favouritesLost.result.ok,false);
+  assert.equal(favouritesLost.collections,1,"Do not start a duplicate Vinted collection");
+  assert.equal(favouritesLost.sentToDashboard,0,"Do not publish partial wardrobe data");
+  assert.equal(favouritesLost.savedFavourites.length,2,"Independently checkpointed favourites survive the lost tab");
+  assert.match(favouritesLost.result.error,/2 favourites already saved/);
   const missing=await scenario("missing","manual");
   assert.equal(missing.result.ok,true);
   assert.equal(missing.injections,1,"Recover missing content listener before starting");
