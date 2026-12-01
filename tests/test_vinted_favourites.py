@@ -1,0 +1,218 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from app import db, entry, models
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _register(client: TestClient, email: str) -> str:
+    response = client.post(
+        "/api/auth/register",
+        json={
+            "email": email,
+            "password": "a-long-test-password",
+            "workspace_name": email,
+        },
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["csrf_token"]
+
+
+def _bridge(client: TestClient, csrf: str) -> dict[str, str]:
+    pairing = client.post(
+        "/api/app/extension/pairings",
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert pairing.status_code == 200, pairing.text
+    paired = TestClient(entry.app).post(
+        "/api/extension/pair",
+        json={
+            "code": pairing.json()["code"],
+            "extension_version": "3.4.22",
+        },
+    )
+    assert paired.status_code == 200, paired.text
+    return {"Authorization": "Bearer " + paired.json()["token"]}
+
+
+def _snapshot(
+    timestamp: float,
+    *,
+    favourites: list[dict] | None = None,
+    complete: bool = False,
+) -> dict:
+    return {
+        "collected_at": timestamp,
+        "current_user": {"id": "123", "username": "buyer"},
+        "listings": [],
+        "notifications": [],
+        "orders": [],
+        "favourites": list(favourites or []),
+        "favourites_complete": complete,
+        "market_results": [],
+        "extension_version": "3.4.22",
+    }
+
+
+def _favourite(item_id: str = "9001", title: str = "Sézane bag") -> dict:
+    return {
+        "id": item_id,
+        "title": title,
+        "seller": "seller-name",
+        "price_cents": 3500,
+        "currency": "EUR",
+        "status": "active",
+        "vinted_url": f"https://www.vinted.pt/items/{item_id}-sezane-bag",
+        "image_url": "https://images.example.test/bag.webp",
+        "favourites": 17,
+        "metadata": {
+            "brand": "Sézane",
+            "category": "Women > Bags",
+            "size": "One size",
+            "condition": "Good",
+            "color": "Black",
+            "material": "Leather",
+            "description": "Black leather shoulder bag",
+        },
+    }
+
+
+def test_bridge_sync_persists_lists_and_safely_retires_vinted_favourites():
+    client = TestClient(entry.app)
+    csrf = _register(client, "favourites@example.test")
+    auth = _bridge(client, csrf)
+
+    first = TestClient(entry.app).post(
+        "/api/extension/browser-sync",
+        headers=auth,
+        json=_snapshot(1_900_000_000, favourites=[_favourite()], complete=True),
+    )
+    assert first.status_code == 200, first.text
+    assert first.json()["favourites_synced"] == 1
+
+    visible = client.get("/api/app/vinted-favourites")
+    assert visible.status_code == 200, visible.text
+    assert visible.json()["count"] == 1
+    row = visible.json()["favourites"][0]
+    assert row["external_id"] == "9001"
+    assert row["title"] == "Sézane bag"
+    assert row["seller"] == "seller-name"
+    assert row["price_cents"] == 3500
+    assert row["url"] == "https://www.vinted.pt/items/9001-sezane-bag"
+    assert row["favourites"] == 17
+    assert row["metadata"]["brand"] == "Sézane"
+    assert row["metadata"]["material"] == "Leather"
+
+    # A failed or unsupported optional favourites request must not be
+    # interpreted as "the account has no favourites".
+    partial = TestClient(entry.app).post(
+        "/api/extension/browser-sync",
+        headers=auth,
+        json=_snapshot(1_900_000_100, favourites=[], complete=False),
+    )
+    assert partial.status_code == 200, partial.text
+    assert client.get("/api/app/vinted-favourites").json()["count"] == 1
+
+    # A completed empty pagination result is authoritative.
+    empty = TestClient(entry.app).post(
+        "/api/extension/browser-sync",
+        headers=auth,
+        json=_snapshot(1_900_000_200, favourites=[], complete=True),
+    )
+    assert empty.status_code == 200, empty.text
+    assert client.get("/api/app/vinted-favourites").json()["favourites"] == []
+
+    with db.session_scope() as session:
+        stored = session.execute(select(models.VintedFavourite)).scalar_one()
+        assert stored.removed_at is not None
+        first_seen = stored.first_seen_at
+
+    # Re-favouriting the same marketplace item restores the existing record
+    # rather than duplicating history.
+    restored = TestClient(entry.app).post(
+        "/api/extension/browser-sync",
+        headers=auth,
+        json=_snapshot(
+            1_900_000_300,
+            favourites=[_favourite(title="Sézane bag updated")],
+            complete=True,
+        ),
+    )
+    assert restored.status_code == 200, restored.text
+    rows = client.get("/api/app/vinted-favourites").json()["favourites"]
+    assert [row["title"] for row in rows] == ["Sézane bag updated"]
+    with db.session_scope() as session:
+        stored = session.execute(select(models.VintedFavourite)).scalar_one()
+        assert stored.removed_at is None
+        assert stored.first_seen_at == first_seen
+
+
+def test_vinted_favourites_endpoint_is_workspace_scoped():
+    alice = TestClient(entry.app)
+    bob = TestClient(entry.app)
+    alice_auth = _bridge(alice, _register(alice, "favourite-alice@example.test"))
+    _register(bob, "favourite-bob@example.test")
+
+    synced = TestClient(entry.app).post(
+        "/api/extension/browser-sync",
+        headers=alice_auth,
+        json=_snapshot(1_900_000_000, favourites=[_favourite()], complete=True),
+    )
+    assert synced.status_code == 200, synced.text
+
+    assert alice.get("/api/app/vinted-favourites").json()["count"] == 1
+    assert bob.get("/api/app/vinted-favourites").json()["favourites"] == []
+
+
+def test_chrome_bridge_collects_favourites_as_optional_complete_dataset():
+    content = (REPO_ROOT / "app" / "extension" / "content.js").read_text(
+        encoding="utf-8"
+    )
+    background = (REPO_ROOT / "app" / "extension" / "background.js").read_text(
+        encoding="utf-8"
+    )
+    manifest = json.loads(
+        (REPO_ROOT / "app" / "extension" / "manifest.json").read_text(
+            encoding="utf-8"
+        )
+    )
+
+    assert "/items/favourites" in content
+    assert 'include_sold:"true"' in content
+    assert "favourites_complete:favouritesComplete" in content
+    assert 'traceBridge("favourites.failed"' in content
+    assert "const BRIDGE_CONTENT_PROTOCOL=18;" in content
+    assert "const CONTENT_PROTOCOL=18;" in background
+    assert manifest["version"] == "3.4.22"
+
+
+def test_product_ui_has_copyable_vinted_favourites_table():
+    html = (REPO_ROOT / "app" / "product_static" / "index.html").read_text(
+        encoding="utf-8"
+    )
+    app_js = (REPO_ROOT / "app" / "product_static" / "app.js").read_text(
+        encoding="utf-8"
+    )
+
+    for marker in (
+        'data-workspace-tab="favourites"',
+        'id="favourite-search"',
+        'id="favourites-copy"',
+        'id="favourites-refresh"',
+        'id="favourites-table"',
+    ):
+        assert marker in html
+
+    assert 'api("/api/app/vinted-favourites")' in app_js
+    assert "function renderVintedFavourites()" in app_js
+    assert "function favouritesAsTsv(rows)" in app_js
+    assert '"URL"' in app_js
+    assert 'class="favourite-url"' in app_js
+    assert "navigator.clipboard.writeText(favouritesAsTsv(rows))" in app_js
