@@ -304,3 +304,36 @@ def test_same_vinted_notification_id_does_not_collide_between_workspaces():
         rows = session.execute(select(models.FavoriteEvent)).scalars().all()
         assert len(rows) == 2
         assert len({row.workspace_id for row in rows}) == 2
+
+
+def test_listing_read_does_not_wait_for_busy_sqlite_activity_touch(tmp_path):
+    import time
+    from datetime import timedelta
+    from sqlalchemy import select, update
+    from app import auth
+    from app.product_models import AuthSession
+
+    db.init_engine("sqlite:///" + str(tmp_path / "activity-lock.sqlite3"))
+    db.create_all()
+    client = TestClient(entry.app)
+    response = client.post("/api/auth/register", json={
+        "email": "busy-read@example.test",
+        "password": "a-long-test-password",
+        "workspace_name": "Busy read",
+    })
+    assert response.status_code == 200, response.text
+    before = auth.utcnow() - timedelta(minutes=5)
+    with db.session_scope() as session:
+        session.execute(update(AuthSession).values(last_seen_at=before))
+    with db.engine.connect() as writer:
+        writer.exec_driver_sql("BEGIN IMMEDIATE")
+        started = time.monotonic()
+        result = client.get("/api/app/listings")
+        assert result.status_code == 200, result.text
+        assert time.monotonic() - started < 2
+        writer.rollback()
+    with db.session_scope() as session:
+        assert session.execute(select(AuthSession)).scalar_one().last_seen_at == before
+    assert client.get("/api/app/listings").status_code == 200
+    with db.session_scope() as session:
+        assert session.execute(select(AuthSession)).scalar_one().last_seen_at > before

@@ -47,7 +47,7 @@ const chrome = {
     async remove(id){tabsRemoved.push(id);temporaryTab=null;},
     async reload(id){tabsReloaded.push(id);throw Error("Extension must not reload user tabs");},
     async sendMessage(id,payload){
-      if(payload.type==="bridge-content-protocol")return{protocol:20};
+      if(payload.type==="bridge-content-protocol")return{protocol:21};
       if(payload.type==="read-vinted-uploaded-age"){
         assert.equal(id,temporaryTab?.id);
         assert.equal(payload.item_id,"1");

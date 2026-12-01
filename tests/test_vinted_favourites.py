@@ -189,8 +189,8 @@ def test_chrome_bridge_collects_favourites_as_optional_complete_dataset():
     assert 'include_sold:"true"' in content
     assert "favourites_complete:favouritesComplete" in content
     assert 'traceBridge("favourites.failed"' in content
-    assert "const BRIDGE_CONTENT_PROTOCOL=20;" in content
-    assert "const CONTENT_PROTOCOL=20;" in background
+    assert "const BRIDGE_CONTENT_PROTOCOL=21;" in content
+    assert "const CONTENT_PROTOCOL=21;" in background
     assert manifest["version"] == "3.4.26"
 
 
@@ -359,6 +359,10 @@ def test_newer_collection_prevents_old_detail_reactivation_and_old_final_removal
         assert result.json()["favourites_synced"] == 0
     assert bridge.post("/api/extension/browser-sync", headers=auth,
                        json={**_snapshot(time.time(), complete=True), **old}).status_code == 200
+    assert [row["external_id"] for row in client.get("/api/app/vinted-favourites").json()["favourites"]] == ["9002"]
+    # A legacy bridge cannot prove the start time of its collection.
+    assert bridge.post("/api/extension/browser-sync", headers=auth,
+                       json=_snapshot(time.time(), complete=True)).status_code == 200
     assert [row["external_id"] for row in client.get("/api/app/vinted-favourites").json()["favourites"]] == ["9002"]
 
 

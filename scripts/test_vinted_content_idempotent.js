@@ -55,8 +55,8 @@ compiled.runInContext(context);
 if (listeners.length !== 1) {
   throw new Error("content.js registered " + listeners.length + " listeners after two injections");
 }
-if (context.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ !== 20) {
-  throw new Error("content.js did not expose protocol guard 20");
+if (context.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ !== 21) {
+  throw new Error("content.js did not expose protocol guard 21");
 }
 
 console.log("Vinted content script reinjection: ok");

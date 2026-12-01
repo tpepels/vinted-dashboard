@@ -209,16 +209,16 @@ def test_vinted_quiet_bridge_does_not_scan_pages_or_reload_browser():
     assert "const ageScanItems=[];" in content
     assert "const queue=missing.filter(row=>" in content
     assert "const maxRetries=0;" in content
-    assert "const BRIDGE_CONTENT_PROTOCOL=20;" in content
-    assert "const CONTENT_PROTOCOL=20;" in background
+    assert "const BRIDGE_CONTENT_PROTOCOL=21;" in content
+    assert "const CONTENT_PROTOCOL=21;" in background
 
 
 def test_content_script_has_reinjection_guard():
     content = (ROOT / "app" / "extension" / "content.js").read_text(encoding="utf-8")
     workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "(() => {" in content
-    assert "globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ === 20" in content
-    assert "globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ = 20" in content
+    assert "globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ === 21" in content
+    assert "globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ = 21" in content
     assert content.rstrip().endswith("})();")
     assert "node scripts/test_vinted_content_idempotent.js" in workflow
 

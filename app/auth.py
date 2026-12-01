@@ -20,7 +20,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import HTTPException, Request, Response
-from sqlalchemy import select
+from sqlalchemy import select, update, or_
+from sqlalchemy.exc import OperationalError
 
 from app import billing, db, models
 from app.product_models import AuthSession, ExtensionCredential
@@ -164,6 +165,33 @@ def _workspace_for_user(session, user: models.User, requested: str | None):
     return rows[0]
 
 
+def _touch_web_session(session_id: uuid.UUID, now: datetime) -> bool:
+    """Activity is advisory; do not make a read wait behind a SQLite writer."""
+    with db.engine.connect() as connection:
+        sqlite = connection.dialect.name == "sqlite"
+        previous_timeout = None
+        try:
+            if sqlite:
+                previous_timeout = connection.exec_driver_sql("PRAGMA busy_timeout").scalar_one()
+                connection.exec_driver_sql("PRAGMA busy_timeout=100")
+            result = connection.execute(update(AuthSession).where(
+                AuthSession.id == session_id,
+                AuthSession.expires_at > now,
+                or_(AuthSession.last_seen_at.is_(None),
+                    AuthSession.last_seen_at <= now - ACTIVITY_TOUCH_INTERVAL),
+            ).values(last_seen_at=now))
+            connection.commit()
+            return bool(result.rowcount)
+        except OperationalError as error:
+            connection.rollback()
+            if sqlite and any(word in str(error.orig).lower() for word in ("locked", "busy")):
+                return False
+            raise
+        finally:
+            if previous_timeout is not None:
+                connection.exec_driver_sql(f"PRAGMA busy_timeout={int(previous_timeout)}")
+
+
 def require_context(request: Request) -> RequestContext:
     raw = request.cookies.get(SESSION_COOKIE)
     if not raw:
@@ -181,17 +209,19 @@ def require_context(request: Request) -> RequestContext:
         membership, workspace = _workspace_for_user(
             session, user, request.headers.get("x-workspace-id")
         )
-        if (
+        touch_needed = (
             auth_session.last_seen_at is None
             or now - auth_session.last_seen_at >= ACTIVITY_TOUCH_INTERVAL
-        ):
-            auth_session.last_seen_at = now
-            session.flush()
+        )
         session.expunge(user)
         session.expunge(membership)
         session.expunge(workspace)
         session.expunge(auth_session)
-        return RequestContext(user=user, workspace=workspace, membership=membership, session=auth_session)
+    # Close the authorization read transaction before attempting the optional
+    # timestamp update. This also avoids SQLite read-to-write promotion races.
+    if touch_needed and _touch_web_session(auth_session.id, now):
+        auth_session.last_seen_at = now
+    return RequestContext(user=user, workspace=workspace, membership=membership, session=auth_session)
 
 
 def _billing_write_exempt(request: Request) -> bool:
