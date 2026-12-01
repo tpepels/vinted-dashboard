@@ -1040,6 +1040,15 @@ chrome.runtime.onMessage.addListener((msg,_sender,sendResponse)=>{
       await logDiagnostic("favourites.checkpoint.saved","rows="+msg.favourites.length+" total="+context.favouritesSaved);
       return sendResponse(result);
     }
+    if(msg?.type==="bridge-favourite-copy"){
+      if(!_sender?.tab?.url||_sender.frameId!==0||new URL(_sender.tab.url).origin!==new URL(API_ORIGIN).origin)
+        throw new Error("Copy requests must come from the paired dashboard");
+      const valid=value=>typeof value==="string"&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
+      if(!valid(msg.itemId)||!valid(msg.workspaceId))throw new Error("Invalid favourite identifier");
+      const url=chrome.runtime.getURL("favourite_copy.html")+"?item="+encodeURIComponent(msg.itemId)+"&workspace="+encodeURIComponent(msg.workspaceId);
+      await chrome.tabs.create({url,active:true});
+      return sendResponse({ok:true});
+    }
     if(msg?.type==="bridge-updater"){
       if(!_sender?.tab?.url||new URL(_sender.tab.url).origin!==new URL(API_ORIGIN).origin)
         throw new Error("Updater requests must come from the paired dashboard");
