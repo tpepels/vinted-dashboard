@@ -1,7 +1,7 @@
 (() => {
-if (globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ === 19) return;
-globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ = 19;
-const BRIDGE_CONTENT_PROTOCOL=19;
+if (globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ === 20) return;
+globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ = 20;
+const BRIDGE_CONTENT_PROTOCOL=20;
 // Keep these bounded presets identical in the background and content contexts.
 const AGE_RECOVERY_PRESETS=Object.freeze({
   normal:Object.freeze({budget:3,spacing:6000}),
@@ -114,7 +114,7 @@ function favouriteItemRow(raw){
 }
 // Separate bounded detail cache: never mix favourites with the user's wardrobe.
 // Prefer the currently viewed item; only fetch a few additional pages per sync.
-async function enrichFavouriteDetails(rows,reason,{budget=3,spacing=6000,deadline=Date.now()+60000}={}){
+async function enrichFavouriteDetails(rows,reason,{budget=3,spacing=6000,deadline=Date.now()+60000,checkpoint=async()=>{}}={}){
   const key="vintedFavouriteDetailsV1";
   let cache={};
   try{cache=(await chrome.storage.local.get([key]))[key]||{}}catch{}
@@ -152,6 +152,8 @@ async function enrichFavouriteDetails(rows,reason,{budget=3,spacing=6000,deadlin
     }
     if(!old||Number(old.retryAt||0)<=Date.now()||row.id===visible)pending.push(row);
   }
+  // Persist the cache-enriched list before starting slow detail requests.
+  await checkpoint(rows);
   pending.sort((a,b)=>Number(b.id===visible)-Number(a.id===visible));
   let blocked=false,rateLimited=false,attempted=0;
   // Share the existing recovery budget; do not make a second unbounded sweep.
@@ -161,6 +163,8 @@ async function enrichFavouriteDetails(rows,reason,{budget=3,spacing=6000,deadlin
       attempted++;
       const detail=await fetchItemPage(row,spacing);
       remember(row,detail);
+      // A lost frame cannot discard completed detail reads.
+      await checkpoint([row]);
     }catch(error){
       if(isAccessError(error)){blocked=true;rateLimited=isRateLimitError(error);break}
       cache[row.id]={...(cache[row.id]||{}),retryAt:Date.now()+86400000};
@@ -689,7 +693,7 @@ function applyServerPublicationEvidence(listings,evidence){
   }
   return restored;
 }
-async function collectVintedData(reason="periodic",serverEvidence={},speed="normal"){
+async function collectVintedData(reason="periodic",serverEvidence={},speed="normal",saveFavourites=async()=>{}){
   traceBridge("collect.start","reason="+reason);
   const favouriteDeadline=Date.now()+9*60*1000;
   const currentPayload=await fetchJson("/api/v2/users/current");
@@ -797,11 +801,13 @@ async function collectVintedData(reason="periodic",serverEvidence={},speed="norm
         favouritesComplete=result.complete;
         favouritesReported=result.reported;
         favouritesState=result.complete?"complete":"partial";
+        // The list is useful independently of detail pages, orders and the final snapshot.
+        await saveFavourites(favouriteItems,favouritesReported);
         if(result.blocked){optionalAccessBlocked=true;optionalRateLimited=result.rateLimited}
         else{
           const preset=AGE_RECOVERY_PRESETS[recoverySpeed(speed)];
           const remaining=Math.max(0,preset.budget-Number(detailSync.attempted||0)-(reason==="periodic"?1:0));
-          const enrichment=await enrichFavouriteDetails(favouriteItems,reason,{budget:remaining,spacing:preset.spacing,deadline:favouriteDeadline});
+          const enrichment=await enrichFavouriteDetails(favouriteItems,reason,{budget:remaining,spacing:preset.spacing,deadline:favouriteDeadline,checkpoint:rows=>saveFavourites(rows,favouritesReported)});
           if(enrichment.blocked){optionalAccessBlocked=true;optionalRateLimited=enrichment.rateLimited}
         }
         traceBridge("favourites.done","rows="+favouriteItems.length+" complete="+favouritesComplete);
@@ -860,7 +866,21 @@ function startCollection(reason,id,serverEvidence={},speed="normal"){
     return {ok:false,error:"A Vinted collection is already running."};
   collectionJob={id,status:"running",startedAt:Date.now()};
   const job=collectionJob;
-  collectVintedData(reason,serverEvidence,speed).then(snapshot=>{
+  const checkpoint=async(rows,reported)=>{
+    if(!rows.length)return;
+    try{
+      const response=await chrome.runtime.sendMessage({
+        type:"bridge-favourites-checkpoint",job_id:job.id,
+        favourites:rows,favourites_reported:reported,
+      });
+      if(!response?.ok)throw new Error(response?.error||"Checkpoint unavailable");
+    }catch(error){
+      // Older servers and temporary dashboard outages still support the
+      // existing final snapshot. Do not retry Vinted or discard its rows.
+      traceBridge("favourites.checkpoint.failed",error?.message||error,"warn");
+    }
+  };
+  collectVintedData(reason,serverEvidence,speed,checkpoint).then(snapshot=>{
     job.result={ok:true,snapshot};
     job.status="done";
   }).catch(error=>{
