@@ -180,6 +180,11 @@ def save(session, workspace, item_id, candidate, payload):
                              "remote_verified": False, "metadata": {key:draft.get(key) for key in FIELDS},
                              "image_urls": draft["image_urls"]}
     elif action == "ended":
+        if listing is None and draft.get("status") == "submitted":
+            draft.update(status="ended", saved=True, updated_at=now.isoformat())
+            item.attributes = {**(item.attributes or {}), DRAFT_KEY: draft}
+            session.flush()
+            return preview(session, workspace.id, item.id, candidate)
         if listing is None or listing.status not in {ListingStatus.ACTIVE, ListingStatus.ENDED}:
             raise ValueError("No active Vestiaire listing to remove")
         listing.status = ListingStatus.ENDED

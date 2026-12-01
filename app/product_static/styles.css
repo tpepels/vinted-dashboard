@@ -2428,3 +2428,5 @@ main > header .eyebrow{color:#436e65}
 #connector-detail .bridge-update-setup code{overflow-wrap:anywhere;white-space:normal}
 #connector-detail .bridge-update-auto{display:inline-flex;align-items:center;gap:8px;font-size:13px;white-space:normal}
 #connector-detail .bridge-update-auto.hidden,#connector-detail .bridge-update-setup.hidden{display:none}
+
+.vestiaire-photos{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}.vestiaire-photos img{width:80px;height:80px;object-fit:contain;background:#f2f4f3;border-radius:4px}.vestiaire-photos p{flex-basis:100%}#vestiaire-review{display:grid;gap:12px}#vestiaire-review.hidden{display:none}

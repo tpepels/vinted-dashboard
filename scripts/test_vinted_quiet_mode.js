@@ -43,7 +43,7 @@ const chrome = {
       return temporaryTab;
     },
     async get(id){if(temporaryTab?.id===id)return temporaryTab;throw Error("Unknown tab");},
-    async update(id,args){assert.equal(id,temporaryTab?.id);navigations.push(args.url);temporaryTab={...temporaryTab,...args,status:"complete"};return temporaryTab;},
+    async update(id,args){assert.equal(id,temporaryTab?.id);if(args.url)navigations.push(args.url);temporaryTab={...temporaryTab,...args,status:"complete"};return temporaryTab;},
     async remove(id){tabsRemoved.push(id);temporaryTab=null;},
     async reload(id){tabsReloaded.push(id);throw Error("Extension must not reload user tabs");},
     async sendMessage(id,payload){

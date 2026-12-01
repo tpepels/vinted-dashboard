@@ -5871,7 +5871,8 @@ def connectors(context: RequestContext = Depends(require_context)):
             if configured and not operational:
                 note = "App details saved; Etsy authorization is still required."
         elif channel == Channel.VESTIAIRE:
-            configured = operational = True
+            configured = True
+            operational = False
             note = "Manual preparation and tracking; no remote connection or API credentials."
         elif channel == Channel.DEPOP:
             configured = channel in stored_credentials

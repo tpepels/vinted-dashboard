@@ -2373,7 +2373,7 @@ function openVestiaireReview() {
   $("#vestiaire-save").disabled = live || sold || !manual.stock;
   $("#vestiaire-submitted").disabled = live || sold || !manual.stock;
   $("#vestiaire-active").disabled = sold || !manual.stock;
-  $("#vestiaire-ended").disabled = !live;
+  $("#vestiaire-ended").disabled = !live && draft.status !== "submitted";
   $("#vestiaire-sold").disabled = !live && !sold;
   $("#vestiaire-cancelled").disabled = !sold;
   $("#vestiaire-review").classList.remove("hidden");
@@ -6894,6 +6894,7 @@ $("#marketplace-operations-refresh").onclick = async () => {
 // Connection health deliberately separates saved credentials, successful
 // remote read access, imported data and a failed latest attempt.
 function connectorHealth(connector) {
+  if (connector?.channel === "vestiaire") return {state:"ready",label:"Manual workflow",message:"No remote connection. Listing changes are confirmed by you.",next:"Prepare a listing from Inventory."};
   const last = connector?.last_run || {};
   const check = connector?.connection_check || {};
   const failedImport = ["failed", "error"].includes(String(last.status || "").toLowerCase());
