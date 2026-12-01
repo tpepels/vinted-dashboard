@@ -881,7 +881,9 @@ function renderBillingLock(info) {
 
 async function init() {
   try {
+    const previousIdentity = state.me?.user?.id + ":" + state.me?.workspace?.id;
     state.me = await api("/api/auth/me");
+    if (previousIdentity !== state.me?.user?.id + ":" + state.me?.workspace?.id) clearListingFeeds();
     const workspaceKey = state.me?.workspace?.id || state.me?.workspace?.slug || "default";
     if (state.stockWorkspaceKey !== workspaceKey) {
       resetStockIntakeRuntime();
@@ -942,6 +944,7 @@ $("#logout").onclick = async () => {
   try { await api("/api/auth/logout", { method: "POST" }); } catch {}
   resetStockIntakeRuntime();
   state.stockWorkspaceKey = null;
+  clearListingFeeds();
   state.me = null;
   authScreen("login");
 };
@@ -4877,7 +4880,9 @@ function listingAgeSeconds(row) {
   ) return null;
   if (row?.listed_age_seconds == null || row.listed_age_seconds === "") return null;
   const relative = Number(row.listed_age_seconds);
-  return Number.isFinite(relative) && relative >= 0 ? relative : null;
+  const observed = Date.parse(row.age_observed_at || "");
+  const elapsed = Number.isFinite(observed) ? Math.max(0, Math.floor((Date.now() - observed) / 1000)) : 0;
+  return Number.isFinite(relative) && relative >= 0 ? relative + elapsed : null;
 }
 
 function listingAgeLabel(row) {
@@ -4940,30 +4945,77 @@ function listingComparator(sort) {
   };
 }
 
-async function listings() {
-  const [listingResult, favouriteResult] = await Promise.allSettled([
-    api("/api/app/listings"),
-    api("/api/app/vinted-favourites"),
-  ]);
-  if (listingResult.status === "rejected") throw listingResult.reason;
-  const data = listingResult.value;
-  state.listings = (data.listings || []).filter(row => row.channel !== "biblio");
-  if (favouriteResult.status === "fulfilled") {
-    state.vintedFavourites = favouriteResult.value.favourites || [];
-    state.favouriteSync = favouriteResult.value.sync || {};
-  }
+// Cache only within the authenticated page session. Never store marketplace
+// data in persistent browser storage or share it across users/workspaces.
+let listingFeedCache = null;
+let favouriteFeedCache = null;
+let listingFeedFlight = null;
+let favouriteFeedFlight = null;
+let feedEpoch = 0;
+const FEED_FRESH_MS = 15000;
+function clearListingFeeds() {
+  feedEpoch++;
+  listingFeedCache = favouriteFeedCache = listingFeedFlight = favouriteFeedFlight = null;
+  state.listings = [];
+  state.vintedFavourites = [];
+  state.favouriteSync = {};
+  state.favouriteRowsShown = [];
+  $("#listings-table")?.replaceChildren();
+  $("#favourites-table")?.replaceChildren();
+}
+function renderCachedListingFeed() {
+  if (!listingFeedCache) return;
+  state.listings = listingFeedCache.rows;
   renderListings();
-  renderVintedFavourites();
-  const pending = state.listings.filter(row =>
-    row.channel === "biblio" && ["queued", "uploading"].includes(String(row.biblio_sync?.state || ""))
-  ).length;
-  $("#listings-sync-note").textContent = pending
-    ? pending + " BIBLIO listing" + (pending === 1 ? "" : "s") + " processing · Refresh when ready"
-    : "";
-  if (favouriteResult.status === "rejected") {
-    $("#favourites-sync-note").textContent =
-      "Could not load Vinted favourites: " + (favouriteResult.reason?.message || "Unknown error");
-  }
+}
+async function loadListingFeed(force = false) {
+  if (!force && listingFeedCache && Date.now() - listingFeedCache.at < FEED_FRESH_MS) return;
+  if (listingFeedFlight) return listingFeedFlight;
+  const epoch = feedEpoch;
+  const flight = (async () => {
+    const data = await api("/api/app/listings");
+    if (epoch !== feedEpoch || !state.me) return;
+    listingFeedCache = {rows:(data.listings || []).filter(row => row.channel !== "biblio"), at:Date.now()};
+    renderCachedListingFeed();
+    $("#listings-sync-note").textContent = "";
+  })();
+  listingFeedFlight = flight;
+  try { await flight; }
+  finally { if (listingFeedFlight === flight) listingFeedFlight = null; }
+}
+async function loadFavouriteFeed(force = false) {
+  if (!force && favouriteFeedCache && Date.now() - favouriteFeedCache.at < FEED_FRESH_MS) return;
+  if (favouriteFeedFlight) return favouriteFeedFlight;
+  const epoch = feedEpoch;
+  const flight = (async () => {
+    const data = await api("/api/app/vinted-favourites");
+    if (epoch !== feedEpoch || !state.me) return;
+    favouriteFeedCache = {rows:data.favourites || [], sync:data.sync || {}, at:Date.now()};
+    state.vintedFavourites = favouriteFeedCache.rows;
+    state.favouriteSync = favouriteFeedCache.sync;
+    renderVintedFavourites();
+  })();
+  favouriteFeedFlight = flight;
+  try { await flight; }
+  finally { if (favouriteFeedFlight === flight) favouriteFeedFlight = null; }
+}
+async function listings({force = false} = {}) {
+  const cached = Boolean(listingFeedCache);
+  if (cached) renderCachedListingFeed();
+  $("#listings-sync-note").textContent = cached ? "Showing saved listings · checking for changes…" : "Loading listings…";
+  const listingTask = loadListingFeed(force).then(() => {
+    $("#listings-sync-note").textContent = "";
+  }).catch(error => {
+    $("#listings-sync-note").textContent = cached ? "Refresh failed · showing previously loaded listings" : "Could not load listings";
+    if (!cached) throw error;
+  });
+  // Favourites must never delay the primary listings table.
+  if (favouriteFeedCache) renderVintedFavourites();
+  void loadFavouriteFeed(force).catch(error => {
+    $("#favourites-sync-note").textContent = "Could not refresh favourites: " + error.message;
+  });
+  if (!cached || force) await listingTask;
+  else void listingTask.catch(error => flash(error.message, true));
 }
 
 function renderListingStats(rows, duplicates) {
@@ -5354,7 +5406,7 @@ $("#listing-stat-oldest").onclick = () => {
 $("#listings-refresh").onclick = async () => {
   const button = $("#listings-refresh");
   button.disabled = true;
-  try { await listings(); }
+  try { await listings({force:true}); }
   catch (error) { flash("Could not refresh listings: " + error.message, true); }
   finally { button.disabled = false; }
 };
@@ -7014,7 +7066,7 @@ function mountBridgeUpdater() {
   panel.bridgeUpdateRefresh = refresh;
   void refresh();
 }
-window.addEventListener("message", event => {
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") window.addEventListener("message", event => {
   if (event.source === window && event.origin === location.origin && event.data?.type === "reseller-bridge-update-ready")
     $(".bridge-updater")?.bridgeUpdateRefresh?.();
 });
@@ -8214,6 +8266,7 @@ $("#delete-workspace").onclick = async () => {
       method: "DELETE",
       body: JSON.stringify({ confirm }),
     });
+    clearListingFeeds();
     state.me = null;
     authScreen("login");
     flash("");
