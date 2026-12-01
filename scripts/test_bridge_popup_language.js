@@ -44,7 +44,7 @@ const ctx = {
   navigator:{clipboard:{async writeText(value){copiedText=value}}},
   chrome: {
     runtime: {
-      getManifest: () => ({version:"3.4.21"}),
+      getManifest: () => ({version:"3.4.22"}),
       sendMessage: async msg => msg.type==="set-age-recovery-speed" ? (selectedSpeed=msg.speed,response.recovery_speed=msg.speed,{ok:true}) : msg.type==="diagnostics"
         ? {ok:true,lines:["2026-10-23 [ERROR] collect.channel.error: Chrome port closed"]}
         : msg.type==="diagnostics-clear" ? {ok:true} : response,
@@ -64,7 +64,7 @@ vm.createContext(ctx);
   assert.match(elements["#detail-info"].textContent, /280 listings still need optional details/);
   assert.match(elements["#detail-info"].textContent, /basic listing update has already been sent/);
   assert.equal(elements["#sync-details"].classList.contains("hidden"), false);
-  assert.equal(elements["#bridge-version"].textContent, "Chrome Bridge v3.4.21");
+  assert.equal(elements["#bridge-version"].textContent, "Chrome Bridge v3.4.22");
   assert.equal(elements["#age-recovery-speed"].value,"normal");
   elements["#age-recovery-speed"].value="maximum";
   await elements["#age-recovery-speed"].onchange();
