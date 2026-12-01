@@ -1,7 +1,7 @@
 (() => {
-if (globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ === 17) return;
-globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ = 17;
-const BRIDGE_CONTENT_PROTOCOL=17;
+if (globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ === 18) return;
+globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ = 18;
+const BRIDGE_CONTENT_PROTOCOL=18;
 // Keep these bounded presets identical in the background and content contexts.
 const AGE_RECOVERY_PRESETS=Object.freeze({
   normal:Object.freeze({budget:3,spacing:6000}),
@@ -105,6 +105,13 @@ function listFrom(payload,keys){if(Array.isArray(payload))return payload;if(!pay
 function closed(v){const s=String(v||"").toLowerCase().replaceAll("-","_").replaceAll(" ","_");return["cancelled","canceled","completed","complete","closed","finished","refunded","failed"].some(x=>s.includes(x))}
 function listingStatus(raw,forced){if(raw?.is_reserved)return"reserved";if(raw?.is_hidden)return"hidden";if(raw?.is_draft)return"draft";if(raw?.is_closed||raw?.is_sold)return"sold";if(forced)return forced==="closed"?"sold":forced;const s=String(first(raw,"state","item_status","listing_status")||"").toLowerCase();return["sold","reserved","hidden","draft"].includes(s)?s:"active"}
 function listingRow(raw,forced){const [price,currency]=money(first(raw,"price","total_item_price","item_price"));const itemId=idOf(first(raw,"id","item_id"));let url=first(raw,"url","web_url");if(url)url=new URL(String(url),location.origin).href;else if(itemId)url=`${location.origin}/items/${itemId}`;const listedAt=listingTimestamp(raw);const images=imageUrls(raw);return{id:itemId,title:String(first(raw,"title","name")||"Untitled"),price_cents:price,currency,status:listingStatus(raw,forced),vinted_url:url||null,image_url:images[0]||null,image_urls:images,listed_at:listedAt,listed_at_source:listedAt?"list":null,listed_age_seconds:null,listed_age_source:null,listed_age_text:null,favourites:first(raw,"favourite_count","favorites_count","favourites_count"),views:first(raw,"view_count","views_count"),metadata:listingMetadata(raw)}}
+function favouriteItemRow(raw){
+  const nested=first(raw,"item","listing","product");
+  const item=nested&&typeof nested==="object"?nested:raw;
+  const row=listingRow(item,null);
+  const seller=first(item,"user","seller","owner")||first(raw,"user","seller","owner");
+  return{...row,seller:nameOf(seller)||null};
+}
 function orderQuantity(raw){
   // Only accept explicit item counts or actual bundle item arrays.
   // Avoid inferring from a single product field: bundles may have a cover item.
@@ -676,6 +683,8 @@ async function collectVintedData(reason="periodic",serverEvidence={},speed="norm
 
   let notifications=[];
   const orders=[];
+  let favouriteItems=[];
+  let favouritesComplete=false;
   let optionalRateLimited=false,optionalAccessBlocked=false;
   if(!detailSync.rate_limited&&!detailSync.access_blocked){
     traceBridge("optional.start");
@@ -691,6 +700,23 @@ async function collectVintedData(reason="periodic",serverEvidence={},speed="norm
       }
     }
     if(!optionalAccessBlocked){
+      try{
+        const rows=await paged(
+          `/api/v2/users/${userId}/items/favourites`,
+          ["items","user_items"],{include_sold:"true"},96,true
+        );
+        favouriteItems=(rows||[]).map(favouriteItemRow).filter(row=>row.id);
+        favouritesComplete=true;
+        traceBridge("favourites.done","rows="+favouriteItems.length);
+      }catch(error){
+        traceBridge("favourites.failed",error?.message||error,"warn");
+        if(isAccessError(error)){
+          optionalAccessBlocked=true;
+          optionalRateLimited=isRateLimitError(error);
+        }
+      }
+    }
+    if(!optionalAccessBlocked){
       for(const[type,direction]of[["sold","sell"],["purchased","buy"]]){
         try{
           const rows=await paged("/api/v2/my_orders",["my_orders","orders","items"],{type,status:"all"},100);
@@ -703,8 +729,8 @@ async function collectVintedData(reason="periodic",serverEvidence={},speed="norm
   }
 
   const apiRateLimited=Boolean(detailSync.rate_limited||secondaryRateLimited||optionalRateLimited);
-  traceBridge("snapshot.ready","listings="+listings.size+" orders="+orders.length+" rateLimited="+apiRateLimited);
-  return{collected_at:Date.now()/1000,inventory_complete:true,current_user:currentUser,listings:[...listings.values()],notifications,orders,market_results:[],age_scan_items:ageScanItems,detail_sync:{...detailSync,age_known:knownAges,age_total:activeAgeRows.length,age_restored:restored,api_rate_limited:apiRateLimited,detail_endpoint_rate_limited:Boolean(detailSync.rate_limited),rate_limited:apiRateLimited,secondary_rate_limited:secondaryRateLimited,optional_rate_limited:optionalRateLimited,optional_access_blocked:optionalAccessBlocked}};
+  traceBridge("snapshot.ready","listings="+listings.size+" favourites="+favouriteItems.length+" orders="+orders.length+" rateLimited="+apiRateLimited);
+  return{collected_at:Date.now()/1000,inventory_complete:true,current_user:currentUser,listings:[...listings.values()],notifications,orders,favourites:favouriteItems,favourites_complete:favouritesComplete,market_results:[],age_scan_items:ageScanItems,detail_sync:{...detailSync,age_known:knownAges,age_total:activeAgeRows.length,age_restored:restored,api_rate_limited:apiRateLimited,detail_endpoint_rate_limited:Boolean(detailSync.rate_limited),rate_limited:apiRateLimited,secondary_rate_limited:secondaryRateLimited,optional_rate_limited:optionalRateLimited,optional_access_blocked:optionalAccessBlocked}};
 }
 
 

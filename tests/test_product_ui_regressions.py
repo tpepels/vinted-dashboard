@@ -187,7 +187,7 @@ def test_today_navigation_uses_multi_element_selector():
 
 def test_listing_dates_use_only_real_vinted_timestamp():
     assert "function listingDisplayDate(row)" in APP_JS
-    assert "return row.listed_at || null;" in APP_JS
+    assert "return row?.listed_at || null;" in APP_JS
     assert "row.listed_at || row.first_seen_at" not in APP_JS
     assert 'row.listed_at_source === "first_seen"' not in APP_JS
     assert "minimum age" not in APP_JS
@@ -427,14 +427,14 @@ def test_vinted_age_columns_remain_visible_when_dates_are_unknown():
     assert 'replaceStableTable("#inventory-table", inventoryMarkup, {preserveSelection: true})' in APP_JS
     assert 'state.biblioListingsTimer = setTimeout' not in APP_JS
     assert 'state.biblioInventoryTimer = setTimeout' not in APP_JS
-    assert 'row.listed_at || null' in APP_JS
+    assert 'row?.listed_at || null' in APP_JS
 
 
 
 def test_relative_vinted_age_never_replaces_exact_listed_at():
     assert "function listingDisplayDate(row)" in APP_JS
-    assert "return row.listed_at || null;" in APP_JS
-    assert "const relative = Number(row?.listed_age_seconds);" in APP_JS
+    assert "return row?.listed_at || null;" in APP_JS
+    assert "const relative = Number(row.listed_age_seconds);" in APP_JS
     assert 'text: "≈ " + dateOnly(new Date(Date.now() - seconds * 1000).toISOString())' in APP_JS
     assert "from Vinted relative age" in APP_JS
 
@@ -465,9 +465,10 @@ def test_chrome_pair_code_renders_inside_vinted_connector():
     assert 'connector?.querySelector(".pair-code-inline")' in APP_JS
 
 
-def test_page_uploaded_text_is_preserved_in_age_column():
+def test_page_uploaded_age_is_recomputed_instead_of_showing_stale_source_text():
     assert 'String(row.listed_age_source || "").startsWith("vinted_page")' in APP_JS
-    assert "return String(row.listed_age_text);" in APP_JS
+    assert "The original Uploaded wording is evidence, not a live age label." in APP_JS
+    assert "listed_age_text" not in APP_JS
 
 
 

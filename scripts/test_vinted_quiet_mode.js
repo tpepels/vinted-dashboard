@@ -26,7 +26,7 @@ const tab = {id:4,windowId:9,status:"complete",url:"https://www.vinted.pt/member
 
 const chrome = {
   runtime:{
-    getManifest:()=>({content_scripts:[{matches:["https://www.vinted.pt/*"]}],version:"3.4.21"}),
+    getManifest:()=>({content_scripts:[{matches:["https://www.vinted.pt/*"]}],version:"3.4.22"}),
     onInstalled:{addListener(){}},onStartup:{addListener(){}},
     onMessage:{addListener(listener){messageListener=listener;}},
   },
@@ -47,7 +47,7 @@ const chrome = {
     async remove(id){tabsRemoved.push(id);temporaryTab=null;},
     async reload(id){tabsReloaded.push(id);throw Error("Extension must not reload user tabs");},
     async sendMessage(id,payload){
-      if(payload.type==="bridge-content-protocol")return{protocol:17};
+      if(payload.type==="bridge-content-protocol")return{protocol:18};
       if(payload.type==="read-vinted-uploaded-age"){
         assert.equal(id,temporaryTab?.id);
         assert.equal(payload.item_id,"1");

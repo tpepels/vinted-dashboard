@@ -11,6 +11,8 @@ const state = {
   inventoryItems: [],
   itemMarketplaceId: null,
   listings: [],
+  vintedFavourites: [],
+  favouriteRowsShown: [],
   reconciliation: [],
   crossChannelActions: [],
   unlinkedSales: [],
@@ -4928,15 +4930,28 @@ function listingComparator(sort) {
 }
 
 async function listings() {
-  const data = await api("/api/app/listings");
+  const [listingResult, favouriteResult] = await Promise.allSettled([
+    api("/api/app/listings"),
+    api("/api/app/vinted-favourites"),
+  ]);
+  if (listingResult.status === "rejected") throw listingResult.reason;
+  const data = listingResult.value;
   state.listings = (data.listings || []).filter(row => row.channel !== "biblio");
+  if (favouriteResult.status === "fulfilled") {
+    state.vintedFavourites = favouriteResult.value.favourites || [];
+  }
   renderListings();
+  renderVintedFavourites();
   const pending = state.listings.filter(row =>
     row.channel === "biblio" && ["queued", "uploading"].includes(String(row.biblio_sync?.state || ""))
   ).length;
   $("#listings-sync-note").textContent = pending
     ? pending + " BIBLIO listing" + (pending === 1 ? "" : "s") + " processing · Refresh when ready"
     : "";
+  if (favouriteResult.status === "rejected") {
+    $("#favourites-sync-note").textContent =
+      "Could not load Vinted favourites: " + (favouriteResult.reason?.message || "Unknown error");
+  }
 }
 
 function renderListingStats(rows, duplicates) {
@@ -5071,6 +5086,125 @@ function renderListings() {
   bindCrossListButtons();
 }
 
+function favouriteComparator(sort) {
+  const number = (value, fallback = -1) => {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : fallback;
+  };
+  if (sort === "price-asc") {
+    return (a, b) => number(a.price_cents, Infinity) - number(b.price_cents, Infinity);
+  }
+  if (sort === "price-desc") {
+    return (a, b) => number(b.price_cents, -1) - number(a.price_cents, -1);
+  }
+  if (sort === "likes-desc") {
+    return (a, b) => number(b.favourites, 0) - number(a.favourites, 0)
+      || String(a.title || "").localeCompare(String(b.title || ""));
+  }
+  if (sort === "title-asc") {
+    return (a, b) => String(a.title || "").localeCompare(
+      String(b.title || ""), undefined, { sensitivity: "base" });
+  }
+  return (a, b) => {
+    const aa = Date.parse(a.first_seen_at || "") || 0;
+    const ba = Date.parse(b.first_seen_at || "") || 0;
+    return ba - aa || String(a.title || "").localeCompare(String(b.title || ""));
+  };
+}
+
+function filteredVintedFavourites() {
+  const query = $("#favourite-search").value.trim().toLowerCase();
+  const status = $("#favourite-status").value;
+  const sort = $("#favourite-sort").value;
+  return (state.vintedFavourites || [])
+    .filter((row) => !status || String(row.status || "").toLowerCase() === status)
+    .filter((row) => {
+      if (!query) return true;
+      const metadata = row.metadata || {};
+      return [
+        row.title, row.seller, row.external_id, metadata.brand, metadata.category,
+        metadata.size, metadata.condition, metadata.color, metadata.material,
+      ].some(value => String(value || "").toLowerCase().includes(query));
+    })
+    .sort(favouriteComparator(sort));
+}
+
+function renderVintedFavourites() {
+  const rows = filteredVintedFavourites();
+  state.favouriteRowsShown = rows;
+  $("#favourite-count").textContent = rows.length + " of " + (state.vintedFavourites || []).length;
+
+  const latest = (state.vintedFavourites || [])
+    .map(row => Date.parse(row.last_seen_at || ""))
+    .filter(Number.isFinite)
+    .sort((a, b) => b - a)[0];
+  $("#favourites-sync-note").textContent = latest
+    ? "Last Chrome Bridge snapshot: " + new Date(latest).toLocaleString()
+    : "No Vinted favourites synced yet · Chrome Bridge 3.4.22 or newer required.";
+
+  const markup = rows.length
+    ? '<table><thead><tr><th>Favourite</th><th>Seller</th><th>Brand</th>'
+      + '<th>Category</th><th>Size</th><th>Condition</th><th>Colour</th>'
+      + '<th>Material</th><th>Status</th><th>Favourites</th><th>Price</th>'
+      + '<th>Link</th></tr></thead><tbody>'
+      + rows.map((row) => {
+        const metadata = row.metadata || {};
+        const url = String(row.url || "");
+        const title = url
+          ? '<a href="' + esc(url) + '" target="_blank" rel="noreferrer">' + esc(row.title) + "</a>"
+          : esc(row.title);
+        const link = url
+          ? '<a class="favourite-url" href="' + esc(url) + '" target="_blank" rel="noreferrer">'
+            + esc(url) + "</a>"
+          : "—";
+        return "<tr>"
+          + '<td><div class="title">' + title + '</div><div class="sub">'
+            + esc(row.external_id || "") + "</div></td>"
+          + "<td>" + esc(row.seller || "—") + "</td>"
+          + "<td>" + esc(metadata.brand || "—") + "</td>"
+          + "<td>" + esc(metadata.category || "—") + "</td>"
+          + "<td>" + esc(metadata.size || "—") + "</td>"
+          + "<td>" + esc(metadata.condition || "—") + "</td>"
+          + "<td>" + esc(metadata.color || "—") + "</td>"
+          + "<td>" + esc(metadata.material || "—") + "</td>"
+          + "<td>" + esc(row.status || "—") + "</td>"
+          + "<td>" + esc(row.favourites == null ? "—" : row.favourites) + "</td>"
+          + "<td>" + money(row.price_cents, row.currency) + "</td>"
+          + "<td>" + link + "</td></tr>";
+      }).join("")
+      + "</tbody></table>"
+    : '<div class="empty">No matching Vinted favourites. Run a Chrome Bridge sync to import them.</div>';
+  replaceStableTable("#favourites-table", markup);
+}
+
+function favouriteTsvCell(value) {
+  return String(value == null ? "" : value).replace(/[\t\r\n]+/g, " ").trim();
+}
+
+function favouritesAsTsv(rows) {
+  const headers = [
+    "Title", "Seller", "Brand", "Category", "Size", "Condition", "Colour",
+    "Material", "Status", "Favourites", "Price", "URL",
+  ];
+  const lines = rows.map((row) => {
+    const metadata = row.metadata || {};
+    return [
+      row.title, row.seller, metadata.brand, metadata.category, metadata.size,
+      metadata.condition, metadata.color, metadata.material, row.status,
+      row.favourites == null ? "" : row.favourites,
+      row.price_cents == null ? "" : money(row.price_cents, row.currency),
+      row.url,
+    ].map(favouriteTsvCell).join("\t");
+  });
+  return [headers.join("\t"), ...lines].join("\n");
+}
+
+async function refreshVintedFavourites() {
+  const data = await api("/api/app/vinted-favourites");
+  state.vintedFavourites = data.favourites || [];
+  renderVintedFavourites();
+}
+
 [
   "#listing-search",
   "#listing-price-min",
@@ -5129,6 +5263,38 @@ $("#listing-reset").onclick = () => {
   $("#listing-price-max").value = "";
   $("#listing-sort").value = "newest";
   renderListings();
+};
+
+$("#favourite-search").addEventListener("input", renderVintedFavourites);
+["#favourite-status", "#favourite-sort"].forEach((selector) => {
+  $(selector).addEventListener("change", renderVintedFavourites);
+});
+$("#favourite-reset").onclick = () => {
+  $("#favourite-search").value = "";
+  $("#favourite-status").value = "";
+  $("#favourite-sort").value = "recent";
+  renderVintedFavourites();
+};
+$("#favourites-refresh").onclick = async () => {
+  const button = $("#favourites-refresh");
+  button.disabled = true;
+  try {
+    await refreshVintedFavourites();
+  } catch (error) {
+    flash("Could not refresh favourites: " + error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+};
+$("#favourites-copy").onclick = async () => {
+  const rows = state.favouriteRowsShown || [];
+  if (!rows.length) return flash("There are no shown favourites to copy.", true);
+  try {
+    await navigator.clipboard.writeText(favouritesAsTsv(rows));
+    flash(rows.length + " favourite" + (rows.length === 1 ? "" : "s") + " copied.");
+  } catch {
+    flash("Could not copy automatically. Select the table rows and copy them manually.", true);
+  }
 };
 
 async function sales() {

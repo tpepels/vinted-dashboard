@@ -318,6 +318,51 @@ class Sale(TimestampMixin, Base):
     inventory_item: Mapped[Optional[InventoryItem]] = relationship(back_populates="sales")
 
 
+class VintedFavourite(Base):
+    """An item favourited by the connected Vinted account.
+
+    This is deliberately separate from :class:`FavoriteEvent`, which records
+    other people favouriting one of our own listings.
+    """
+
+    __tablename__ = "vinted_favourites"
+    __table_args__ = (
+        UniqueConstraint(
+            "channel_account_id",
+            "external_id",
+            name="uq_vinted_favourite_account_item",
+        ),
+        Index("ix_vinted_favourites_workspace_active", "workspace_id", "removed_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    channel_account_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("channel_accounts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    external_id: Mapped[str] = mapped_column(String(200), nullable=False)
+    title: Mapped[str] = mapped_column(String(500), nullable=False)
+    seller: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    price_cents: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    currency: Mapped[Optional[str]] = mapped_column(String(3), nullable=True)
+    status: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    url: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    image_url: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    favourites: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(
+        "metadata", JSONVariant, nullable=False, default=dict
+    )
+    first_seen_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, nullable=False, default=_utcnow
+    )
+    last_seen_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, nullable=False, default=_utcnow
+    )
+    removed_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
+
+
 class FavoriteEvent(Base):
     """A "someone favourited your item" notification event (Vinted-specific
     analytics input)."""
