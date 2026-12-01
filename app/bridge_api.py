@@ -31,7 +31,7 @@ from app.auth import (
 from app.bridge_package import extension_source_version
 from app.constants import Channel, ListingStatus
 from app.product_models import ExtensionCredential, ExtensionPairing
-from app.workspace_ingest import record_workspace_snapshot
+from app.workspace_ingest import record_favourites_checkpoint, record_workspace_snapshot
 from app.vinted_publication import recover_publication_evidence
 
 router = APIRouter()
@@ -59,6 +59,24 @@ class WorkspaceBrowserSyncPayload(BaseModel):
     market_results: list[dict[str, Any]] = Field(default_factory=list)
     extension_version: str | None = None
     inventory_complete: bool = False
+
+
+class FavouritesCheckpointRequest(BaseModel):
+    favourites: list[dict[str, Any]] = Field(min_length=1, max_length=2880)
+    favourites_reported: int | None = Field(default=None, ge=0)
+
+
+@router.post("/api/extension/favourites-checkpoint")
+def extension_favourites_checkpoint(
+    payload: FavouritesCheckpointRequest,
+    context: RequestContext = Depends(extension_context),
+):
+    # Server observation time; no client-supplied timestamp or completeness
+    # flag can retire rows or reorder a previously recorded observation.
+    return record_favourites_checkpoint(
+        context.workspace.id,
+        {**payload.model_dump(), "collected_at": utcnow().timestamp()},
+    )
 
 
 class ListingAgeUpdate(BaseModel):
