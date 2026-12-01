@@ -119,14 +119,16 @@ async function waitForStableSyncTab(tabId,timeout=30000){
   }
   throw new Error("Vinted tab did not settle after navigation. No inventory request was made.");
 }
-async function createSyncTab(){
+async function createSyncTab(preferredOrigin=null){
   const data=await chrome.storage.local.get(["vintedOrigin","vintedAccountId"]);
-  const origin=allowedVintedOrigin(data?.vintedOrigin)||"https://www.vinted.pt";
+  const origin=allowedVintedOrigin(preferredOrigin)||allowedVintedOrigin(data?.vintedOrigin)||"https://www.vinted.pt";
   const id=String(data?.vintedAccountId||"");
   const path=/^[0-9]{1,20}$/.test(id)?"/member/"+id:"/";
   const created=await chrome.tabs.create({url:origin+path,active:false});
   if(created?.id==null)throw new Error("Chrome could not open a Vinted tab for this update.");
   try{
+    // Prevent Chrome memory-saving tab discards during the owned collection.
+    if(typeof chrome.tabs.update==="function")await chrome.tabs.update(created.id,{autoDiscardable:false}).catch(()=>{});
     return{tab:await waitForStableSyncTab(created.id),temporary:true};
   }catch(error){
     // Never leave an unsuccessful temporary navigation behind.
@@ -139,8 +141,12 @@ async function vintedTab(reason="periodic"){
   const tabs=await chrome.tabs.query({url:VINTED_PATTERNS});
   const candidates=tabs.filter(tab=>tab?.id!=null);
   const complete=candidates.filter(tab=>tab.status==="complete");
-  // Manual sync can reuse the user's tab, but scheduled sync leaves it untouched.
+  // Multiple browsing tabs or a favourites page may navigate during manual
+  // collection. Use one owned stable worker instead of borrowing either tab.
   const ready=complete.find(tab=>tab.active)||complete[0];
+  const preferred=ready||candidates.find(tab=>tab.active)||candidates[0];
+  if(candidates.length>1||/\/favou?rites(?:\/|$)/i.test(new URL(preferred?.url||"https://www.vinted.pt/").pathname))
+    return createSyncTab(allowedVintedOrigin(preferred?.url));
   if(ready)return{tab:ready,temporary:false};
   if(candidates.length){
     const loading=candidates.find(tab=>tab.active)||candidates[0];
