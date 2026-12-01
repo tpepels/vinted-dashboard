@@ -208,7 +208,9 @@ function assert(condition, message) {
   const mismatch = await scenario("favouritesMismatch");
   assert(mismatch.result.ok && mismatch.result.snapshot.favourites.length===102,"102 rows must survive reported count 100");
   assert(mismatch.result.snapshot.favourites_complete===false && mismatch.result.snapshot.favourites_reported===100,"Mismatched snapshot must not retire favourites");
-  assert(mismatch.result.snapshot.favourites[0].image_urls.length===2 && mismatch.result.snapshot.favourites[0].seller==="other-seller","Favourite detail fields must travel in snapshot");
+  assert(mismatch.result.snapshot.favourites[0].image_urls.length>=2 && mismatch.result.snapshot.favourites[0].seller==="other-seller","Favourite detail fields must travel in snapshot");
+  assert(mismatch.detailIds.some(id=>Number(id)>=1000),"Favourite item pages must receive a reserved detail slot in Normal mode");
+  assert(mismatch.detailRequests<=3,"Favourite and wardrobe enrichment share the same request budget");
   const exact = await scenario("favouritesExact");
   assert(exact.result.snapshot.favourites_complete===true && exact.result.snapshot.favourites.length===102,"Consistent favourites pagination must reconcile");
   const blocked = await scenario("favouritesBlocked");

@@ -80,6 +80,9 @@ function harness(options = {}) {
     assert.equal(h.state.bridgeToken,"existing-token");
     assert.equal((await h.context.runSync("manual")).ok,false);
     assert.equal(h.syncs(),0);
+    const deferred=await h.context.runSync("periodic");
+    assert.equal(deferred.sync_deferred_for_update,true);
+    assert(h.alarms.some(a=>a.name==="reseller-sync-after-update"));
     h.timers.forEach(fn=>fn());
     assert.equal(h.reloads(),1);
   }

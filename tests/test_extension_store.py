@@ -186,7 +186,7 @@ def test_host_permission_drops_port_but_keeps_scheme():
 
 def test_source_extension_version_is_bumped_for_local_download():
     manifest = json.loads((ROOT / "app" / "extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "3.4.25"
+    assert manifest["version"] == "3.4.26"
 
 
 
@@ -282,18 +282,18 @@ def test_dashboard_download_uses_versioned_bridge_filename(monkeypatch):
     assert response.status_code == 200
     assert (
         response.headers["content-disposition"]
-        == 'attachment; filename="reseller-dashboard-chrome-bridge-v3.4.25.zip"'
+        == 'attachment; filename="reseller-dashboard-chrome-bridge-v3.4.26.zip"'
     )
-    assert response.headers["x-bridge-version"] == "3.4.25"
+    assert response.headers["x-bridge-version"] == "3.4.26"
     import hashlib
     assert response.headers["x-bridge-sha256"] == hashlib.sha256(response.content).hexdigest()
     installer = client.get("/downloads/reseller-bridge-updater.py")
     assert installer.status_code == 200
     assert b"com.reseller_dashboard.bridge_updater" in installer.content
 
-    versioned = client.get("/downloads/reseller-chrome-bridge-v3.4.25.zip")
+    versioned = client.get("/downloads/reseller-chrome-bridge-v3.4.26.zip")
     assert versioned.status_code == 200
-    assert "v3.4.25.zip" in versioned.headers["content-disposition"]
+    assert "v3.4.26.zip" in versioned.headers["content-disposition"]
 
     wrong = client.get("/downloads/reseller-chrome-bridge-v0.0.1.zip")
     assert wrong.status_code == 404

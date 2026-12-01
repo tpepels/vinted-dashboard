@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -190,7 +191,7 @@ def test_chrome_bridge_collects_favourites_as_optional_complete_dataset():
     assert 'traceBridge("favourites.failed"' in content
     assert "const BRIDGE_CONTENT_PROTOCOL=20;" in content
     assert "const CONTENT_PROTOCOL=20;" in background
-    assert manifest["version"] == "3.4.25"
+    assert manifest["version"] == "3.4.26"
 
 
 def test_product_ui_has_copyable_vinted_favourites_table():
@@ -215,7 +216,7 @@ def test_product_ui_has_copyable_vinted_favourites_table():
     assert "function favouritesAsTsv(rows)" in app_js
     assert '"URL"' in app_js
     assert 'class="favourite-url"' in app_js
-    assert "navigator.clipboard.writeText(favouritesAsTsv(rows))" in app_js
+    assert "copyTextCompat(favouritesAsTsv(rows))" in app_js
 
 
 def test_partial_count_mismatch_imports_all_received_and_keeps_old_rows():
@@ -269,6 +270,11 @@ def test_favourite_full_details_survive_sparse_sync_and_export(monkeypatch):
     assert png.content.startswith(b"\x89PNG")
     assert png.headers["X-Photos-Available"] == "1"
     assert png.headers["X-Photos-Total"] == "2"
+    workspace = client.get("/api/auth/me").json()["workspace"]["id"]
+    extension_url = f"/api/extension/favourites/{row['id']}/export.png?workspace_id={workspace}"
+    assert bridge.get(extension_url, headers=auth).status_code == 200
+    assert bridge.get(extension_url).status_code == 401
+    assert bridge.get(extension_url.replace(workspace, "00000000-0000-0000-0000-000000000001"), headers=auth).status_code == 403
     pdf = client.post("/api/app/vinted-favourites/export.pdf",
                       headers={"X-CSRF-Token": csrf}, json={"ids":[row["id"]]})
     assert pdf.status_code == 200, pdf.text[:100]
@@ -295,16 +301,18 @@ def test_favourites_checkpoint_survives_interrupted_sync_without_touching_invent
     client = TestClient(entry.app)
     auth = _bridge(client, _register(client, "checkpoint@example.test"))
     bridge = TestClient(entry.app)
-    prior = _snapshot(1_900_000_000, favourites=[_favourite("99999")], complete=True)
+    prior = _snapshot(time.time()-60, favourites=[_favourite("99999")], complete=True)
     prior["listings"] = [{"id": "456", "title": "My inventory", "status": "active", "price_cents": 500}]
     prior["inventory_complete"] = True
     assert bridge.post("/api/extension/browser-sync", headers=auth, json=prior).status_code == 200
     with db.session_scope() as session:
         before = session.execute(select(models.ChannelAccount)).scalar_one().last_synced_at
         before_runs = len(session.execute(select(models.ConnectorSyncRun)).scalars().all())
+    identity = bridge.post("/api/extension/collection-start", headers=auth).json()
+    collection = {"collection_id": identity["collection_id"], "collection_started_at": identity["started_at"]}
     rows = [_favourite(str(10000+i)) for i in range(26)]
     response = bridge.post("/api/extension/favourites-checkpoint", headers=auth,
-                           json={"favourites": rows, "favourites_reported": 0})
+                           json={"favourites": rows, "favourites_reported": 0, **collection})
     assert response.status_code == 200, response.text
     assert response.json()["favourites_synced"] == 26
     # No final snapshot arrives: the collected rows are already visible.
@@ -315,7 +323,7 @@ def test_favourites_checkpoint_survives_interrupted_sync_without_touching_invent
     assert data["sync"]["reported"] == 0
     detail = {**rows[0], "detail_complete": True, "image_urls": ["https://images1.vinted.net/t/one.jpg"]}
     assert bridge.post("/api/extension/favourites-checkpoint", headers=auth,
-                       json={"favourites": [detail], "favourites_reported": 0, "details_only": True}).status_code == 200
+                       json={"favourites": [detail], "favourites_reported": 0, "details_only": True, **collection}).status_code == 200
     data = client.get("/api/app/vinted-favourites").json()
     assert data["sync"]["received"] == 26
     assert next(row for row in data["favourites"] if row["external_id"] == "10000")["detail_complete"]
@@ -328,3 +336,37 @@ def test_favourites_checkpoint_survives_interrupted_sync_without_touching_invent
     other = TestClient(entry.app)
     _register(other, "checkpoint-other@example.test")
     assert other.get("/api/app/vinted-favourites").json()["count"] == 0
+
+
+def test_newer_collection_prevents_old_detail_reactivation_and_old_final_removal():
+    client = TestClient(entry.app)
+    auth = _bridge(client, _register(client, "ordered-favourites@example.test"))
+    bridge = TestClient(entry.app)
+    def start():
+        result = bridge.post("/api/extension/collection-start", headers=auth)
+        assert result.status_code == 200
+        body = result.json()
+        return {"collection_id": body["collection_id"], "collection_started_at": body["started_at"]}
+    old, new = start(), start()
+    assert bridge.post("/api/extension/favourites-checkpoint", headers=auth,
+                       json={"favourites": [_favourite("9001")], **old}).status_code == 200
+    final = _snapshot(time.time(), favourites=[_favourite("9002")], complete=True)
+    assert bridge.post("/api/extension/browser-sync", headers=auth, json={**final, **new}).status_code == 200
+    for extra in ({}, {"details_only": True}):
+        result = bridge.post("/api/extension/favourites-checkpoint", headers=auth,
+                             json={"favourites": [_favourite("9001")], **old, **extra})
+        assert result.status_code == 200
+        assert result.json()["favourites_synced"] == 0
+    assert bridge.post("/api/extension/browser-sync", headers=auth,
+                       json={**_snapshot(time.time(), complete=True), **old}).status_code == 200
+    assert [row["external_id"] for row in client.get("/api/app/vinted-favourites").json()["favourites"]] == ["9002"]
+
+
+def test_checkpoint_and_collection_start_obey_billing_write_lock(monkeypatch):
+    client = TestClient(entry.app)
+    auth = _bridge(client, _register(client, "locked-checkpoint@example.test"))
+    from app import billing
+    monkeypatch.setattr(billing, "workspace_can_write", lambda workspace: False)
+    assert client.post("/api/extension/collection-start", headers=auth).status_code == 402
+    assert client.post("/api/extension/favourites-checkpoint", headers=auth,
+                       json={"favourites": [_favourite()]}).status_code == 402
