@@ -643,7 +643,8 @@ function bridgeNewer(candidate,installed){
   return false;
 }
 function bridgeNative(request,hold=false){
-  if(typeof chrome.runtime.connectNative!=="function")return Promise.resolve(null);
+  if(!chrome.runtime.getManifest().permissions?.includes("nativeMessaging")||
+     typeof chrome.runtime.connectNative!=="function")return Promise.resolve(null);
   return new Promise((resolve,reject)=>{
     let port,settled=false,timer;
     const finish=(error,value,keep=false)=>{
@@ -693,7 +694,10 @@ async function bridgeUpdateWork(mode){
   const local=await chrome.storage.local.get(["bridgeAutoUpdate","bridgeUpdateRequested","bridgeToken"]);
   const result={ok:true,installed,auto:local.bridgeAutoUpdate!==false,paired:Boolean(local.bridgeToken),supported:false};
   const native=await bridgeNative({op:"status"});
-  if(!native)return{...result,state:"setup-required"};
+  if(!native){
+    await chrome.storage.local.remove(["bridgeUpdateRequested"]);
+    return{...result,state:"setup-required"};
+  }
   if(!native.reply?.ok)return{...result,state:"error",error:native.reply?.error||"Native updater unavailable"};
   const status=native.reply;
   result.supported=true;
@@ -762,13 +766,14 @@ async function bridgeUpdate(mode="status",enabled){
     mode=enabled?"auto":"status";
   }
   if(bridgeReloadPending)return{ok:true,installed:bridgeVersion(),state:"reloading",supported:true};
+  if(mode==="manual"){
+    await chrome.storage.local.set({bridgeUpdateRequested:true});
+    scheduleBridgeCheck();
+  }
   if(syncInFlight||ageJobInFlight){
-    if(mode==="manual"){
-      await chrome.storage.local.set({bridgeUpdateRequested:true});
-      scheduleBridgeCheck();
-    }
-    const local=await chrome.storage.local.get(["bridgeAutoUpdate"]);
-    return{ok:true,installed:bridgeVersion(),state:"waiting",auto:local.bridgeAutoUpdate!==false};
+    const local=await chrome.storage.local.get(["bridgeAutoUpdate","bridgeUpdateRequested"]);
+    return{ok:true,installed:bridgeVersion(),state:"waiting",auto:local.bridgeAutoUpdate!==false,
+      requested:local.bridgeUpdateRequested===true};
   }
   if(bridgeUpdateTask)return bridgeUpdateTask;
   bridgeUpdateTask=bridgeUpdateWork(mode).catch(async error=>{
@@ -790,7 +795,8 @@ async function ensureBridgeDashboardScript(){
   }catch{}
 }
 function bridgeUpdaterStartup(){
-  if(typeof chrome.runtime.connectNative!=="function")return;
+  if(!chrome.runtime.getManifest().permissions?.includes("nativeMessaging")||
+     typeof chrome.runtime.connectNative!=="function")return;
   scheduleBridgeCheck();
   void bridgeUpdate("auto").finally(()=>ensureBridgeDashboardScript());
 }
