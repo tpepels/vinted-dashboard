@@ -568,17 +568,18 @@ def _record_favourites(session, workspace, account, snapshot, captured_at):
         "partial" if favourite_seen or snapshot.get("favourites_state") == "partial" else
         "failed" if snapshot.get("favourites_state") == "failed" else "skipped"
     )
-    account.config = {
-        **(account.config or {}),
-        "favourites_sync": {
-            "state": favourite_state,
-            "received": len(favourite_seen),
-            "reported": favourites_reported,
-            "at": captured_at.isoformat(),
-            "last_complete_at": captured_at.isoformat() if favourites_complete else
-                (account.config or {}).get("favourites_sync", {}).get("last_complete_at"),
-        },
-    }
+    if not snapshot.get("details_only") or not (account.config or {}).get("favourites_sync"):
+        account.config = {
+            **(account.config or {}),
+            "favourites_sync": {
+                "state": favourite_state,
+                "received": len(favourite_seen),
+                "reported": favourites_reported,
+                "at": captured_at.isoformat(),
+                "last_complete_at": captured_at.isoformat() if favourites_complete else
+                    (account.config or {}).get("favourites_sync", {}).get("last_complete_at"),
+            },
+        }
     if favourites_complete:
         active_favourites = session.execute(
             select(models.VintedFavourite).where(
