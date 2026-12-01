@@ -462,6 +462,7 @@
       <section id="listings" class="view">
         <div class="dashboard-tabbar dashboard-section-tabs" role="tablist" aria-label="Listings" data-workspace-tabs="listings">
         <button class="dashboard-tab active" role="tab" type="button" aria-selected="true" aria-controls="listings-browse-panel" data-workspace-tab="browse">Browse listings</button>
+        <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="listings-favourites-panel" data-workspace-tab="favourites">My favourites</button>
         <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="listings-insights-panel" data-workspace-tab="insights">Listing insights</button>
         </div>
         <div id="listings-insights-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="listings:insights">
@@ -537,6 +538,34 @@
 
         <div class="table-refresh-controls"><span id="listings-sync-note" class="muted" role="status"></span><button id="listings-refresh" class="btn" type="button">Refresh listings</button></div>
         <div id="listings-table" class="card table-wrap"></div>
+        </div>
+
+        <div id="listings-favourites-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="listings:favourites">
+        <div class="toolbar listing-toolbar dashboard-primary-toolbar">
+          <input id="favourite-search" class="search" placeholder="Search favourite, seller or brand" aria-label="Search Vinted favourites">
+          <select id="favourite-status" aria-label="Favourite item status">
+            <option value="">All statuses</option>
+            <option value="active">Active</option>
+            <option value="reserved">Reserved</option>
+            <option value="sold">Sold</option>
+            <option value="hidden">Hidden</option>
+          </select>
+          <select id="favourite-sort" aria-label="Sort Vinted favourites">
+            <option value="recent">Recently synced first</option>
+            <option value="price-asc">Price - low to high</option>
+            <option value="price-desc">Price - high to low</option>
+            <option value="likes-desc">Most favourites</option>
+            <option value="title-asc">Title A-Z</option>
+          </select>
+          <button id="favourite-reset" class="btn" type="button">Reset</button>
+          <span id="favourite-count" class="toolbar-count"></span>
+        </div>
+        <div class="table-refresh-controls">
+          <span id="favourites-sync-note" class="muted" role="status">Vinted favourites are collected by Chrome Bridge 3.4.22 or newer.</span>
+          <button id="favourites-copy" class="btn" type="button">Copy shown favourites</button>
+          <button id="favourites-refresh" class="btn" type="button">Refresh table</button>
+        </div>
+        <div id="favourites-table" class="card table-wrap"></div>
         </div>
       </section>
 
