@@ -21,6 +21,7 @@ class Channel:
     SQUARESPACE = "squarespace"
     WIX = "wix"
     DEPOP = "depop"
+    VESTIAIRE = "vestiaire"
     CSV = "csv"
     EXCEL = "excel"
     MANUAL = "manual"
@@ -40,6 +41,7 @@ KNOWN_CHANNELS = (
     Channel.SQUARESPACE,
     Channel.WIX,
     Channel.DEPOP,
+    Channel.VESTIAIRE,
     Channel.CSV,
     Channel.EXCEL,
     Channel.MANUAL,

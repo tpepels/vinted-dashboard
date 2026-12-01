@@ -304,6 +304,7 @@ def build_candidate(
         "enrichment_warning": enrichment_warning,
         "source": {
             "channel": Channel.VINTED if source else "master",
+            "category": metadata.get("category") or item.category,
             "listing_id": str(source.id) if source else None,
             "external_id": source.external_id if source else None,
             "url": source.url if source else None,

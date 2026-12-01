@@ -49,6 +49,7 @@ COVERAGE = {
     Channel.SQUARESPACE:  "IINN PMIN PP".replace(" ", ""),
     Channel.WIX:          "IIIP PMIP PP".replace(" ", ""),
     Channel.DEPOP:        "BINN PMIN PP".replace(" ", ""),
+    Channel.VESTIAIRE:    "BMMMMMMMMI",
 }
 STATE_CODES = {"I": "implemented", "P": "partial", "M": "manual", "B": "blocked", "N": "missing"}
 
@@ -70,6 +71,10 @@ PUBLISH_FUNCTIONS = {
     Channel.WIX: "app.connectors.hosted.create_wix_workspace_listing",
 }
 NOTES = {
+    (Channel.VESTIAIRE, "connect"): "Official Seller API requires separate approval; manual mode needs no credentials.",
+    (Channel.VESTIAIRE, "publish"): "Prepare locally, submit in the seller app and confirm the live reference manually.",
+    (Channel.VESTIAIRE, "photos"): "Export trusted source photographs as individual files; no remote upload.",
+    (Channel.VESTIAIRE, "read_orders"): "User records exact order reference and sale amount; no remote import.",
     (Channel.VINTED, "connect"): "Paired Chrome bridge, not official seller API access.",
     (Channel.VINTED, "publish"): "Create/update through Vinted is deliberately not automated.",
     (Channel.VINTED, "close"): "Closing requires manual acknowledgement; no unattended Vinted action.",

@@ -104,7 +104,7 @@ from app.connectors.shopify_close import (
 from app import listing_content
 from app.connectors.shopify_price import read_shopify_workspace_price, update_shopify_workspace_price
 from app.connectors.workspace_sync import recompute_inventory_item
-from app import cross_listing
+from app import cross_listing, vestiaire
 from app.cross_channel import (
     acknowledge_manual_action,
     reconcile_sale_state,
@@ -334,6 +334,26 @@ class CrossListPublishRequest(BaseModel):
     title: str | None = None
     description: str | None = None
     price_cents: int | None = Field(default=None, ge=0)
+
+
+class VestiaireManualRequest(BaseModel):
+    action: str
+    source_listing_id: uuid.UUID | None = None
+    title: str | None = Field(default=None, max_length=500)
+    description: str | None = Field(default=None, max_length=20000)
+    brand: str | None = Field(default=None, max_length=200)
+    category: str | None = Field(default=None, max_length=200)
+    subcategory: str | None = Field(default=None, max_length=200)
+    condition: str | None = Field(default=None, max_length=200)
+    size: str | None = Field(default=None, max_length=200)
+    colour: str | None = Field(default=None, max_length=200)
+    material: str | None = Field(default=None, max_length=200)
+    measurements: str | None = Field(default=None, max_length=2000)
+    price_cents: int | None = Field(default=None, gt=0, le=100000000)
+    external_id: str | None = Field(default=None, max_length=30)
+    url: str | None = Field(default=None, max_length=1000)
+    order_reference: str | None = Field(default=None, max_length=200)
+    sale_cents: int | None = Field(default=None, gt=0, le=100000000)
 
 
 class BarcodeLookupRequest(BaseModel):
@@ -1605,6 +1625,17 @@ def _cross_list_destination_status(
         item_id,
         channel,
     )
+
+    if channel == Channel.VESTIAIRE:
+        manual = vestiaire.preview(session, workspace.id, item_id, candidate)
+        status = "listed" if manual["listing"] and manual["listing"]["status"] == "active" else "manual"
+        if not manual["eligible"] and not manual["listing"]:
+            status = "not_writable"
+        return {"channel": channel, "display_name": info["display_name"],
+                "status": status, "reason": "Prepare and track manually; no API connection needed."
+                if status != "not_writable" else "Only fashion inventory is suitable.",
+                "action": "vestiaire" if status != "not_writable" else None,
+                "configured": True, "writable": False, "manual": manual}
 
     if channel == Channel.BIBLIO:
         configured = _biblio_configured_for_workspace(workspace)
@@ -3800,6 +3831,7 @@ def cross_list_preview(
                 Channel.BIGCOMMERCE: 6,
                 Channel.SQUARESPACE: 7,
                 Channel.DEPOP: 8,
+                Channel.VESTIAIRE: 1,
             }
             destination_infos = [
                 info
@@ -3833,6 +3865,39 @@ def cross_list_preview(
         **candidate,
         "destinations": destinations,
     }
+
+
+@router.post("/api/app/inventory/{item_id}/vestiaire")
+def vestiaire_save(item_id: uuid.UUID, payload: VestiaireManualRequest,
+                   context: RequestContext = Depends(require_write_context)):
+    try:
+        with db.session_scope() as session:
+            # Lock before reading candidate or current stock.
+            vestiaire.owned_item(session, context.workspace.id, item_id, lock=True)
+            candidate = cross_listing.build_candidate(session, context.workspace.id, item_id,
+                source_listing_id=payload.source_listing_id)
+            return vestiaire.save(session, context.workspace, item_id, candidate, payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=404 if str(exc) == "Inventory item not found" else 400, detail=str(exc)) from exc
+
+
+@router.get("/api/app/inventory/{item_id}/vestiaire/photos.zip")
+def vestiaire_photos(item_id: uuid.UUID, context: RequestContext = Depends(require_context)):
+    rate_limiter.check(f"vestiaire-export:{context.workspace.id}", limit=20, window_seconds=60)
+    with db.session_scope() as session:
+        try:
+            item = vestiaire.owned_item(session, context.workspace.id, item_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        draft = (item.attributes or {}).get(vestiaire.DRAFT_KEY)
+        if not draft:
+            raise HTTPException(status_code=400, detail="Save a reviewed draft first")
+        draft = dict(draft)
+    data, count, total = vestiaire.export_zip(draft)
+    return Response(content=data, media_type="application/zip", headers={
+        "Content-Disposition": 'attachment; filename="vestiaire-listing.zip"',
+        "Cache-Control":"no-store", "X-Photos-Available":str(count), "X-Photos-Total":str(total),
+    })
 
 
 @router.post("/api/app/inventory/{item_id}/cross-list/{channel}")
@@ -5805,6 +5870,9 @@ def connectors(context: RequestContext = Depends(require_context)):
             operational = configured and _etsy_oauth_authorized(values)
             if configured and not operational:
                 note = "App details saved; Etsy authorization is still required."
+        elif channel == Channel.VESTIAIRE:
+            configured = operational = True
+            note = "Manual preparation and tracking; no remote connection or API credentials."
         elif channel == Channel.DEPOP:
             configured = channel in stored_credentials
             operational = configured

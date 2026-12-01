@@ -24,6 +24,7 @@ class Capability:
     CLOSE_LISTING = "close_listing"
     ANALYTICS = "analytics"
     BROWSER_ASSISTED = "browser_assisted"
+    MANUAL_CROSS_LIST = "manual_cross_list"
 
 
 @dataclass(frozen=True)
@@ -177,6 +178,13 @@ CONNECTORS: dict[str, ConnectorInfo] = {
             Capability.FETCH_LISTINGS,
             Capability.FETCH_ORDERS,
         }),
+    ),
+    Channel.VESTIAIRE: ConnectorInfo(
+        channel=Channel.VESTIAIRE,
+        display_name=CHANNEL_DISPLAY_NAMES[Channel.VESTIAIRE],
+        group="marketplace",
+        description="Manual listing preparation, photo export, publication and sale confirmations. No remote automation.",
+        capabilities=frozenset({Capability.MANUAL_CROSS_LIST}),
     ),
     Channel.CSV: ConnectorInfo(
         channel=Channel.CSV,

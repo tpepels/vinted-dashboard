@@ -36,6 +36,7 @@ CHANNEL_DISPLAY_NAMES = {
     Channel.SQUARESPACE: "Squarespace",
     Channel.WIX: "Wix",
     Channel.DEPOP: "Depop",
+    Channel.VESTIAIRE: "Vestiaire Collective",
 }
 
 
