@@ -16,5 +16,15 @@
       // The dashboard will poll the fresh worker rather than accept stale data.
     }
   });
+  window.addEventListener("message",async event=>{
+    if(event.source!==window||event.origin!==origin||event.data?.type!=="reseller-favourite-copy-request"||!chrome.runtime?.id)return;
+    const {id,itemId,workspaceId}=event.data;
+    const valid=value=>typeof value==="string"&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
+    if(typeof id!=="string"||id.length>100||!valid(itemId)||!valid(workspaceId))return;
+    try{
+      const result=await chrome.runtime.sendMessage({type:"bridge-favourite-copy",itemId,workspaceId});
+      window.postMessage({type:"reseller-favourite-copy-response",id,result},origin);
+    }catch{}
+  });
   window.postMessage({type:"reseller-bridge-update-ready"},origin);
 })();
