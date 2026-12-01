@@ -1,12 +1,15 @@
 """Recover only Vinted publication evidence recorded for the same listing ID."""
 from __future__ import annotations
 
+from collections import OrderedDict
 from datetime import datetime, timezone
+from threading import RLock
+from time import monotonic
 from typing import Any
 
 from sqlalchemy import or_, select
 
-from app import models
+from app import db, models
 from app.constants import Channel
 
 # vinted_detail was the explicit timestamp source in earlier Chrome bridges.
@@ -50,7 +53,16 @@ def publication_evidence(raw: dict, observed_at: datetime | None = None) -> dict
     }
 
 
-def recover_publication_evidence(session, listings) -> dict:
+# Negative results matter too: old unknown-age listings otherwise re-scan their
+# entire history on every navigation. Key by database, listing and current
+# snapshot revision; only the read-only page uses this short-lived cache.
+_READ_CACHE_LIMIT = 10000
+_READ_CACHE_TTL = 120
+_read_cache = OrderedDict()
+_read_cache_lock = RLock()
+
+
+def recover_publication_evidence(session, listings, *, snapshot_ids=None) -> dict:
     """Return evidence from stored listing records or historical snapshots.
 
     Never match by title, SKU, first-seen date or another listing's ID.
@@ -58,6 +70,8 @@ def recover_publication_evidence(session, listings) -> dict:
     """
     evidence = {}
     missing = []
+    keys = {}
+    now = monotonic()
     for listing in listings:
         if listing.channel != Channel.VINTED:
             continue
@@ -65,12 +79,28 @@ def recover_publication_evidence(session, listings) -> dict:
         if found:
             evidence[listing.id] = found
         else:
+            if snapshot_ids is not None:
+                key = (db.engine, listing.id, snapshot_ids.get(listing.id))
+                with _read_cache_lock:
+                    cached = _read_cache.get(key)
+                    if cached is not None and now - cached[0] < _READ_CACHE_TTL:
+                        _read_cache.move_to_end(key)
+                        if cached[1]:
+                            evidence[listing.id] = dict(cached[1])
+                        continue
+                keys[listing.id] = key
             missing.append(listing.id)
     snapshot = models.ListingSnapshot
     for start in range(0, len(missing), 400):
         ids = missing[start:start + 400]
+        # Project only the six relevant JSON values. Historical snapshots can
+        # contain full descriptions and image arrays; decoding those in Python
+        # for every matching observation is unnecessary.
+        fields = ("listed_at", "listed_at_source", "listed_age_seconds",
+                  "listed_age_source", "listed_age_text", "listed_age_observed_at")
         rows = session.execute(
-            select(snapshot.channel_listing_id, snapshot.captured_at, snapshot.raw)
+            select(snapshot.channel_listing_id, snapshot.captured_at,
+                   *(snapshot.raw[field].as_string() for field in fields))
             .where(
                 snapshot.channel_listing_id.in_(ids),
                 or_(
@@ -80,11 +110,19 @@ def recover_publication_evidence(session, listings) -> dict:
             )
             .order_by(snapshot.captured_at.desc())
         )
-        for listing_id, captured_at, raw in rows:
+        for listing_id, captured_at, *values in rows:
+            raw = dict(zip(fields, values))
             previous = evidence.get(listing_id)
             if previous and previous.get("listed_at"):
                 continue
             found = publication_evidence(raw or {}, captured_at)
             if found and (not previous or found.get("listed_at")):
                 evidence[listing_id] = found
+    if keys:
+        with _read_cache_lock:
+            for listing_id, key in keys.items():
+                _read_cache[key] = (now, dict(evidence.get(listing_id, {})))
+                _read_cache.move_to_end(key)
+            while len(_read_cache) > _READ_CACHE_LIMIT:
+                _read_cache.popitem(last=False)
     return evidence
