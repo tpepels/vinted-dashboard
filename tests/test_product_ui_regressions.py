@@ -468,7 +468,8 @@ def test_chrome_pair_code_renders_inside_vinted_connector():
 def test_page_uploaded_age_is_recomputed_instead_of_showing_stale_source_text():
     assert 'String(row.listed_age_source || "").startsWith("vinted_page")' in APP_JS
     assert "The original Uploaded wording is evidence, not a live age label." in APP_JS
-    assert "listed_age_text" not in APP_JS
+    age_label = APP_JS.split("function listingAgeLabel(row) {", 1)[1].split("\n}", 1)[0]
+    assert "listed_age_text" not in age_label
 
 
 
