@@ -64,6 +64,7 @@
           <button class="nav nav-connector" data-view="connector-squarespace" data-short="Sq">Squarespace</button>
           <button class="nav nav-connector" data-view="connector-wix" data-short="Wi">Wix</button>
           <button class="nav nav-connector" data-view="connector-depop" data-short="D">Depop</button>
+          <button class="nav nav-connector" data-view="connector-vestiaire" data-short="VC">Vestiaire Collective</button>
         </div>
       </nav>
       <footer><a href="/privacy">Privacy</a><button id="logout" class="link">Sign out</button></footer>
@@ -281,6 +282,50 @@
               <button id="cross-list-review-publish" class="btn primary" type="button">Publish</button>
             </div>
           </div>
+          <section id="vestiaire-review" class="cross-list-review hidden">
+            <div class="section-head"><div><p class="eyebrow">MANUAL CROSS-LIST</p><h3>Vestiaire Collective</h3></div><button id="vestiaire-close" class="btn" type="button">Close</button></div>
+            <p id="vestiaire-state" class="muted"></p><p id="vestiaire-hints" class="muted"></p>
+            <div class="form-grid">
+              <label>Title<input id="vestiaire-title" maxlength="500"></label>
+              <label>Brand<input id="vestiaire-brand" maxlength="200"></label>
+              <label>Category<select id="vestiaire-category"></select></label>
+              <label>Subcategory / model<input id="vestiaire-subcategory"></label>
+              <label>Condition<select id="vestiaire-condition"></select></label>
+              <label>Size<input id="vestiaire-size"></label>
+              <label>Colour<input id="vestiaire-colour"></label>
+              <label>Material<input id="vestiaire-material"></label>
+              <label>Asking price<input id="vestiaire-price" type="number" min="0.01" step="0.01"></label>
+              <label>Measurements<input id="vestiaire-measurements"></label>
+            </div>
+            <label>Description<textarea id="vestiaire-description" rows="6"></textarea></label>
+            <p class="muted">Verify brand eligibility, actual condition, measurements, authenticity and price in the seller app. Use your own photos only; the main photo should show the item alone.</p>
+            <div id="vestiaire-photos" class="vestiaire-photos"></div>
+            <div class="actions">
+              <button id="vestiaire-save" class="btn" type="button">Save draft</button>
+              <button id="vestiaire-copy" class="btn" type="button">Copy listing text</button>
+              <button id="vestiaire-export" class="btn" type="button">Download photos + details</button>
+              <a class="btn" href="https://www.vestiairecollective.com/" target="_blank" rel="noopener noreferrer">Open Vestiaire</a>
+              <button id="vestiaire-submitted" class="btn" type="button">Confirm submitted for review</button>
+            </div>
+            <div class="form-grid">
+              <label>Vestiaire item reference<input id="vestiaire-external" inputmode="numeric" maxlength="30"></label>
+              <label>Live listing URL (optional)<input id="vestiaire-url" type="url"></label>
+            </div>
+            <div class="actions">
+              <button id="vestiaire-active" class="btn primary" type="button">Confirm listing is live</button>
+              <button id="vestiaire-ended" class="btn" type="button">Confirm removed</button>
+            </div>
+            <div class="form-grid">
+              <label>Actual order reference<input id="vestiaire-order" maxlength="200"></label>
+              <label>Actual sale amount<input id="vestiaire-sale" type="number" min="0.01" step="0.01"></label>
+            </div>
+            <div class="actions">
+              <button id="vestiaire-sold" class="btn" type="button">Record sale</button>
+              <button id="vestiaire-cancelled" class="btn" type="button">Record cancelled sale</button>
+            </div>
+            <p class="muted">All status changes are your confirmations. The dashboard does not contact Vestiaire, verify publication, or remove listings remotely.</p>
+            <p><a href="https://faq.vestiairecollective.com/hc/en-gb/articles/209236685-Seller-Listing-an-Item-for-Sale" target="_blank" rel="noopener noreferrer">Seller listing guide</a> · <a href="https://seller-api-docs.vestiairecollective.com/" target="_blank" rel="noopener noreferrer">Official Seller API access</a></p>
+          </section>
           <div id="cross-list-destinations" class="cross-list-destinations"></div>
         </div>
         <div id="biblio-publish-panel" class="card form hidden">
@@ -497,7 +542,7 @@
             <option value="">All marketplaces</option>
             <option value="vinted">Vinted</option>
             <option value="ebay">eBay</option>
-            <option value="etsy">Etsy</option><option value="woocommerce">WooCommerce</option><option value="shopify">Shopify</option><option value="bigcommerce">BigCommerce</option><option value="squarespace">Squarespace</option><option value="wix">Wix</option><option value="depop">Depop</option>
+            <option value="etsy">Etsy</option><option value="woocommerce">WooCommerce</option><option value="shopify">Shopify</option><option value="bigcommerce">BigCommerce</option><option value="squarespace">Squarespace</option><option value="wix">Wix</option><option value="depop">Depop</option><option value="vestiaire">Vestiaire Collective</option>
           </select>
           <select id="listing-status" aria-label="Listing status">
             <option value="">All statuses</option>
@@ -643,7 +688,7 @@
             <option value="">All marketplaces</option>
             <option value="vinted">Vinted</option>
             <option value="ebay">eBay</option>
-            <option value="etsy">Etsy</option><option value="woocommerce">WooCommerce</option><option value="shopify">Shopify</option><option value="bigcommerce">BigCommerce</option><option value="squarespace">Squarespace</option><option value="wix">Wix</option><option value="depop">Depop</option>
+            <option value="etsy">Etsy</option><option value="woocommerce">WooCommerce</option><option value="shopify">Shopify</option><option value="bigcommerce">BigCommerce</option><option value="squarespace">Squarespace</option><option value="wix">Wix</option><option value="depop">Depop</option><option value="vestiaire">Vestiaire Collective</option>
           </select></label></div></details>
         <div id="sales-table" class="card table-wrap"></div>
         </div>
@@ -786,7 +831,7 @@
         <div id="preview" class="card hidden"></div>
         </div>
         <div id="imports-export-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="imports:export">
-          <div class="card form"><h2>Export inventory</h2><p class="muted">Export master inventory or one marketplace view without losing ownership of your data.</p><label>Status<select id="export-status"><option value="">All statuses</option><option value="active">Active</option><option value="sold">Sold</option><option value="archived">Archived</option></select></label><label>Marketplace<select id="export-channel"><option value="">Master inventory</option><option value="vinted">Vinted</option><option value="ebay">eBay</option><option value="etsy">Etsy</option><option value="woocommerce">WooCommerce</option><option value="shopify">Shopify</option><option value="bigcommerce">BigCommerce</option><option value="squarespace">Squarespace</option><option value="wix">Wix</option><option value="depop">Depop</option></select></label><div class="actions"><button id="export-csv" class="btn" type="button">CSV</button><button id="export-xlsx" class="btn" type="button">Excel</button></div></div>
+          <div class="card form"><h2>Export inventory</h2><p class="muted">Export master inventory or one marketplace view without losing ownership of your data.</p><label>Status<select id="export-status"><option value="">All statuses</option><option value="active">Active</option><option value="sold">Sold</option><option value="archived">Archived</option></select></label><label>Marketplace<select id="export-channel"><option value="">Master inventory</option><option value="vinted">Vinted</option><option value="ebay">eBay</option><option value="etsy">Etsy</option><option value="woocommerce">WooCommerce</option><option value="shopify">Shopify</option><option value="bigcommerce">BigCommerce</option><option value="squarespace">Squarespace</option><option value="wix">Wix</option><option value="depop">Depop</option><option value="vestiaire">Vestiaire Collective</option></select></label><div class="actions"><button id="export-csv" class="btn" type="button">CSV</button><button id="export-xlsx" class="btn" type="button">Excel</button></div></div>
         </div>
         </div>
       </section>
