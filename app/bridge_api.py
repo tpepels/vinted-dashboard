@@ -64,6 +64,7 @@ class WorkspaceBrowserSyncPayload(BaseModel):
 class FavouritesCheckpointRequest(BaseModel):
     favourites: list[dict[str, Any]] = Field(min_length=1, max_length=2880)
     favourites_reported: int | None = Field(default=None, ge=0)
+    details_only: bool = False
 
 
 @router.post("/api/extension/favourites-checkpoint")
