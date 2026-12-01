@@ -2393,13 +2393,20 @@ main > header .eyebrow{color:#436e65}
 }
 .favourite-description{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5}
 .favourite-url{overflow-wrap:break-word}
+#favourites-table .favourite-expanded{min-width:0;max-width:100%}
+#favourites-table .favourite-expanded summary{cursor:pointer;color:var(--accent);font-weight:650;overflow-wrap:break-word}
+#favourites-table .favourite-expanded dl{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:3px 8px;margin:9px 0}
+#favourites-table .favourite-expanded dt{color:var(--muted);font-size:11px}
+#favourites-table .favourite-expanded dd{margin:0;min-width:0;overflow-wrap:anywhere}
+#favourites-table .favourite-expanded .favourite-description{margin:8px 0;max-height:300px;overflow:auto}
+
 #favourites-sync-note{flex:1 1 320px}
 @container data-table (max-width:580px){
   #favourites-table .favourites-grid td{
     max-width:none;white-space:normal;text-align:left;
   }
   #favourites-table .favourites-grid td.favourite-item,
-  #favourites-table .favourites-grid td.favourite-description{
+  #favourites-table .favourites-grid td.favourite-details{
     grid-column:1/-1;
   }
   #favourites-table .favourites-grid td.favourite-item::before{display:none}
