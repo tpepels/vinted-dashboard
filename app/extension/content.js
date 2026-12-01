@@ -114,7 +114,7 @@ function favouriteItemRow(raw){
 }
 // Separate bounded detail cache: never mix favourites with the user's wardrobe.
 // Prefer the currently viewed item; only fetch a few additional pages per sync.
-async function enrichFavouriteDetails(rows,reason,{budget=3,spacing=6000,deadline=Date.now()+60000,checkpoint=async()=>{}}={}){
+async function enrichFavouriteDetails(rows,reason,{budget=3,spacing=6000,deadline=Date.now()+60000,checkpoint=async()=>{},priorityId=null}={}){
   const key="vintedFavouriteDetailsV1";
   let cache={};
   try{cache=(await chrome.storage.local.get([key]))[key]||{}}catch{}
@@ -153,8 +153,7 @@ async function enrichFavouriteDetails(rows,reason,{budget=3,spacing=6000,deadlin
     if(!old||Number(old.retryAt||0)<=Date.now()||row.id===visible)pending.push(row);
   }
   // Persist the cache-enriched list before starting slow detail requests.
-  await checkpoint(rows);
-  pending.sort((a,b)=>Number(b.id===visible)-Number(a.id===visible));
+  pending.sort((a,b)=>Number(b.id===(priorityId||visible))-Number(a.id===(priorityId||visible)));
   let blocked=false,rateLimited=false,attempted=0;
   // Share the existing recovery budget; do not make a second unbounded sweep.
   for(const row of pending.slice(0,Math.max(0,budget))){
@@ -454,7 +453,7 @@ async function fetchItemPage(row,minDelayMs=6000){
   if(!detail)throw Object.assign(new Error("No item metadata in Vinted page"),{detailReason:"unrecognized_page"});
   return detail;
 }
-async function enrichListingDetails(listings,reason="periodic",speed="normal"){
+async function enrichListingDetails(listings,reason="periodic",speed="normal",favouriteReserve=0,deadline=Date.now()+9*60*1000){
   let stored={};
   try{stored=await chrome.storage.local.get([LISTING_DETAIL_CACHE_KEY,LISTING_DETAIL_RETRY_KEY])}catch{}
   const cache=(stored&&typeof stored[LISTING_DETAIL_CACHE_KEY]==="object"&&stored[LISTING_DETAIL_CACHE_KEY])||{};
@@ -509,9 +508,8 @@ async function enrichListingDetails(listings,reason="periodic",speed="normal"){
     return !attempt||Number(attempt.next_retry_at||0)<=now;
   }).filter(row=>effectiveSpeed==="normal"||missingPublishedAge(row))
     .sort((a,b)=>Number(missingPublishedAge(b))-Number(missingPublishedAge(a)))
-    .slice(0,budget-(reserveRendered?1:0));
+    .slice(0,Math.max(0,budget-(reserveRendered?1:0)-favouriteReserve));
   let enriched=0,rateLimited=false,accessBlocked=false,failures=0,attempted=0;
-  const deadline=Date.now()+9*60*1000;
   for(const [index,row] of queue.entries()){
     if(Date.now()+spacing>=deadline)break;
     try{
@@ -693,7 +691,7 @@ function applyServerPublicationEvidence(listings,evidence){
   }
   return restored;
 }
-async function collectVintedData(reason="periodic",serverEvidence={},speed="normal",saveFavourites=async()=>{}){
+async function collectVintedData(reason="periodic",serverEvidence={},speed="normal",saveFavourites=async()=>{},priorityId=null){
   traceBridge("collect.start","reason="+reason);
   const favouriteDeadline=Date.now()+9*60*1000;
   const currentPayload=await fetchJson("/api/v2/users/current");
@@ -762,9 +760,54 @@ async function collectVintedData(reason="periodic",serverEvidence={},speed="norm
     }
   }
   const detailEligible=[...listings.values()].filter(row=>row?.id&&["active","reserved","hidden","draft"].includes(String(row.status||"active"))).length;
-  const detailSync=secondaryAccessBlocked
-    ? {enriched:0,attempted:0,pending:detailEligible,deferred:detailEligible,rate_limited:secondaryRateLimited,access_blocked:true}
-    : await enrichListingDetails(listings,reason,speed);
+  let favouriteItems=[];
+  let favouritesComplete=false;
+  let favouritesState="skipped",favouritesReported=null;
+  let optionalRateLimited=false,optionalAccessBlocked=false;
+  // Determine actual favourite work before allocating the shared detail budget.
+  // Stop immediately on a Vinted denial; never retry the optional endpoint.
+  if(!secondaryAccessBlocked){
+    try{
+      const result=await paged(
+        `/api/v2/users/${userId}/items/favourites`,
+        ["items","user_items"],{include_sold:"true"},96,true,true
+      );
+      favouriteItems=result.rows;
+      favouritesComplete=result.complete;
+      favouritesReported=result.reported;
+      favouritesState=result.complete?"complete":"partial";
+      await saveFavourites(favouriteItems,favouritesReported);
+      if(result.blocked){optionalAccessBlocked=true;optionalRateLimited=result.rateLimited}
+    }catch(error){
+      favouritesState="failed";
+      traceBridge("favourites.failed",error?.message||error,"warn");
+      if(isAccessError(error)){optionalAccessBlocked=true;optionalRateLimited=isRateLimitError(error)}
+    }
+  }
+  let favouriteReserve=0;
+  if(favouriteItems.length&&!optionalAccessBlocked){
+    let cached={};
+    try{cached=(await chrome.storage.local.get(["vintedFavouriteDetailsV1"])).vintedFavouriteDetailsV1||{}}catch{}
+    if(favouriteItems.some(row=>!cached[row.id]||Number(cached[row.id].retryAt||0)<=Date.now()||row.id===priorityId)){
+      const preset=AGE_RECOVERY_PRESETS[recoverySpeed(speed)];
+      favouriteReserve=Math.max(1,Math.floor(preset.budget/3));
+    }
+  }
+  // Alternate which queue receives the first slot in Normal mode while keeping
+  // a rendered-age slot for scheduled inventory checks.
+  if(!optionalAccessBlocked&&favouriteItems.length){
+    const preset=AGE_RECOVERY_PRESETS[recoverySpeed(speed)];
+    const effective= [...listings.values()].some(row=>row.status!=="draft"&&!hasListingAge(row))?preset:AGE_RECOVERY_PRESETS.normal;
+    favouriteReserve=Math.min(favouriteReserve,Math.max(1,Math.floor(effective.budget/3)));
+    const enrichment=await enrichFavouriteDetails(favouriteItems,reason,{
+      budget:favouriteReserve,spacing:effective.spacing,deadline:favouriteDeadline,
+      priorityId,checkpoint:rows=>saveFavourites(rows,favouritesReported,true)
+    });
+    if(enrichment.blocked){optionalAccessBlocked=true;optionalRateLimited=enrichment.rateLimited}
+  }
+  const detailSync=secondaryAccessBlocked||optionalAccessBlocked
+    ? {enriched:0,attempted:0,pending:detailEligible,deferred:detailEligible,rate_limited:secondaryRateLimited||optionalRateLimited,access_blocked:true}
+    : await enrichListingDetails(listings,reason,speed,favouriteReserve,favouriteDeadline);
   traceBridge("details.done","enriched="+detailSync.enriched+" attempted="+detailSync.attempted+" failed="+(detailSync.failed||0)+" pending="+detailSync.pending+" cooldown="+(detailSync.cooldown||0)+" blocked="+Boolean(detailSync.access_blocked));
   // No separate age-page sweep: publication evidence travels in the normal snapshot.
   const ageScanItems=[];
@@ -774,11 +817,7 @@ async function collectVintedData(reason="periodic",serverEvidence={},speed="norm
 
   let notifications=[];
   const orders=[];
-  let favouriteItems=[];
-  let favouritesComplete=false;
-  let favouritesState="skipped",favouritesReported=null;
-  let optionalRateLimited=false,optionalAccessBlocked=false;
-  if(!detailSync.rate_limited&&!detailSync.access_blocked){
+  if(!detailSync.rate_limited&&!detailSync.access_blocked&&!optionalAccessBlocked){
     traceBridge("optional.start");
     for(const path of["/api/v2/notifications","/web/api/notifications/notifications"]){
       try{
@@ -789,35 +828,6 @@ async function collectVintedData(reason="periodic",serverEvidence={},speed="norm
         }
       }catch(error){
         if(isAccessError(error)){optionalAccessBlocked=true;optionalRateLimited=isRateLimitError(error);break}
-      }
-    }
-    if(!optionalAccessBlocked){
-      try{
-        const result=await paged(
-          `/api/v2/users/${userId}/items/favourites`,
-          ["items","user_items"],{include_sold:"true"},96,true,true
-        );
-        favouriteItems=result.rows;
-        favouritesComplete=result.complete;
-        favouritesReported=result.reported;
-        favouritesState=result.complete?"complete":"partial";
-        // The list is useful independently of detail pages, orders and the final snapshot.
-        await saveFavourites(favouriteItems,favouritesReported);
-        if(result.blocked){optionalAccessBlocked=true;optionalRateLimited=result.rateLimited}
-        else{
-          const preset=AGE_RECOVERY_PRESETS[recoverySpeed(speed)];
-          const remaining=Math.max(0,preset.budget-Number(detailSync.attempted||0)-(reason==="periodic"?1:0));
-          const enrichment=await enrichFavouriteDetails(favouriteItems,reason,{budget:remaining,spacing:preset.spacing,deadline:favouriteDeadline,checkpoint:rows=>saveFavourites(rows,favouritesReported,true)});
-          if(enrichment.blocked){optionalAccessBlocked=true;optionalRateLimited=enrichment.rateLimited}
-        }
-        traceBridge("favourites.done","rows="+favouriteItems.length+" complete="+favouritesComplete);
-      }catch(error){
-        favouritesState="failed";
-        traceBridge("favourites.failed",error?.message||error,"warn");
-        if(isAccessError(error)){
-          optionalAccessBlocked=true;
-          optionalRateLimited=isRateLimitError(error);
-        }
       }
     }
     if(!optionalAccessBlocked){
@@ -861,7 +871,7 @@ function renderedPageAccessState(){
 
 // A collection may take minutes. Never hold a Chrome message port open.
 let collectionJob=null;
-function startCollection(reason,id,serverEvidence={},speed="normal"){
+function startCollection(reason,id,serverEvidence={},speed="normal",priorityId=null){
   if(collectionJob?.status==="running")
     return {ok:false,error:"A Vinted collection is already running."};
   collectionJob={id,status:"running",startedAt:Date.now()};
@@ -880,7 +890,7 @@ function startCollection(reason,id,serverEvidence={},speed="normal"){
       traceBridge("favourites.checkpoint.failed",error?.message||error,"warn");
     }
   };
-  collectVintedData(reason,serverEvidence,speed,checkpoint).then(snapshot=>{
+  collectVintedData(reason,serverEvidence,speed,checkpoint,priorityId).then(snapshot=>{
     job.result={ok:true,snapshot};
     job.status="done";
   }).catch(error=>{
@@ -895,7 +905,7 @@ function startCollection(reason,id,serverEvidence={},speed="normal"){
 }
 chrome.runtime.onMessage.addListener((message,_sender,sendResponse)=>{
   if(message?.type==="collect-vinted-start"){
-    sendResponse(startCollection(message.reason||"periodic",String(message.job_id||""),message.age_evidence||{},recoverySpeed(message.recovery_speed)));
+    sendResponse(startCollection(message.reason||"periodic",String(message.job_id||""),message.age_evidence||{},recoverySpeed(message.recovery_speed),message.priority_id||null));
     return;
   }
   if(message?.type==="collect-vinted-result"){
