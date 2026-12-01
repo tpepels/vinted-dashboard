@@ -15,7 +15,7 @@ const AGE_RATE_LIMIT_MAX_COOLDOWN_MS=6*60*60*1000;
 const API_RATE_LIMIT_COOLDOWN_MS=60*60*1000;
 const AGE_FAILURE_COOLDOWN_MS=24*60*60*1000;
 const AGE_JOB_WATCHDOG_MS=240000;
-const CONTENT_PROTOCOL=19;
+const CONTENT_PROTOCOL=20;
 // Keep these bounded presets identical in the background and content contexts.
 const AGE_RECOVERY_PRESETS=Object.freeze({
   normal:Object.freeze({budget:3,spacing:6000}),
@@ -188,7 +188,7 @@ async function collectFromVintedTab(tab,reason,ageEvidence={},speed="normal"){
   // taken about 25 seconds. Each IPC request now returns immediately; the
   // actual scrape continues once in the content script and can be polled.
   const jobId=String(Date.now())+"-"+String(Math.random()).slice(2);
-  activeCollectionContext={tabId:tab.id,jobId,reportedFailure:null};
+  activeCollectionContext={tabId:tab.id,jobId,reportedFailure:null,favouritesSaved:0,favouriteIds:new Set()};
   await logDiagnostic("collect.start","tab="+tab.id+" job="+jobId+" reason="+reason);
   let started;
   try{
@@ -215,7 +215,10 @@ async function collectFromVintedTab(tab,reason,ageEvidence={},speed="normal"){
         await logDiagnostic("collect.reported.failure",reported.error,"error");
         return {...reported,ok:false,error:reported.error+" (Vinted tab connection also closed.)"};
       }
-      throw new Error("Vinted collection connection was interrupted: "+String(error?.message||error));
+      // The independent favourites checkpoints survive this failure.
+      const saved=activeCollectionContext?.favouritesSaved||0;
+      throw new Error("Vinted collection connection was interrupted: "+String(error?.message||error)
+        +(saved?" ("+saved+" favourites already saved to the dashboard.)":""));
     }
     if(response?.ok&&response.state==="running")continue;
     if(!response?.ok&&/lost its context/.test(String(response?.error||""))){
@@ -1007,6 +1010,21 @@ chrome.alarms.onAlarm.addListener(async a=>{
 });
 chrome.runtime.onMessage.addListener((msg,_sender,sendResponse)=>{
   (async()=>{
+    if(msg?.type==="bridge-favourites-checkpoint"){
+      const context=activeCollectionContext;
+      if(!context||context.tabId!==_sender?.tab?.id||context.jobId!==msg.job_id||
+         !allowedVintedOrigin(_sender?.tab?.url)||_sender?.frameId!==0)
+        throw new Error("Favourite checkpoint is not from the active collection");
+      if(!Array.isArray(msg.favourites)||!msg.favourites.length||msg.favourites.length>2880)
+        throw new Error("Invalid favourite checkpoint");
+      const result=await api("/api/extension/favourites-checkpoint",{
+        method:"POST",body:JSON.stringify({favourites:msg.favourites,favourites_reported:msg.favourites_reported??null})
+      });
+      for(const row of msg.favourites)if(row?.id)context.favouriteIds.add(String(row.id));
+      context.favouritesSaved=context.favouriteIds.size;
+      await logDiagnostic("favourites.checkpoint.saved","rows="+msg.favourites.length+" total="+context.favouritesSaved);
+      return sendResponse(result);
+    }
     if(msg?.type==="bridge-updater"){
       if(!_sender?.tab?.url||new URL(_sender.tab.url).origin!==new URL(API_ORIGIN).origin)
         throw new Error("Updater requests must come from the paired dashboard");
