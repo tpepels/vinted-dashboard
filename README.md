@@ -172,8 +172,9 @@ default; the dashboard shows the actual running version, the latest release,
 an automatic-update switch and a manual **Update extension** button. Active
 syncs in all updater-enabled profiles sharing the directory hold a native
 filesystem lease; an update waits until those syncs finish. The helper accepts
-only the exact configured dashboard's versioned ZIP over HTTPS (or loopback
-HTTP), rejects redirects and version/checksum mismatches, and refuses changes
+only the exact configured dashboard's versioned ZIP over HTTPS, loopback
+HTTP or explicitly trusted private IPv4 HTTP, rejects redirects and
+version/checksum mismatches, and refuses changes
 to extension identity or permission scope. It never receives pairing tokens.
 A staged directory replacement retains the previous directory until the new
 worker confirms its running version against the paired dashboard. A failed
@@ -182,7 +183,17 @@ release. If a broken release prevents Chrome from starting the worker at all,
 the watchdog still restores the original files, but you must click **Reload**
 or restart Chrome to activate them.
 
-Remote plain-HTTP dashboards cannot use automatic executable downloads.
+For a LAN dashboard such as `http://192.168.1.200:5050`, the installer asks
+you to type the exact origin (including its port) once. Private IPv4 addresses
+in 10/8, 172.16/12 and 192.168/16 are supported; no DNS names or public HTTP
+addresses are allowed. The trust decision is stored locally for this
+extension ID and exact origin. LAN downloads bypass HTTP proxies. No HTTPS
+configuration is required. Plain HTTP does not authenticate the server or
+protect against network tampering; a checksum detects corruption, not an
+active network attacker. Only enable this option on a private network you
+trust. For scripted setup, use `--trust-http-origin http://192.168.1.200:5050`
+with the actual origin of the installed bridge.
+
 Chrome Web Store builds retain Chrome's own updater and do not request the
 native messaging permission. The local installer requires standard Google
 Chrome, rather than a sandboxed browser with restricted native host access.
