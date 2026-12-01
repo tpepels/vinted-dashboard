@@ -88,9 +88,10 @@ vm.runInContext(source,context,{filename:"background.js"});
 
 (async()=>{
   context.alarms();
+  await Promise.resolve();
   await Promise.resolve();await Promise.resolve();
   assert(alarms.some(a=>a.name==="reseller-vinted-sync"
-    && a.options.periodInMinutes===120&&a.options.delayInMinutes===120),
+    && a.options.periodInMinutes===120&&a.options.when>=Date.now()+119*60*1000),
     "Two-hour alarm must not fire immediately after browser startup");
   assert(!alarms.some(a=>a.name==="reseller-vinted-age-job"),
     "Old page-age worker must not reschedule itself");

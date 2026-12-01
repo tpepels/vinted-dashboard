@@ -837,6 +837,7 @@ async function api(url, options = {}) {
   if (!response.ok) {
     throw new Error(body?.detail || body || ("HTTP " + response.status));
   }
+  if (!["GET", "HEAD"].includes(method) && path.startsWith("/api/app/")) invalidateListingFeeds();
   return body;
 }
 
@@ -4882,7 +4883,7 @@ function listingAgeSeconds(row) {
   ) return null;
   if (row?.listed_age_seconds == null || row.listed_age_seconds === "") return null;
   const relative = Number(row.listed_age_seconds);
-  const observed = Date.parse(row.age_observed_at || "");
+  const observed = Date.parse(row.age_calculated_at || "");
   const elapsed = Number.isFinite(observed) ? Math.max(0, Math.floor((Date.now() - observed) / 1000)) : 0;
   return Number.isFinite(relative) && relative >= 0 ? relative + elapsed : null;
 }
@@ -4965,6 +4966,14 @@ function clearListingFeeds() {
   $("#listings-table")?.replaceChildren();
   $("#favourites-table")?.replaceChildren();
 }
+function invalidateListingFeeds() {
+  // Retain the last good rows for display, but force the next navigation to
+  // revalidate after a dashboard mutation. Ignore pre-mutation responses.
+  feedEpoch++;
+  listingFeedFlight = favouriteFeedFlight = null;
+  if (listingFeedCache) listingFeedCache.at = 0;
+  if (favouriteFeedCache) favouriteFeedCache.at = 0;
+}
 function renderCachedListingFeed() {
   if (!listingFeedCache) return;
   state.listings = listingFeedCache.rows;
@@ -5002,19 +5011,21 @@ async function loadFavouriteFeed(force = false) {
   finally { if (favouriteFeedFlight === flight) favouriteFeedFlight = null; }
 }
 async function listings({force = false} = {}) {
+  const epoch = feedEpoch;
   const cached = Boolean(listingFeedCache);
   if (cached) renderCachedListingFeed();
   $("#listings-sync-note").textContent = cached ? "Showing saved listings · checking for changes…" : "Loading listings…";
   const listingTask = loadListingFeed(force).then(() => {
-    $("#listings-sync-note").textContent = "";
+    if (epoch === feedEpoch) $("#listings-sync-note").textContent = "";
   }).catch(error => {
+    if (epoch !== feedEpoch) return;
     $("#listings-sync-note").textContent = cached ? "Refresh failed · showing previously loaded listings" : "Could not load listings";
     if (!cached) throw error;
   });
   // Favourites must never delay the primary listings table.
   if (favouriteFeedCache) renderVintedFavourites();
   void loadFavouriteFeed(force).catch(error => {
-    $("#favourites-sync-note").textContent = "Could not refresh favourites: " + error.message;
+    if (epoch === feedEpoch) $("#favourites-sync-note").textContent = "Could not refresh favourites: " + error.message;
   });
   if (!cached || force) await listingTask;
   else void listingTask.catch(error => flash(error.message, true));

@@ -100,7 +100,7 @@ def recover_publication_evidence(session, listings, *, snapshot_ids=None) -> dic
                   "listed_age_source", "listed_age_text", "listed_age_observed_at")
         rows = session.execute(
             select(snapshot.channel_listing_id, snapshot.captured_at,
-                   *(snapshot.raw[field].as_string() for field in fields))
+                   *(snapshot.raw[field] for field in fields))
             .where(
                 snapshot.channel_listing_id.in_(ids),
                 or_(

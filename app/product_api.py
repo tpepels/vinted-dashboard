@@ -982,7 +982,7 @@ def listings(
                 "listed_at": listed_at,
                 "listed_at_source": listed_at_source,
                 "listed_age_seconds": listed_age_seconds,
-                "age_observed_at": now.isoformat() if listed_age_seconds is not None else None,
+                "age_calculated_at": now.isoformat() if listed_age_seconds is not None else None,
                 "listed_age_source": (
                     age_source
                     if listed_age_seconds is not None and age_source

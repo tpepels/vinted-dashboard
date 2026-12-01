@@ -85,8 +85,9 @@ def serialize_favourite(row) -> dict:
     photos = _photo_urls(details.get("image_urls")) or _photo_urls([row.image_url])
     age = _integer(details.get("listed_age_seconds"))
     observed = _date(details.get("age_observed_at"))
+    calculated_at = datetime.now(timezone.utc)
     if age is not None and observed is not None:
-        age += max(0, int((datetime.now(timezone.utc) - observed).total_seconds()))
+        age += max(0, int((calculated_at - observed).total_seconds()))
     return {
         "id": str(row.id), "external_id": row.external_id, "title": row.title,
         "seller": row.seller, "price_cents": row.price_cents, "currency": row.currency,
@@ -97,6 +98,7 @@ def serialize_favourite(row) -> dict:
         "listed_age_source": details.get("listed_age_source"),
         "listed_age_text": details.get("listed_age_text"),
         "age_observed_at": details.get("age_observed_at"),
+        "age_calculated_at": calculated_at.isoformat() if age is not None else None,
         "detail_complete": details.get("detail_complete") is True,
         "first_seen_at": row.first_seen_at.isoformat() if row.first_seen_at else None,
         "last_seen_at": row.last_seen_at.isoformat() if row.last_seen_at else None,

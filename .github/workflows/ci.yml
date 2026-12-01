@@ -41,22 +41,40 @@ jobs:
           BACKUP_RESTORE_DRILL_AT: 2026-10-01
       - run: python -m pytest -q
       - run: node --check app/product_static/app.js
+        if: success() || failure()
       - run: node scripts/test_compact_dates.js
+        if: success() || failure()
       - run: node scripts/test_analytics_monthly_trends.js
+        if: success() || failure()
       - run: node scripts/test_revenue_average_cost_browser.js
+        if: success() || failure()
       - run: node scripts/test_simple_ui_language.js
+        if: success() || failure()
       - run: node scripts/test_connections_ui.js
+        if: success() || failure()
       - run: node scripts/test_connection_health_ui.js
+        if: success() || failure()
       - run: node scripts/test_marketplace_operations_ui.js
+        if: success() || failure()
       - run: node scripts/test_marketplace_activity_visual.js
+        if: success() || failure()
       # Retired BIBLIO-only page/evidence fixtures are historical; active connector tests remain below.
       - run: node scripts/test_table_ui.js
+        if: success() || failure()
+      - run: node scripts/test_listing_feed_cache.js
+        if: success() || failure()
       - run: node scripts/test_responsive_tables_visual.js
+        if: success() || failure()
       - run: node scripts/test_store_stock_audit_ui.js
+        if: success() || failure()
       - run: node scripts/test_marketplace_price_ui.js
+        if: success() || failure()
       - run: node scripts/test_marketplace_content_ui.js
+        if: success() || failure()
       - run: node scripts/test_marketplace_close_ui.js
+        if: success() || failure()
       - run: node scripts/test_shopify_close_ui.js
+        if: success() || failure()
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -68,20 +86,35 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
       - run: node --check app/extension/dashboard_update.js
+        if: success() || failure()
       - run: node scripts/test_bridge_updater.js
+        if: success() || failure()
       - run: node --check app/extension/background.js
+        if: success() || failure()
       - run: node --check app/extension/vinted_age.js
+        if: success() || failure()
       - run: node --check app/extension/content.js
+        if: success() || failure()
       - run: node scripts/test_vinted_bundle_quantity.js
+        if: success() || failure()
       - run: node --check app/extension/popup.js
+        if: success() || failure()
       - run: node scripts/test_bridge_popup_language.js
+        if: success() || failure()
       - run: node scripts/test_vinted_page_age.js
+        if: success() || failure()
       - run: node scripts/test_vinted_content_idempotent.js
+        if: success() || failure()
       - run: node scripts/test_vinted_manual_tab_bootstrap.js
+        if: success() || failure()
       - run: node scripts/test_vinted_bridge_message_recovery.js
+        if: success() || failure()
       - run: node scripts/test_vinted_diagnostic_console.js
+        if: success() || failure()
       - run: node scripts/test_vinted_quiet_mode.js
+        if: success() || failure()
       - run: node scripts/test_vinted_rate_safe_sync.js
+        if: success() || failure()
       - run: alembic upgrade head
         env:
           DATABASE_URL: sqlite:////tmp/vinted-dashboard-ci.sqlite3

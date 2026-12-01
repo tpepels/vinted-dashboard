@@ -195,7 +195,8 @@ def test_vinted_quiet_bridge_does_not_scan_pages_or_reload_browser():
     background = (ROOT / "app" / "extension" / "background.js").read_text(encoding="utf-8")
     assert "const SYNC_INTERVAL_MS=2*60*60*1000;" in background
     assert "const VINTED_ACCESS_COOLDOWN_MS=24*60*60*1000;" in background
-    assert "delayInMinutes:120,periodInMinutes:120" in background
+    assert "periodInMinutes:120" in background
+    assert "last+SYNC_INTERVAL_MS" in background
     assert "async function stopLegacyAgeScan()" in background
     assert "await stopLegacyAgeScan()" in background or "stopLegacyAgeScan();" in background
     assert "await startAgeJob(ageScanItems,reason)" not in background
@@ -232,9 +233,9 @@ def test_ci_does_not_commit_a_static_fernet_key():
 def test_content_script_caches_rich_vinted_listing_details_for_cross_listing():
     content = (ROOT / "app" / "extension" / "content.js").read_text(encoding="utf-8")
     assert 'LISTING_DETAIL_CACHE_KEY="vintedListingDetailCacheV4"' in content
-    assert 'function enrichListingDetails(listings,reason="periodic",speed="normal")' in content
+    assert 'function enrichListingDetails(listings,reason="periodic",speed="normal",favouriteReserve=0' in content
     assert "image_urls:detail.images.length?detail.images.slice(0,20):(cache[row.id]?.image_urls||[])" in content
-    assert ": await enrichListingDetails(listings,reason,speed);" in content
+    assert ": await enrichListingDetails(listings,reason,speed,favouriteReserve,favouriteDeadline);" in content
     assert "const queue=missing.filter(row=>" in content
     assert "async function fetchItemPage(row,minDelayMs=6000)" in content
     assert "function itemPageData(html,id)" in content
@@ -352,7 +353,7 @@ def test_vinted_fetches_are_paced_and_rate_limit_safe():
     assert "inventory_complete:true" in content
     assert '"/api/v2/wardrobe/"+userId+"/items"' in content
     assert "const queue=missing.filter(row=>" in content
-    assert "if(!detailSync.rate_limited&&!detailSync.access_blocked)" in content
+    assert "if(!detailSync.rate_limited&&!detailSync.access_blocked&&!optionalAccessBlocked)" in content
 
 
 
