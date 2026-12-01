@@ -22,6 +22,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Resp
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field, StrictInt
 from sqlalchemy import and_, func, select, update
+from sqlalchemy.orm import aliased, defer
 
 from app import billing, db, jobs, listing_assistant, models, publishing, stock_intake, store_stock_audit
 from app.biblio_pause import biblio_paused_until, set_biblio_pause
@@ -841,33 +842,30 @@ def listings(
     multiple marketplaces.
     """
     with db.session_scope() as session:
-        latest_snapshot = (
-            select(
-                models.ListingSnapshot.channel_listing_id.label("listing_id"),
-                func.max(models.ListingSnapshot.captured_at).label("captured_at"),
-            )
-            .group_by(models.ListingSnapshot.channel_listing_id)
-            .subquery()
-        )
-        query = (
-            select(models.ChannelListing, models.ListingSnapshot)
-            .outerjoin(
-                latest_snapshot,
-                latest_snapshot.c.listing_id == models.ChannelListing.id,
-            )
-            .outerjoin(
-                models.ListingSnapshot,
-                and_(
-                    models.ListingSnapshot.channel_listing_id == models.ChannelListing.id,
-                    models.ListingSnapshot.captured_at == latest_snapshot.c.captured_at,
-                ),
-            )
-            .where(models.ChannelListing.workspace_id == context.workspace.id)
+        # Select only this workspace's bounded listings first. The composite
+        # unique index (channel_listing_id, captured_at) serves one backward
+        # lookup per listing, rather than grouping the entire history table.
+        query = select(models.ChannelListing).where(
+            models.ChannelListing.workspace_id == context.workspace.id
         )
         if channel.strip():
             query = query.where(models.ChannelListing.channel == channel.strip().lower())
+        listings_page = query.order_by(models.ChannelListing.first_seen_at.desc()).limit(5000).subquery()
+        listing_row = aliased(models.ChannelListing, listings_page)
+        history = aliased(models.ListingSnapshot)
+        latest_id = (
+            select(history.id)
+            .where(history.channel_listing_id == listing_row.id)
+            .order_by(history.captured_at.desc())
+            .limit(1)
+            .correlate(listing_row)
+            .scalar_subquery()
+        )
         rows = session.execute(
-            query.order_by(models.ChannelListing.first_seen_at.desc()).limit(5000)
+            select(listing_row, models.ListingSnapshot)
+            .options(defer(models.ListingSnapshot.raw))
+            .outerjoin(models.ListingSnapshot, models.ListingSnapshot.id == latest_id)
+            .order_by(listing_row.first_seen_at.desc())
         ).all()
         publication_by_id = recover_publication_evidence(session, [listing for listing, _ in rows])
         linked_item_ids = {
@@ -980,6 +978,7 @@ def listings(
                 "listed_at": listed_at,
                 "listed_at_source": listed_at_source,
                 "listed_age_seconds": listed_age_seconds,
+                "age_observed_at": now.isoformat() if listed_age_seconds is not None else None,
                 "listed_age_source": (
                     age_source
                     if listed_age_seconds is not None and age_source
