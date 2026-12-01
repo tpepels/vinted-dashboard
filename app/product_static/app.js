@@ -954,7 +954,7 @@ $("#logout").onclick = async () => {
 
 const connectorPageChannels = [
   "vinted", "ebay", "etsy", "woocommerce",
-  "shopify", "bigcommerce", "squarespace", "wix", "depop",
+  "shopify", "bigcommerce", "squarespace", "wix", "depop", "vestiaire",
 ];
 const connectorPageViews = new Set(connectorPageChannels.map(channel => "connector-" + channel));
 function relocateConnectorPanels() {
@@ -2134,6 +2134,7 @@ function listingCrossListAction(row) {
 function crossListStatusLabel(status) {
   return {
     ready: "Ready",
+    manual: "Manual",
     listed: "Already listed",
     connect: "Needs connection",
     needs_fields: "Needs fields",
@@ -2144,6 +2145,7 @@ function crossListStatusLabel(status) {
 
 function crossListGroup(destination) {
   if (destination.status === "ready") return "ready";
+  if (destination.status === "manual") return "manual";
   if (destination.status === "listed") return "listed";
   if (["connect", "needs_fields", "review"].includes(destination.status)) return "attention";
   return "unavailable";
@@ -2152,6 +2154,7 @@ function crossListGroup(destination) {
 function crossListGroupLabel(group) {
   return {
     ready: "Ready to publish",
+    manual: "Prepare manually",
     attention: "Needs setup or review",
     listed: "Already listed",
     unavailable: "Not writable yet",
@@ -2159,6 +2162,7 @@ function crossListGroupLabel(group) {
 }
 
 function crossListDestinationAction(destination) {
+  if (destination.action === "vestiaire") return '<button class="btn primary cross-destination-vestiaire" type="button">Prepare / manage</button>';
   if (destination.action === "publish") {
     return '<button class="btn primary cross-destination-publish" data-channel="' + esc(destination.channel) + '">Publish</button>';
   }
@@ -2223,7 +2227,7 @@ function renderCrossList(data) {
 
   const destinations = (Array.isArray(data.destinations) ? data.destinations : [])
     .filter(destination => destination.channel !== "biblio");
-  const groupOrder = ["ready", "attention", "listed", "unavailable"];
+  const groupOrder = ["ready", "manual", "attention", "listed", "unavailable"];
   const groups = groupOrder.map((group) => ({
     group,
     rows: destinations.filter((destination) => crossListGroup(destination) === group),
@@ -2245,6 +2249,7 @@ function renderCrossList(data) {
     ).join("")
     : '<div class="empty">No cross-list destinations are available.</div>';
 
+  document.querySelectorAll(".cross-destination-vestiaire").forEach(button => { button.onclick = openVestiaireReview; });
   document.querySelectorAll(".cross-destination-publish").forEach((button) => {
     button.onclick = () => publishCrossDestination(button.dataset.channel, button);
   });
@@ -2294,6 +2299,7 @@ async function openCrossList(itemId, sourceListingId = null) {
   state.crossList = { itemId, sourceListingId, data: null, reviewChannel: null };
   $("#cross-list-panel").classList.remove("hidden");
   $("#cross-list-review").classList.add("hidden");
+  $("#vestiaire-review")?.classList.add("hidden");
   $("#cross-list-title").textContent = "Checking destinations…";
   $("#cross-list-source").textContent = "";
   $("#cross-list-summary").innerHTML = "";
@@ -2338,7 +2344,125 @@ async function publishCrossDestination(channel, button, overrides = null) {
   }
 }
 
+const VESTIAIRE_FIELDS = ["title","description","brand","category","subcategory","condition","size","colour","material","measurements"];
+function vestiaireDestination() {
+  return state.crossList?.data?.destinations?.find(row => row.channel === "vestiaire");
+}
+function openVestiaireReview() {
+  const manual = vestiaireDestination()?.manual;
+  if (!manual) return;
+  $("#cross-list-review").classList.add("hidden");
+  const draft = manual.draft || {};
+  const listing = manual.listing;
+  $("#vestiaire-state").textContent = "Status: " + (draft.status || "draft") + " · " + (manual.stock ?? 0) + " in stock · manually tracked";
+  $("#vestiaire-hints").textContent = "Source category: " + (draft.source_category || "unknown") + " · Source condition: " + (draft.source_condition || "unknown") + " · Currency: " + (draft.currency || "EUR");
+  for (const [field, values] of [["category", manual.categories],["condition", manual.conditions]]) {
+    $("#vestiaire-" + field).innerHTML = '<option value="">Select after review</option>' + (values || []).map(value => '<option value="' + esc(value) + '">' + esc(value) + '</option>').join("");
+  }
+  VESTIAIRE_FIELDS.forEach(field => { $("#vestiaire-" + field).value = draft[field] || ""; });
+  $("#vestiaire-price").value = draft.price_cents == null ? "" : (draft.price_cents / 100).toFixed(2);
+  $("#vestiaire-external").value = listing?.external_id || "";
+  $("#vestiaire-url").value = listing?.url || "";
+  $("#vestiaire-order").value = "";
+  $("#vestiaire-sale").value = "";
+  const photos = (draft.image_urls || []).filter(url => /^https:\/\/images\d*\.vinted\.(net|com)\//i.test(url));
+  $("#vestiaire-photos").innerHTML = photos.map(url => '<img loading="lazy" referrerpolicy="no-referrer" src="' + esc(url) + '" alt="Source photo">').join("")
+    + '<p class="muted">' + photos.length + ' downloadable source photos. Supply your own original photos for any missing images.</p>';
+  const live = listing?.status === "active";
+  const sold = listing?.status === "sold";
+  $("#vestiaire-save").disabled = live || sold || !manual.stock;
+  $("#vestiaire-submitted").disabled = live || sold || !manual.stock;
+  $("#vestiaire-active").disabled = sold || !manual.stock;
+  $("#vestiaire-ended").disabled = !live;
+  $("#vestiaire-sold").disabled = !live && !sold;
+  $("#vestiaire-cancelled").disabled = !sold;
+  $("#vestiaire-review").classList.remove("hidden");
+  $("#vestiaire-review").scrollIntoView({behavior:"smooth",block:"nearest"});
+}
+function vestiaireForm(action) {
+  const payload = {action,source_listing_id:state.crossList?.sourceListingId || null};
+  VESTIAIRE_FIELDS.forEach(field => {payload[field] = $("#vestiaire-" + field).value.trim();});
+  for (const [id,key] of [["price","price_cents"],["sale","sale_cents"]]) {
+    const value = $("#vestiaire-" + id).value;
+    if (value !== "") {
+      if (!Number.isFinite(Number(value)) || Number(value) <= 0) throw new Error("Enter a positive price.");
+      payload[key] = Math.round(Number(value) * 100);
+    }
+  }
+  payload.external_id = $("#vestiaire-external").value.trim();
+  payload.url = $("#vestiaire-url").value.trim();
+  payload.order_reference = $("#vestiaire-order").value.trim();
+  return payload;
+}
+async function saveVestiaire(action, button, {reopen=true} = {}) {
+  const current = state.crossList;
+  if (!current?.itemId) return;
+  const payload = vestiaireForm(action);
+  const old = button.textContent;
+  button.disabled = true; button.textContent = "Saving…";
+  try {
+    const result = await api("/api/app/inventory/" + encodeURIComponent(current.itemId) + "/vestiaire", {method:"POST",body:JSON.stringify(payload)});
+    if (state.crossList !== current) return;
+    const dest = vestiaireDestination();
+    if (dest) {
+      dest.manual = result;
+      dest.status = result.listing?.status === "active" ? "listed" : "manual";
+    }
+    renderCrossList(current.data);
+    flash("Vestiaire record saved locally.");
+    if (["active","ended","sold","cancelled"].includes(action)) await inventory();
+    if (reopen && state.crossList === current) openVestiaireReview();
+    return result;
+  } finally {button.textContent = old; if (!reopen || state.crossList !== current) button.disabled = false;}
+}
+function bindVestiaireReview() {
+  if (!$("#vestiaire-review")) return;
+  const confirmations = {
+    submitted:"Confirm you submitted this listing in the Vestiaire seller app.",
+    active:"Confirm this exact listing is live on Vestiaire.",
+    ended:"Confirm you have removed this listing on Vestiaire.",
+    sold:"Record this actual sale and trigger shared-stock reconciliation?",
+    cancelled:"Confirm the original Vestiaire sale was cancelled. No remote listing will be reopened."
+  };
+  $("#vestiaire-close").onclick = () => $("#vestiaire-review").classList.add("hidden");
+  for (const action of ["draft","submitted","active","ended","sold","cancelled"]) {
+    const button = $("#vestiaire-" + (action === "draft" ? "save" : action));
+    button.onclick = async () => {
+      if (confirmations[action] && !window.confirm(confirmations[action])) return;
+      try {await saveVestiaire(action, button);} catch (error) {button.disabled=false; flash(error.message,true);}
+    };
+  }
+  $("#vestiaire-copy").onclick = async () => {
+    try {
+      const data = vestiaireForm("draft");
+      const content = VESTIAIRE_FIELDS.map(field => field.charAt(0).toUpperCase()+field.slice(1)+": "+data[field]).join("\n")
+        + "\nPrice: " + (data.price_cents == null ? "Not set" : (data.price_cents/100).toFixed(2)) + " " + (vestiaireDestination()?.manual?.draft?.currency || "EUR");
+      await copyTextCompat(content); flash("Listing text copied.");
+    } catch (error) {flash(error.message,true);}
+  };
+  $("#vestiaire-export").onclick = async () => {
+    const button = $("#vestiaire-export"), current = state.crossList;
+    if (!current?.itemId) return;
+    button.disabled = true;
+    try {
+      const manual = vestiaireDestination()?.manual;
+      if (!manual?.listing || !["active","sold"].includes(manual.listing.status)) {
+        await saveVestiaire(manual?.draft?.status === "submitted" ? "submitted" : "draft", button, {reopen:false});
+      }
+      button.disabled = true;
+      const result = await fetch("/api/app/inventory/" + encodeURIComponent(current.itemId) + "/vestiaire/photos.zip", {credentials:"same-origin"});
+      if (!result.ok) throw new Error("Photo export failed (HTTP " + result.status + ")");
+      const blob = await result.blob();
+      downloadFavouriteBlob(blob,"vestiaire-listing.zip");
+      flash((result.headers.get("X-Photos-Available") || "0") + "/" + (result.headers.get("X-Photos-Total") || "0") + " source photos exported. Review missing photos in the ZIP.");
+    } catch (error) {flash(error.message,true);}
+    finally {button.disabled = false;}
+  };
+}
+bindVestiaireReview();
+
 function openCrossListReview(channel) {
+  $("#vestiaire-review")?.classList.add("hidden");
   const current = state.crossList;
   const data = current?.data;
   const fields = data?.fields || {};
@@ -7241,6 +7365,11 @@ async function connections() {
         + '</div>'
         + '</section>';
     }
+    if (channel === "vestiaire") {
+      return '<section class="connector"><div class="connector-header"><div><h2>Vestiaire Collective</h2><p>Manual cross-listing; no account credentials or website automation.</p></div><span class="connection-state ready">Manual</span></div>'
+        + '<p>Choose an inventory item and use Cross-list to prepare a draft, export photos and confirm its publication or sale.</p>'
+        + '<div class="actions"><button class="btn primary" type="button" id="vestiaire-go-inventory">Open inventory</button><a class="btn" href="https://www.vestiairecollective.com/" target="_blank" rel="noopener noreferrer">Open Vestiaire</a><a class="btn" href="https://seller-api-docs.vestiairecollective.com/" target="_blank" rel="noopener noreferrer">Seller API access</a></div></section>';
+    }
     if (channel === "vinted") {
       const paired = (devices.devices || []).filter(device => !device.revoked).length;
       return '<section class="connector connector--vinted" data-connector-channel="vinted" aria-label="Vinted">'
@@ -7354,6 +7483,7 @@ async function connections() {
   $("#connector-page-card").innerHTML = current ? connectorHtml(current)
     : '<p class="muted">This marketplace is not available in the current workspace.</p>';
   if (selectedChannel === "vinted") mountBridgeUpdater();
+  if (selectedChannel === "vestiaire" && $("#vestiaire-go-inventory")) $("#vestiaire-go-inventory").onclick = () => selectView("inventory");
 
   // Keep technical recovery and the multi-step wizard out of the overview.
   // Moving actual DOM nodes (instead of duplicating them) preserves the same
