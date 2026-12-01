@@ -145,8 +145,14 @@ async function vintedTab(reason="periodic"){
   // collection. Use one owned stable worker instead of borrowing either tab.
   const ready=complete.find(tab=>tab.active)||complete[0];
   const preferred=ready||candidates.find(tab=>tab.active)||candidates[0];
-  if(candidates.length>1||/\/favou?rites(?:\/|$)/i.test(new URL(preferred?.url||"https://www.vinted.pt/").pathname))
-    return createSyncTab(allowedVintedOrigin(preferred?.url));
+  if(candidates.length>1||/\/favou?rites(?:\/|$)/i.test(new URL(preferred?.url||"https://www.vinted.pt/").pathname)){
+    const preferredOrigin=allowedVintedOrigin(preferred?.url);
+    // Keep an explicitly opened item as a priority hint, without navigating
+    // or issuing requests from the user's browsing tab.
+    const viewed=[preferred,...complete].find(tab=>tab&&allowedVintedOrigin(tab.url)===preferredOrigin&&/\/items\/\d+(?:-|$)/.test(new URL(tab.url).pathname));
+    const priorityId=viewed?new URL(viewed.url).pathname.match(/\/items\/(\d+)(?:-|$)/)?.[1]:null;
+    return {...await createSyncTab(preferredOrigin),priorityId};
+  }
   if(ready)return{tab:ready,temporary:false};
   if(candidates.length){
     const loading=candidates.find(tab=>tab.active)||candidates[0];
@@ -189,7 +195,7 @@ async function ensureCurrentContentScript(tab,reason="periodic",temporary=false)
     return await probeCurrentContentScript(reloaded);
   }
 }
-async function collectFromVintedTab(tab,reason,ageEvidence={},speed="normal"){
+async function collectFromVintedTab(tab,reason,ageEvidence={},speed="normal",priorityId=null){
   // Long-lived sendMessage replies are dropped after the Vinted fetch has
   // taken about 25 seconds. Each IPC request now returns immediately; the
   // actual scrape continues once in the content script and can be polled.
@@ -203,7 +209,7 @@ async function collectFromVintedTab(tab,reason,ageEvidence={},speed="normal"){
   await logDiagnostic("collect.start","tab="+tab.id+" job="+jobId+" reason="+reason);
   let started;
   try{
-    started=await message(tab.id,{type:"collect-vinted-start",reason,job_id:jobId,age_evidence:ageEvidence,recovery_speed:recoverySpeed(speed)});
+    started=await message(tab.id,{type:"collect-vinted-start",reason,job_id:jobId,age_evidence:ageEvidence,recovery_speed:recoverySpeed(speed),priority_id:priorityId});
   }catch(error){
     await logDiagnostic("collect.start.channel.error",error?.message||error,"error");
     throw error;
@@ -644,6 +650,7 @@ async function connectionStatus(){
 }
 
 const BRIDGE_UPDATE_ALARM="reseller-bridge-update";
+const BRIDGE_SYNC_RETRY_ALARM="reseller-sync-after-update";
 const BRIDGE_UPDATER_HOST="com.reseller_dashboard.bridge_updater";
 let bridgeUpdateTask=null;
 let bridgeReloadPending=false;
@@ -679,7 +686,7 @@ function bridgeNative(request,hold=false){
       });
       port.onDisconnect.addListener(()=>{
         const message=chrome.runtime.lastError?.message||"Native updater disconnected";
-        if(/native messaging host not found|specified native messaging host not found/i.test(message))
+        if(/native messaging host not found|specified native messaging host not found|access to the specified native messaging host is forbidden/i.test(message))
           finish(null,null);
         else finish(new Error(message));
       });
@@ -745,7 +752,7 @@ async function bridgeUpdateWork(mode){
   }
   if(local.bridgeToken&&!result.latest){
     try{
-      const remote=await api("/api/extension/status",{signal:AbortSignal.timeout(15000)});
+      const remote=await api(mode==="auto"?"/api/extension/heartbeat":"/api/extension/status",mode==="auto"?{method:"POST",body:JSON.stringify({extension_version:installed}),signal:AbortSignal.timeout(15000)}:{signal:AbortSignal.timeout(15000)});
       result.latest=remote.latest_version;
     }catch(error){return{...result,state:"error",error:String(error?.message||error)}}
   }
@@ -822,8 +829,30 @@ function bridgeUpdaterStartup(){
 // Every trigger shares the same in-flight promise and persisted attempt gate.
 function runSync(reason="manual"){
   if(syncInFlight)return syncInFlight;
-  if(bridgeUpdateTask||bridgeReloadPending)return Promise.resolve({ok:false,error:"Chrome bridge update in progress"});
-  syncInFlight=withBridgeSyncLease(()=>runGuardedSync(reason)).finally(()=>{
+  if(bridgeUpdateTask||bridgeReloadPending){
+    // A check or reload must not consume the next due sync interval.
+    if(reason==="periodic"){
+      chrome.alarms.create(BRIDGE_SYNC_RETRY_ALARM,{delayInMinutes:1});
+      return Promise.resolve({ok:true,sync_deferred_for_update:true});
+    }
+    return Promise.resolve({ok:false,error:"Chrome bridge update in progress; try again after the update check"});
+  }
+  syncInFlight=withBridgeSyncLease(async()=>{
+    const result=await runGuardedSync(reason);
+    // Settle manual progress while the native lease and in-flight gate are
+    // still held. Reload cannot strand a completed progress record.
+    const progress=(await chrome.storage.local.get(["manualSyncProgress"])).manualSyncProgress;
+    if(progress?.state==="running"){
+      await chrome.storage.local.set({manualSyncProgress:{
+        state:"done",started_at:progress.started_at,finished_at:Date.now(),result
+      }});
+    }
+    return result;
+  }).then(result=>{
+    if(reason==="periodic"&&result?.ok===false&&/bridge update|updater/i.test(result.error||""))
+      chrome.alarms.create(BRIDGE_SYNC_RETRY_ALARM,{delayInMinutes:1});
+    return result;
+  }).finally(()=>{
     syncInFlight=null;
     void chrome.storage.local.get(["bridgeUpdateRequested"]).then(data=>{
       if(data.bridgeUpdateRequested)scheduleBridgeCheck();
@@ -872,7 +901,7 @@ async function runGuardedSync(reason){
       const speed=savedRecoverySpeed(statusData);
       const recovery=AGE_RECOVERY_PRESETS[speed];
       await logDiagnostic("ages.recovery.policy","speed="+speed+" budget="+recovery.budget+" spacing_ms="+recovery.spacing);
-      const response=await collectFromVintedTab(tab,reason,ageEvidence,speed);
+      const response=await collectFromVintedTab(tab,reason,ageEvidence,speed,found.priorityId);
       if(!response?.ok){
         if(response?.rate_limited||response?.access_blocked){
           const cooldownUntil=Date.now()+VINTED_ACCESS_COOLDOWN_MS;
@@ -987,7 +1016,7 @@ async function runGuardedSync(reason){
 }
 async function startManualSync(){
   const previous=(await chrome.storage.local.get(["manualSyncProgress"])).manualSyncProgress;
-  if(previous?.state==="running"&&Date.now()-Number(previous.started_at||0)<12*60*1000)
+  if(previous?.state==="running"&&syncInFlight)
     return {ok:true,started:true,already_running:true};
   const progress={state:"running",started_at:Date.now()};
   await chrome.storage.local.set({manualSyncProgress:progress});
@@ -1007,9 +1036,14 @@ async function startManualSync(){
   return {ok:true,started:true};
 }
 function alarms(){
-  // No catch-up sync on browser launch or extension installation.
-  chrome.alarms.create(SYNC_ALARM,{
-    delayInMinutes:120,periodInMinutes:120,
+  // Retain a due sync through an in-place reload. A first installation has
+  // no prior attempt and still waits for the normal interval.
+  void chrome.storage.local.get(["lastSyncAttemptAt","lastSuccessfulSyncAt"]).then(data=>{
+    const last=Number(data.lastSyncAttemptAt||data.lastSuccessfulSyncAt||0);
+    chrome.alarms.create(SYNC_ALARM,{
+      when:Math.max(Date.now()+60000,last?last+SYNC_INTERVAL_MS:Date.now()+SYNC_INTERVAL_MS),
+      periodInMinutes:120,
+    });
   });
   stopLegacyAgeScan();
   bridgeUpdaterStartup();
@@ -1019,7 +1053,7 @@ chrome.runtime.onStartup.addListener(alarms);
 chrome.alarms.onAlarm.addListener(async a=>{
   if(a.name===BRIDGE_UPDATE_ALARM)return bridgeUpdate("auto");
   if(a.name===AGE_JOB_ALARM)return stopLegacyAgeScan();
-  if(a.name===SYNC_ALARM){
+  if(a.name===SYNC_ALARM||a.name===BRIDGE_SYNC_RETRY_ALARM){
     return runSync("periodic");
   }
 });
