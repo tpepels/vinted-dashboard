@@ -205,7 +205,18 @@ a release requires explicit new browser permissions.
 
 The bridge supports the principal European Vinted web origins. On its first
 sync it uses an already-open signed-in Vinted tab and remembers that origin for
-later periodic syncs.
+later periodic syncs. If multiple Vinted tabs or the favourites page are open,
+manual sync uses a single temporary background worker on the chosen origin;
+it does not navigate or close the user's tabs. The worker is marked
+non-discardable for the duration of collection.
+
+Bridge 3.4.25 immediately saves the retrieved favourites list through a
+separate authenticated, non-destructive checkpoint and saves each completed
+item-page detail read. A lost Vinted tab or later order-fetch failure cannot
+erase already acknowledged favourites. Contradictory pagination counts (e.g.
+26 actual rows but a reported total of zero) remain partial observations:
+the received items are visible but missing existing favourites are never
+removed. The final complete snapshot alone can reconcile removals.
 
 For active/reserved/hidden/draft listings, bridge 3.4.1 keeps a local detail
 cache for richer Vinted item metadata. Core inventory pagination is paced and
