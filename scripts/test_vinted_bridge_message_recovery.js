@@ -23,7 +23,7 @@ async function scenario(mode, reason = "manual", lastAttempt = 0) {
   let onMessage = null;
   const chrome = {
     runtime:{
-      getManifest:()=>({content_scripts:[{matches:["https://www.vinted.pt/*"]}],version:"3.4.22"}),
+      getManifest:()=>({content_scripts:[{matches:["https://www.vinted.pt/*"]}],version:"3.4.24"}),
       onInstalled:{addListener(){}},onStartup:{addListener(){}},
       onMessage:{addListener(listener){onMessage=listener;}},
     },
@@ -51,7 +51,7 @@ async function scenario(mode, reason = "manual", lastAttempt = 0) {
         assert([tab.id,worker.id].includes(id));
         if(payload.type==="bridge-content-protocol"){
           if(mode==="missing" && !injections)throw Error("Could not establish connection. Receiving end does not exist.");
-          return {protocol:mode==="old"&&id===tab.id&&!reloads?10:18};
+          return {protocol:mode==="old"&&id===tab.id&&!reloads?10:19};
         }
         if(payload.type==="collect-vinted-start"){
           collections++;
