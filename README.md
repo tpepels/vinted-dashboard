@@ -40,6 +40,8 @@ docker compose up -d --build
 Open [http://localhost:5050](http://localhost:5050) or your configured server
 address and register an account.
 
+Listings are displayed from an in-memory cache on repeat visits and refreshed independently of favourites. No listing data is stored in persistent browser storage.
+
 SQLite is the default database. Data is stored in `./data`. Compose starts
 the web service and background worker; database migrations run automatically.
 PostgreSQL is also supported.
@@ -85,7 +87,7 @@ Updates wait for active syncs, preserve pairing and keep a rollback backup
 until the new version is verified.
 
 HTTPS, localhost HTTP and explicitly trusted private IPv4 HTTP are supported.
-Plain HTTP does not authenticate the server or protect against network
+On HTTP dashboards, Copy text uses a browser-compatible fallback; Copy item + photos opens a secure extension tab where you click Copy image. Plain HTTP does not authenticate the server or protect against network
 tampering; only enable LAN HTTP updates on a trusted private network.
 
 **Manual fallback:** overwrite the files in the original extension folder
@@ -99,7 +101,7 @@ extension from starting, a manual reload may also be needed after rollback.
 | --- | --- |
 | Vinted | Browser-assisted inventory, favourites, orders and analytics |
 | eBay | Active listing import and supported sold-out close operations |
-| BIBLIO | Book inventory files, FTP publishing and stock updates; separate book workflow |
+| BIBLIO (retired) | Historical records only; no new automatic FTP uploads |
 | WooCommerce, Shopify, Wix | Product/order import, cross-listing and supported stock/price operations |
 | Etsy, BigCommerce, Squarespace | Listing and order import |
 | Depop | Read-only import through the approved-partner Selling API |
@@ -109,8 +111,7 @@ on connector capabilities, account permissions and product types. The
 dashboard shows available actions and preflight requirements.
 
 Vinted is read-only: the bridge does not automatically publish, relist, like
-or message on Vinted. BIBLIO order integration requires separately enabled
-Bulk Order Management and its protocol documentation.
+or message on Vinted. BIBLIO is retired from normal selling workflows.
 
 ## Updating the server
 
