@@ -16,6 +16,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import shlex
 import stat
 import struct
 import subprocess
@@ -417,8 +418,8 @@ def install(folder, identifier):
             os.replace(tmp, helper)
         # Use the exact interpreter chosen at installation. No shell expansion.
         launcher = ROOT / "native-host"
-        launcher.write_text("#!" + sys.executable + "\n"
-                            "import runpy\nrunpy.run_path(" + repr(str(helper)) + ", run_name='__main__')\n")
+        launcher.write_text("#!/bin/sh\nexec " + shlex.quote(sys.executable) + " "
+                            + shlex.quote(str(helper)) + ' "$@"\n')
         launcher.chmod(0o700)
         host_dir = chrome_host_dir()
         host_dir.mkdir(parents=True, exist_ok=True)
