@@ -289,3 +289,42 @@ def test_photo_download_allowlist():
                 "https://images1.vinted.net@evil.example/a",
                 "https://images1.vinted.net:8443/a"):
         assert not trusted_photo_url(url)
+
+
+def test_favourites_checkpoint_survives_interrupted_sync_without_touching_inventory():
+    client = TestClient(entry.app)
+    auth = _bridge(client, _register(client, "checkpoint@example.test"))
+    bridge = TestClient(entry.app)
+    prior = _snapshot(1_900_000_000, favourites=[_favourite("99999")], complete=True)
+    prior["listings"] = [{"id": "456", "title": "My inventory", "status": "active", "price_cents": 500}]
+    prior["inventory_complete"] = True
+    assert bridge.post("/api/extension/browser-sync", headers=auth, json=prior).status_code == 200
+    with db.session_scope() as session:
+        before = session.execute(select(models.ChannelAccount)).scalar_one().last_synced_at
+        before_runs = len(session.execute(select(models.ConnectorSyncRun)).scalars().all())
+    rows = [_favourite(str(10000+i)) for i in range(26)]
+    response = bridge.post("/api/extension/favourites-checkpoint", headers=auth,
+                           json={"favourites": rows, "favourites_reported": 0})
+    assert response.status_code == 200, response.text
+    assert response.json()["favourites_synced"] == 26
+    # No final snapshot arrives: the collected rows are already visible.
+    data = client.get("/api/app/vinted-favourites").json()
+    assert data["count"] == 27
+    assert data["sync"]["state"] == "partial"
+    assert data["sync"]["received"] == 26
+    assert data["sync"]["reported"] == 0
+    detail = {**rows[0], "detail_complete": True, "image_urls": ["https://images1.vinted.net/t/one.jpg"]}
+    assert bridge.post("/api/extension/favourites-checkpoint", headers=auth,
+                       json={"favourites": [detail], "favourites_reported": 0, "details_only": True}).status_code == 200
+    data = client.get("/api/app/vinted-favourites").json()
+    assert data["sync"]["received"] == 26
+    assert next(row for row in data["favourites"] if row["external_id"] == "10000")["detail_complete"]
+    with db.session_scope() as session:
+        assert session.execute(select(models.ChannelAccount)).scalar_one().last_synced_at == before
+        assert len(session.execute(select(models.ConnectorSyncRun)).scalars().all()) == before_runs
+        assert session.execute(select(models.ChannelListing)).scalar_one().status == "active"
+    # Checkpoint data must require a paired credential, not dashboard cookies.
+    assert bridge.post("/api/extension/favourites-checkpoint", json={"favourites": rows}).status_code == 401
+    other = TestClient(entry.app)
+    _register(other, "checkpoint-other@example.test")
+    assert other.get("/api/app/vinted-favourites").json()["count"] == 0
