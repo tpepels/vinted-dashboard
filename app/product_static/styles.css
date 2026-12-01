@@ -2362,3 +2362,6 @@ main > header .eyebrow{color:#436e65}
 #analytics .analytics-trend-chart svg{min-width:555px}
 #analytics .analytics-monthly-details .analytics-detail-hint{margin:12px 16px 0;font-size:12px}
 #analytics .analytics-monthly-details>.table-wrap{padding:10px 14px 16px}
+
+/* Favourite exports keep actions, photos and original descriptions accessible. */
+.favourite-actions{white-space:normal!important;min-width:160px}.favourite-actions .btn{display:block;width:100%;margin:3px 0;padding:5px 8px;white-space:normal}.favourite-title{display:flex;align-items:center;gap:8px}.favourite-thumb{width:56px;height:56px;object-fit:contain;flex:0 0 56px;border-radius:4px;background:#f2f4f5}.favourite-description{white-space:pre-wrap!important;overflow-wrap:anywhere;max-width:320px}.favourite-url{overflow-wrap:anywhere}#favourites-sync-note{flex:1 1 320px}

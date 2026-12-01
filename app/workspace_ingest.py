@@ -17,6 +17,7 @@ from typing import Any
 from sqlalchemy import select
 
 from app import db, models
+from app.vinted_favourites import merge_favourite_details
 from app.connectors.workspace_sync import recompute_inventory_item
 from app.stock_relations import create_provisional_item, is_physical
 from app.vinted_publication import EXACT_SOURCES, recover_publication_evidence
@@ -600,9 +601,10 @@ def record_workspace_snapshot(
             )
 
         favourite_seen: set[str] = set()
+        favourites_reported = snapshot.get("favourites_reported")
         for row in favourite_items:
             external_id = str(row.get("id") or row.get("external_id") or "").strip()[:200]
-            if not external_id:
+            if not external_id or not external_id.isdigit() or external_id in favourite_seen:
                 continue
             favourite_seen.add(external_id)
             favourite = session.execute(
@@ -626,21 +628,45 @@ def record_workspace_snapshot(
             currency = str(row.get("currency") or "").strip().upper()
             favourite.workspace_id = workspace.id
             favourite.title = (str(row.get("title") or favourite.title or "Untitled").strip() or "Untitled")[:500]
-            favourite.seller = str(row.get("seller") or "").strip()[:200] or None
-            favourite.price_cents = _int(row.get("price_cents"))
-            favourite.currency = currency[:3] if len(currency) == 3 else None
-            favourite.status = str(row.get("status") or "").strip().lower()[:20] or None
-            favourite.url = str(row.get("vinted_url") or row.get("url") or "").strip()[:1000] or None
-            favourite.image_url = str(row.get("image_url") or "").strip()[:1000] or None
-            favourite.favourites = _int(row.get("favourites"))
-            favourite.metadata_json = metadata
+            favourite.seller = str(row.get("seller") or "").strip()[:200] or favourite.seller
+            if row.get("price_cents") is not None:
+                favourite.price_cents = _int(row.get("price_cents"))
+            favourite.currency = currency[:3] if len(currency) == 3 else favourite.currency
+            favourite.status = str(row.get("status") or "").strip().lower()[:20] or favourite.status
+            favourite.url = str(row.get("vinted_url") or row.get("url") or "").strip()[:1000] or favourite.url
+            if row.get("favourites") is not None:
+                favourite.favourites = _int(row.get("favourites"))
+            favourite.metadata_json = merge_favourite_details(favourite.metadata_json, metadata, row, captured_at, favourite.image_url)
+            photos = favourite.metadata_json.get("_listing", {}).get("image_urls", [])
+            favourite.image_url = photos[0] if photos else favourite.image_url
             favourite.last_seen_at = captured_at
             favourite.removed_at = None
 
         # Only a successfully completed, paginated favourites response may
         # retire missing rows. A failed/blocked optional Vinted request leaves
         # the previous table intact.
-        if snapshot.get("favourites_complete") is True:
+        favourites_complete = (
+            snapshot.get("favourites_complete") is True
+            and len(favourite_seen) == len(favourite_items)
+            and (favourites_reported is None or favourites_reported == len(favourite_seen))
+        )
+        favourite_state = (
+            "complete" if favourites_complete else
+            "partial" if favourite_seen or snapshot.get("favourites_state") == "partial" else
+            "failed" if snapshot.get("favourites_state") == "failed" else "skipped"
+        )
+        account.config = {
+            **(account.config or {}),
+            "favourites_sync": {
+                "state": favourite_state,
+                "received": len(favourite_seen),
+                "reported": favourites_reported,
+                "at": captured_at.isoformat(),
+                "last_complete_at": captured_at.isoformat() if favourites_complete else
+                    (account.config or {}).get("favourites_sync", {}).get("last_complete_at"),
+            },
+        }
+        if favourites_complete:
             active_favourites = session.execute(
                 select(models.VintedFavourite).where(
                     models.VintedFavourite.channel_account_id == account.id,
@@ -761,7 +787,8 @@ def record_workspace_snapshot(
                     detail={
                         **({"extension_version": extension_version} if extension_version else {}),
                         "favourites_synced": len(favourite_seen),
-                        "favourites_complete": snapshot.get("favourites_complete") is True,
+                        "favourites_complete": favourites_complete,
+                        "favourites_state": favourite_state,
                     },
                 )
             )

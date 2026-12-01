@@ -12,6 +12,7 @@ const state = {
   itemMarketplaceId: null,
   listings: [],
   vintedFavourites: [],
+  favouriteSync: {},
   favouriteRowsShown: [],
   reconciliation: [],
   crossChannelActions: [],
@@ -4939,6 +4940,7 @@ async function listings() {
   state.listings = (data.listings || []).filter(row => row.channel !== "biblio");
   if (favouriteResult.status === "fulfilled") {
     state.vintedFavourites = favouriteResult.value.favourites || [];
+    state.favouriteSync = favouriteResult.value.sync || {};
   }
   renderListings();
   renderVintedFavourites();
@@ -5123,43 +5125,60 @@ function filteredVintedFavourites() {
       const metadata = row.metadata || {};
       return [
         row.title, row.seller, row.external_id, metadata.brand, metadata.category,
-        metadata.size, metadata.condition, metadata.color, metadata.material,
+        metadata.size, metadata.condition, metadata.color, metadata.material, metadata.description, row.url,
       ].some(value => String(value || "").toLowerCase().includes(query));
     })
     .sort(favouriteComparator(sort));
+}
+
+function favouriteAge(row) {
+  return listingAgeLabel({...row, channel: "vinted"});
+}
+
+function favouriteHttpUrl(value) {
+  try {
+    const url = new URL(String(value || ""));
+    return url.protocol === "https:" ? url.href : "";
+  } catch { return ""; }
 }
 
 function renderVintedFavourites() {
   const rows = filteredVintedFavourites();
   state.favouriteRowsShown = rows;
   $("#favourite-count").textContent = rows.length + " of " + (state.vintedFavourites || []).length;
-
+  const sync = state.favouriteSync || {};
   const latest = (state.vintedFavourites || [])
-    .map(row => Date.parse(row.last_seen_at || ""))
-    .filter(Number.isFinite)
-    .sort((a, b) => b - a)[0];
-  $("#favourites-sync-note").textContent = latest
-    ? "Last Chrome Bridge snapshot: " + new Date(latest).toLocaleString()
-    : "No Vinted favourites synced yet · Chrome Bridge 3.4.22 or newer required.";
-
+    .map(row => Date.parse(row.last_seen_at || "")).filter(Number.isFinite).sort((a,b) => b-a)[0];
+  const note = sync.state === "partial"
+    ? "Vinted returned " + sync.received + " favourites (reported " + (sync.reported ?? "unknown") + "). Saved; no removals on an incomplete snapshot."
+    : sync.state === "failed" || sync.state === "skipped"
+      ? "Latest favourites sync failed or was skipped. Previously saved favourites are retained."
+      : sync.state === "complete"
+        ? "Synced " + sync.received + " favourites."
+        : latest ? "Last saved favourites: " + new Date(latest).toLocaleString()
+          : "No Vinted favourites synced yet · Chrome Bridge 3.4.23 or newer required.";
+  const detailed = (state.vintedFavourites || []).filter(row => row.detail_complete).length;
+  $("#favourites-sync-note").textContent = note + (sync.at ? " · " + new Date(sync.at).toLocaleString() : "")
+    + " · Item pages read: " + detailed + "/" + (state.vintedFavourites || []).length
+    + ". Open a favourite on Vinted and run a manual Bridge sync to prioritize its full details.";
   const markup = rows.length
-    ? '<table><thead><tr><th>Favourite</th><th>Seller</th><th>Brand</th>'
+    ? '<table><thead><tr><th>Actions</th><th>Favourite</th><th>Seller</th><th>Brand</th>'
       + '<th>Category</th><th>Size</th><th>Condition</th><th>Colour</th>'
-      + '<th>Material</th><th>Status</th><th>Favourites</th><th>Price</th>'
-      + '<th>Link</th></tr></thead><tbody>'
-      + rows.map((row) => {
+      + '<th>Material</th><th>Status</th><th>Favourites</th><th>Views</th><th>Price</th>'
+      + '<th>Listing age</th><th>Photos</th><th>Description</th><th>Link</th></tr></thead><tbody>'
+      + rows.map(row => {
         const metadata = row.metadata || {};
-        const url = String(row.url || "");
-        const title = url
-          ? '<a href="' + esc(url) + '" target="_blank" rel="noreferrer">' + esc(row.title) + "</a>"
-          : esc(row.title);
-        const link = url
-          ? '<a class="favourite-url" href="' + esc(url) + '" target="_blank" rel="noreferrer">'
-            + esc(url) + "</a>"
-          : "—";
-        return "<tr>"
-          + '<td><div class="title">' + title + '</div><div class="sub">'
-            + esc(row.external_id || "") + "</div></td>"
+        const url = favouriteHttpUrl(row.url);
+        const title = url ? '<a href="' + esc(url) + '" target="_blank" rel="noreferrer">' + esc(row.title) + "</a>" : esc(row.title);
+        const photos = (row.image_urls || []).map(favouriteHttpUrl).filter(Boolean);
+        const photo = photos[0] ? '<img class="favourite-thumb" loading="lazy" referrerpolicy="no-referrer" src="' + esc(photos[0]) + '" alt="">' : "";
+        const link = url ? '<a class="favourite-url" href="' + esc(url) + '" target="_blank" rel="noreferrer">' + esc(url) + "</a>" : "—";
+        return '<tr data-favourite-id="' + esc(row.id) + '">'
+          + '<td class="favourite-actions"><button class="btn" type="button" data-favourite-action="image">Copy item + photos</button>'
+          + '<button class="btn" type="button" data-favourite-action="text">Copy text</button>'
+          + '<button class="btn" type="button" data-favourite-action="download">Download image</button></td>'
+          + '<td><div class="favourite-title">' + photo + '<div><div class="title">' + title + '</div><div class="sub">'
+            + esc(row.external_id || "") + "</div></div></div></td>"
           + "<td>" + esc(row.seller || "—") + "</td>"
           + "<td>" + esc(metadata.brand || "—") + "</td>"
           + "<td>" + esc(metadata.category || "—") + "</td>"
@@ -5168,13 +5187,36 @@ function renderVintedFavourites() {
           + "<td>" + esc(metadata.color || "—") + "</td>"
           + "<td>" + esc(metadata.material || "—") + "</td>"
           + "<td>" + esc(row.status || "—") + "</td>"
-          + "<td>" + esc(row.favourites == null ? "—" : row.favourites) + "</td>"
+          + "<td>" + esc(row.favourites ?? "—") + "</td>"
+          + "<td>" + esc(row.views ?? "—") + "</td>"
           + "<td>" + money(row.price_cents, row.currency) + "</td>"
+          + "<td>" + esc(favouriteAge(row)) + "</td>"
+          + "<td>" + photos.length + (row.detail_complete ? " · Page read" : " · List only") + "</td>"
+          + '<td class="favourite-description">' + esc(metadata.description || "—") + "</td>"
           + "<td>" + link + "</td></tr>";
-      }).join("")
-      + "</tbody></table>"
+      }).join("") + "</tbody></table>"
     : '<div class="empty">No matching Vinted favourites. Run a Chrome Bridge sync to import them.</div>';
   replaceStableTable("#favourites-table", markup);
+}
+
+function favouriteFields(row) {
+  const metadata = row.metadata || {};
+  return {
+    "Title": row.title, "Item ID": row.external_id, "Seller": row.seller,
+    "Brand": metadata.brand, "Category": metadata.category, "Size": metadata.size,
+    "Condition": metadata.condition, "Colour": metadata.color, "Material": metadata.material,
+    "Description": metadata.description, "ISBN": metadata.isbn, "Author": metadata.author,
+    "Publisher": metadata.publisher, "Language": metadata.language,
+    "Status": row.status, "Favourites": row.favourites, "Views": row.views,
+    "Price": row.price_cents == null ? "" : money(row.price_cents,row.currency),
+    "Listed at": row.listed_at, "Listing age": favouriteAge(row),
+    "Age source": row.listed_at_source || row.listed_age_source,
+    "Original age text": row.listed_age_text, "Age observed at": row.age_observed_at,
+    "First seen": row.first_seen_at, "Last synced": row.last_seen_at,
+    "Details": row.detail_complete ? "Item page read" : "List data; item page not yet read",
+    "URL": row.url, "Photo count": (row.image_urls || []).length,
+    "Photo URLs": (row.image_urls || []).join(" | "),
+  };
 }
 
 function favouriteTsvCell(value) {
@@ -5182,26 +5224,80 @@ function favouriteTsvCell(value) {
 }
 
 function favouritesAsTsv(rows) {
-  const headers = [
-    "Title", "Seller", "Brand", "Category", "Size", "Condition", "Colour",
-    "Material", "Status", "Favourites", "Price", "URL",
-  ];
-  const lines = rows.map((row) => {
-    const metadata = row.metadata || {};
-    return [
-      row.title, row.seller, metadata.brand, metadata.category, metadata.size,
-      metadata.condition, metadata.color, metadata.material, row.status,
-      row.favourites == null ? "" : row.favourites,
-      row.price_cents == null ? "" : money(row.price_cents, row.currency),
-      row.url,
-    ].map(favouriteTsvCell).join("\t");
-  });
+  if (!rows.length) return "";
+  const headers = Object.keys(favouriteFields(rows[0]));
+  const lines = rows.map(row => Object.values(favouriteFields(row)).map(favouriteTsvCell).join("\t"));
   return [headers.join("\t"), ...lines].join("\n");
 }
+
+function favouriteAsText(row) {
+  return Object.entries(favouriteFields(row)).map(([k,v]) => k + ": " + (v ?? "Not available")).join("\n");
+}
+
+async function favouriteExportFetch(url, options = {}) {
+  const response = await fetch(url, {credentials: "same-origin", ...options});
+  if (!response.ok) throw new Error("Export failed (HTTP " + response.status + ").");
+  const blob = await response.blob();
+  return {blob, available: Number(response.headers.get("X-Photos-Available") || 0),
+    total: Number(response.headers.get("X-Photos-Total") || 0)};
+}
+
+function favouriteImageExport(row) {
+  return favouriteExportFetch("/api/app/vinted-favourites/" + encodeURIComponent(row.id) + "/export.png");
+}
+
+function downloadFavouriteBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function favouritePhotoNotice(result) {
+  return result.total === 0 ? " No photo URLs available yet."
+    : result.available < result.total ? " " + result.available + "/" + result.total + " photos available; missing photos are marked."
+    : " " + result.available + " photos included.";
+}
+
+async function copyFavouriteImage(row) {
+  // Start ClipboardItem.write during the click, not after network awaits.
+  // PNG itself contains the description, links and all retrieved photographs.
+  if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined")
+    throw new Error("Image clipboard unavailable; use Download image.");
+  const result = favouriteImageExport(row);
+  await navigator.clipboard.write([new ClipboardItem({"image/png": result.then(r => r.blob)})]);
+  return result;
+}
+
+$("#favourites-table").addEventListener("click", async event => {
+  const button = event.target.closest("[data-favourite-action]");
+  if (!button) return;
+  const id = button.closest("[data-favourite-id]")?.dataset.favouriteId;
+  const row = (state.vintedFavourites || []).find(item => item.id === id);
+  if (!row) return;
+  button.disabled = true;
+  try {
+    if (button.dataset.favouriteAction === "text") {
+      await navigator.clipboard.writeText(favouriteAsText(row));
+      flash("All available item details and photo links copied.");
+    } else if (button.dataset.favouriteAction === "image") {
+      const result = await copyFavouriteImage(row);
+      flash("Item image copied; paste it directly into the chat." + favouritePhotoNotice(result));
+    } else {
+      const result = await favouriteImageExport(row);
+      downloadFavouriteBlob(result.blob, "vinted-" + row.external_id + ".png");
+      flash("Item image downloaded." + favouritePhotoNotice(result));
+    }
+  } catch (error) {
+    flash(error.message + " You can use Copy text or Download image instead.", true);
+  } finally { button.disabled = false; }
+});
 
 async function refreshVintedFavourites() {
   const data = await api("/api/app/vinted-favourites");
   state.vintedFavourites = data.favourites || [];
+  state.favouriteSync = data.sync || {};
   renderVintedFavourites();
 }
 
@@ -5295,6 +5391,32 @@ $("#favourites-copy").onclick = async () => {
   } catch {
     flash("Could not copy automatically. Select the table rows and copy them manually.", true);
   }
+};
+
+$("#favourites-photos").onclick = async () => {
+  const rows = state.favouriteRowsShown || [];
+  if (!rows.length) return flash("There are no shown favourites to export.", true);
+  // One item can be pasted as a real image; multiple items use a real-photo PDF.
+  if (rows.length === 1) {
+    try {
+      const result = await copyFavouriteImage(rows[0]);
+      flash("Item image copied." + favouritePhotoNotice(result));
+    } catch (error) { flash(error.message + " Use the row's Download image button.", true); }
+    return;
+  }
+  if (rows.length > 15) return flash("Filter to at most 15 favourites per photo PDF. Copy shown text has no such limit.", true);
+  const button = $("#favourites-photos");
+  button.disabled = true;
+  try {
+    flash("Preparing photo PDF…");
+    const result = await favouriteExportFetch("/api/app/vinted-favourites/export.pdf", {
+      method: "POST", headers: {"Content-Type":"application/json", "X-CSRF-Token":csrf()},
+      body: JSON.stringify({ids: rows.map(row => row.id)}),
+    });
+    downloadFavouriteBlob(result.blob, "vinted-favourites.pdf");
+    flash("Photo PDF downloaded; attach it to the chat." + favouritePhotoNotice(result));
+  } catch (error) { flash(error.message, true); }
+  finally { button.disabled = false; }
 };
 
 async function sales() {

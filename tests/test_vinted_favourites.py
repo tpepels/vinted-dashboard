@@ -35,7 +35,7 @@ def _bridge(client: TestClient, csrf: str) -> dict[str, str]:
         "/api/extension/pair",
         json={
             "code": pairing.json()["code"],
-            "extension_version": "3.4.22",
+            "extension_version": "3.4.23",
         },
     )
     assert paired.status_code == 200, paired.text
@@ -57,7 +57,7 @@ def _snapshot(
         "favourites": list(favourites or []),
         "favourites_complete": complete,
         "market_results": [],
-        "extension_version": "3.4.22",
+        "extension_version": "3.4.23",
     }
 
 
@@ -188,9 +188,9 @@ def test_chrome_bridge_collects_favourites_as_optional_complete_dataset():
     assert 'include_sold:"true"' in content
     assert "favourites_complete:favouritesComplete" in content
     assert 'traceBridge("favourites.failed"' in content
-    assert "const BRIDGE_CONTENT_PROTOCOL=18;" in content
-    assert "const CONTENT_PROTOCOL=18;" in background
-    assert manifest["version"] == "3.4.22"
+    assert "const BRIDGE_CONTENT_PROTOCOL=19;" in content
+    assert "const CONTENT_PROTOCOL=19;" in background
+    assert manifest["version"] == "3.4.23"
 
 
 def test_product_ui_has_copyable_vinted_favourites_table():
@@ -216,3 +216,76 @@ def test_product_ui_has_copyable_vinted_favourites_table():
     assert '"URL"' in app_js
     assert 'class="favourite-url"' in app_js
     assert "navigator.clipboard.writeText(favouritesAsTsv(rows))" in app_js
+
+
+def test_partial_count_mismatch_imports_all_received_and_keeps_old_rows():
+    client = TestClient(entry.app)
+    auth = _bridge(client, _register(client, "favourite-count@example.test"))
+    bridge = TestClient(entry.app)
+    old = bridge.post("/api/extension/browser-sync", headers=auth,
+                      json=_snapshot(1_900_000_000, favourites=[_favourite("99999")], complete=True))
+    assert old.status_code == 200
+    rows = [_favourite(str(10000+i)) for i in range(102)]
+    payload = _snapshot(1_900_000_100, favourites=rows, complete=False)
+    payload.update(favourites_reported=100, favourites_state="partial")
+    result = bridge.post("/api/extension/browser-sync", headers=auth, json=payload)
+    assert result.status_code == 200, result.text
+    assert result.json()["favourites_synced"] == 102
+    body = client.get("/api/app/vinted-favourites").json()
+    assert body["count"] == 103
+    assert body["sync"]["state"] == "partial"
+    assert body["sync"]["received"] == 102 and body["sync"]["reported"] == 100
+    # Even a contradictory complete flag cannot remove old rows.
+    payload["favourites_complete"] = True
+    assert bridge.post("/api/extension/browser-sync", headers=auth, json=payload).status_code == 200
+    assert client.get("/api/app/vinted-favourites").json()["count"] == 103
+
+
+def test_favourite_full_details_survive_sparse_sync_and_export(monkeypatch):
+    from PIL import Image
+    from app import vinted_favourites as exports
+    client = TestClient(entry.app)
+    csrf = _register(client, "favourite-photos@example.test")
+    auth = _bridge(client, csrf)
+    first = _favourite()
+    urls = ["https://images1.vinted.net/t/one.webp", "https://images2.vinted.net/t/two.webp"]
+    first.update(image_urls=urls, image_url=urls[0], detail_complete=True, views=37,
+                 listed_at="2025-01-01T10:00:00+00:00", listed_at_source="vinted_page")
+    bridge = TestClient(entry.app)
+    assert bridge.post("/api/extension/browser-sync", headers=auth,
+                       json=_snapshot(1_900_000_000, favourites=[first], complete=True)).status_code == 200
+    sparse = {"id":"9001","title":"Sézane bag","metadata":{"brand":"Sézane"},
+              "image_url":urls[0],"price_cents":3000,"currency":"EUR"}
+    assert bridge.post("/api/extension/browser-sync", headers=auth,
+                       json=_snapshot(1_900_000_100, favourites=[sparse], complete=True)).status_code == 200
+    row = client.get("/api/app/vinted-favourites").json()["favourites"][0]
+    assert row["image_urls"] == urls
+    assert row["metadata"]["description"] == "Black leather shoulder bag"
+    assert row["views"] == 37 and row["detail_complete"] is True
+    assert row["listed_at"].startswith("2025-01-01")
+    monkeypatch.setattr(exports, "download_photo", lambda url: Image.new("RGB", (120, 80), "red") if url == urls[0] else None)
+    png = client.get(f"/api/app/vinted-favourites/{row['id']}/export.png")
+    assert png.status_code == 200
+    assert png.content.startswith(b"\x89PNG")
+    assert png.headers["X-Photos-Available"] == "1"
+    assert png.headers["X-Photos-Total"] == "2"
+    pdf = client.post("/api/app/vinted-favourites/export.pdf",
+                      headers={"X-CSRF-Token": csrf}, json={"ids":[row["id"]]})
+    assert pdf.status_code == 200, pdf.text[:100]
+    assert pdf.content.startswith(b"%PDF")
+    assert pdf.headers["X-Photos-Available"] == "1"
+    other = TestClient(entry.app)
+    other_csrf = _register(other, "favourite-photos-other@example.test")
+    assert other.get(f"/api/app/vinted-favourites/{row['id']}/export.png").status_code == 404
+    assert other.post("/api/app/vinted-favourites/export.pdf", headers={"X-CSRF-Token":other_csrf},
+                      json={"ids":[row["id"]]}).status_code == 404
+
+
+def test_photo_download_allowlist():
+    from app.vinted_favourites import trusted_photo_url
+    assert trusted_photo_url("https://images1.vinted.net/t/abc.webp")
+    for url in ("http://images1.vinted.net/t/abc.webp", "https://localhost/a",
+                "https://images1.vinted.net.evil.example/a",
+                "https://images1.vinted.net@evil.example/a",
+                "https://images1.vinted.net:8443/a"):
+        assert not trusted_photo_url(url)

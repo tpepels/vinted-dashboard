@@ -53,6 +53,8 @@ class WorkspaceBrowserSyncPayload(BaseModel):
     # extension update.
     favourites: list[dict[str, Any]] = Field(default_factory=list)
     favourites_complete: bool = False
+    favourites_state: str | None = None
+    favourites_reported: int | None = Field(default=None, ge=0)
     market_results: list[dict[str, Any]] = Field(default_factory=list)
     extension_version: str | None = None
     inventory_complete: bool = False
