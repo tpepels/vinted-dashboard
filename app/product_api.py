@@ -868,7 +868,10 @@ def listings(
             .outerjoin(models.ListingSnapshot, models.ListingSnapshot.id == latest_id)
             .order_by(listing_row.first_seen_at.desc())
         ).all()
-        publication_by_id = recover_publication_evidence(session, [listing for listing, _ in rows])
+        publication_by_id = recover_publication_evidence(
+            session, [listing for listing, _ in rows],
+            snapshot_ids={listing.id: snapshot.id if snapshot else None for listing, snapshot in rows},
+        )
         linked_item_ids = {
             listing.inventory_item_id
             for listing, _snapshot in rows
