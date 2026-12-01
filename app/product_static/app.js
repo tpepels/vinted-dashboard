@@ -422,7 +422,9 @@ function tableResizeKey(table) {
   if (!host || !scope) return null;
   const index = Array.from(scope.querySelectorAll("table")).indexOf(table);
   if (index < 0) return null;
-  return "reseller:table-widths:v1:" + scope.id + ":" + index;
+  // Discard the old equal-width favourites layout, including saved overrides.
+  const schema = scope.id === "favourites-table" ? "v2" : "v1";
+  return "reseller:table-widths:" + schema + ":" + scope.id + ":" + index;
 }
 
 function tableStoredWidths(key, labels) {
@@ -470,6 +472,9 @@ function resetTableColumnWidths(table, key) {
   Array.from(table.tHead?.rows[0]?.cells || []).forEach(cell => {
     cell.querySelector(".table-resize-handle")?.removeAttribute("aria-valuenow");
   });
+  const labels = Array.from(table.tHead?.rows[0]?.cells || [], cell => cell.textContent.replace(/\s+/g, " ").trim());
+  const stable = stableTableWidths(table, labels);
+  if (stable) applyTableColumnWidths(table, stable);
 }
 
 // Fixed baseline column widths keep long titles or missing values from
@@ -478,6 +483,9 @@ const STABLE_TABLE_WIDTHS = {
   "inventory-table": [48,280,150,120,75,125,100,105,110,150,100,160],
   "listings-table": [300,120,108,138,95,100,90,110,168],
   "sales-table": [148,115,285,170,105,115,115],
+  // Match the explicit favourites headers below; give the item and description
+  // space while keeping the numbers, status and short attributes compact.
+  "favourites-table": [330,90,150,166,88,100,72,115,128,120,150,80,110,96,110,360,138],
 };
 function stableTableWidths(table, labels) {
   const root = table.closest(".table-wrap");
@@ -508,6 +516,7 @@ function activateResizableTable(table) {
   }
   const saved = tableStoredWidths(key, labels);
   const stable = stableTableWidths(table, labels);
+  if (stable) table.style.minWidth = "0px";
   if (saved || stable) applyTableColumnWidths(table, saved || stable);
 
   headers.forEach((header, column) => {
@@ -589,7 +598,7 @@ function activateResizableTable(table) {
 // legible row cards. Keep the actual table DOM, cells, checkboxes, links and
 // buttons, so existing selection, sorting and marketplace handlers still work.
 const mobileCardTableIds = new Set([
-  "inventory-table", "listings-table", "sales-table",
+  "inventory-table", "listings-table", "sales-table", "favourites-table",
   "vinted-categories", "vinted-sold-stock",
   "vinted-efficiency", "analytics-listings",
 ]);
@@ -606,7 +615,8 @@ function activateMobileCardTable(table) {
   const labels = headers.map(cell => cell.textContent.replace(/\\s+/g, " ").trim());
   const kind = scope.id === "inventory-table" ? "inventory"
     : scope.id === "listings-table" ? "listings"
-    : scope.id === "sales-table" ? "sales" : "analytics";
+    : scope.id === "sales-table" ? "sales"
+    : scope.id === "favourites-table" ? "favourites" : "analytics";
   table.classList.add("mobile-cards");
   table.dataset.mobileKind = kind;
   table.closest(".table-wrap")?.classList.add("mobile-card-host");
@@ -620,7 +630,7 @@ function activateMobileCardTable(table) {
   // hidden in card mode. Listings already has its own sorting toolbar.
   const controls = document.createElement("div");
   controls.className = "mobile-table-tools";
-  if (kind !== "listings") {
+  if (kind !== "listings" && kind !== "favourites") {
     const label = document.createElement("label");
     label.className = "mobile-table-sort";
     const caption = document.createElement("span");
@@ -5162,36 +5172,36 @@ function renderVintedFavourites() {
     + " · Item pages read: " + detailed + "/" + (state.vintedFavourites || []).length
     + ". Open a favourite on Vinted and run a manual Bridge sync to prioritize its full details.";
   const markup = rows.length
-    ? '<table><thead><tr><th>Actions</th><th>Favourite</th><th>Seller</th><th>Brand</th>'
-      + '<th>Category</th><th>Size</th><th>Condition</th><th>Colour</th>'
-      + '<th>Material</th><th>Status</th><th>Favourites</th><th>Views</th><th>Price</th>'
-      + '<th>Listing age</th><th>Photos</th><th>Description</th><th>Link</th></tr></thead><tbody>'
+    ? '<table class="favourites-grid"><thead><tr><th>Favourite</th><th class="favourite-number">Price</th><th>Seller</th><th>Actions</th>'
+      + '<th>Status</th><th class="favourite-number">Favourites</th><th class="favourite-number">Views</th>'
+      + '<th>Listing age</th><th>Photos</th><th>Brand</th><th>Category</th><th>Size</th><th>Condition</th><th>Colour</th>'
+      + '<th>Material</th><th>Description</th><th>Link</th></tr></thead><tbody>'
       + rows.map(row => {
         const metadata = row.metadata || {};
         const url = favouriteHttpUrl(row.url);
         const title = url ? '<a href="' + esc(url) + '" target="_blank" rel="noreferrer">' + esc(row.title) + "</a>" : esc(row.title);
         const photos = (row.image_urls || []).map(favouriteHttpUrl).filter(Boolean);
         const photo = photos[0] ? '<img class="favourite-thumb" loading="lazy" referrerpolicy="no-referrer" src="' + esc(photos[0]) + '" alt="">' : "";
-        const link = url ? '<a class="favourite-url" href="' + esc(url) + '" target="_blank" rel="noreferrer">' + esc(url) + "</a>" : "—";
+        const link = url ? '<a class="favourite-url" href="' + esc(url) + '" title="' + esc(url) + '" target="_blank" rel="noreferrer">Open on Vinted</a>' : "—";
         return '<tr data-favourite-id="' + esc(row.id) + '">'
+          + '<td class="favourite-item"><div class="favourite-title">' + photo + '<div class="favourite-title-text"><div class="title">' + title + '</div><div class="sub">'
+            + esc(row.external_id || "") + "</div></div></div></td>"
+          + '<td class="favourite-number">' + (row.price_cents == null ? "—" : money(row.price_cents, row.currency)) + "</td>"
+          + "<td>" + esc(row.seller || "—") + "</td>"
           + '<td class="favourite-actions"><button class="btn" type="button" data-favourite-action="image">Copy item + photos</button>'
           + '<button class="btn" type="button" data-favourite-action="text">Copy text</button>'
           + '<button class="btn" type="button" data-favourite-action="download">Download image</button></td>'
-          + '<td><div class="favourite-title">' + photo + '<div><div class="title">' + title + '</div><div class="sub">'
-            + esc(row.external_id || "") + "</div></div></div></td>"
-          + "<td>" + esc(row.seller || "—") + "</td>"
+          + "<td>" + esc(row.status || "—") + "</td>"
+          + '<td class="favourite-number">' + esc(row.favourites ?? "—") + "</td>"
+          + '<td class="favourite-number">' + esc(row.views ?? "—") + "</td>"
+          + "<td>" + esc(favouriteAge(row)) + "</td>"
+          + "<td>" + photos.length + (row.detail_complete ? " · Page read" : " · List only") + "</td>"
           + "<td>" + esc(metadata.brand || "—") + "</td>"
           + "<td>" + esc(metadata.category || "—") + "</td>"
           + "<td>" + esc(metadata.size || "—") + "</td>"
           + "<td>" + esc(metadata.condition || "—") + "</td>"
           + "<td>" + esc(metadata.color || "—") + "</td>"
           + "<td>" + esc(metadata.material || "—") + "</td>"
-          + "<td>" + esc(row.status || "—") + "</td>"
-          + "<td>" + esc(row.favourites ?? "—") + "</td>"
-          + "<td>" + esc(row.views ?? "—") + "</td>"
-          + "<td>" + money(row.price_cents, row.currency) + "</td>"
-          + "<td>" + esc(favouriteAge(row)) + "</td>"
-          + "<td>" + photos.length + (row.detail_complete ? " · Page read" : " · List only") + "</td>"
           + '<td class="favourite-description">' + esc(metadata.description || "—") + "</td>"
           + "<td>" + link + "</td></tr>";
       }).join("") + "</tbody></table>"
