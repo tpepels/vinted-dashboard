@@ -129,7 +129,19 @@ def _bridge_download_response(request: Request) -> Response:
         headers={
             "Content-Disposition": f'attachment; filename="{bridge_filename(version)}"',
             "X-Bridge-Version": version,
+            "X-Bridge-SHA256": hashlib.sha256(content).hexdigest(),
+            "Cache-Control": "no-store",
         },
+    )
+
+
+@app.get("/downloads/reseller-bridge-updater.py")
+def download_bridge_updater():
+    return FileResponse(
+        BASE_DIR / "bridge_updater.py",
+        filename="reseller-bridge-updater.py",
+        media_type="application/octet-stream",
+        headers={"Cache-Control": "no-store"},
     )
 
 
