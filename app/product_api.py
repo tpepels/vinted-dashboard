@@ -42,6 +42,7 @@ from app.product_models import MarketplaceOperation, CrossChannelAction
 from app.auth import (
     RequestContext,
     clear_session_cookies,
+    extension_context,
     create_session,
     hash_password,
     rate_limiter,
@@ -1116,6 +1117,18 @@ def vinted_favourite_png(item_id: uuid.UUID, context: RequestContext = Depends(r
     row = _favourite_export_rows(context, [item_id])[0]
     data, available, total = favourite_exports.export_png(row)
     return _favourite_export_response(data, available, total, "image/png", f"vinted-{row['external_id']}.png")
+
+
+@router.get("/api/extension/favourites/{item_id}/export.png")
+def extension_favourite_png(
+    item_id: uuid.UUID, workspace_id: uuid.UUID,
+    context: RequestContext = Depends(extension_context),
+):
+    # The secure extension copy page must be paired to the same workspace as
+    # the dashboard tab that requested it.
+    if context.workspace.id != workspace_id:
+        raise HTTPException(status_code=403, detail="Bridge is paired to another workspace")
+    return vinted_favourite_png(item_id, context)
 
 
 class FavouriteExportRequest(BaseModel):
