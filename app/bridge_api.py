@@ -49,6 +49,10 @@ class WorkspaceBrowserSyncPayload(BaseModel):
     listings: list[dict[str, Any]]
     notifications: list[dict[str, Any]]
     orders: list[dict[str, Any]]
+    # Optional so older bridge releases remain compatible during an in-place
+    # extension update.
+    favourites: list[dict[str, Any]] = Field(default_factory=list)
+    favourites_complete: bool = False
     market_results: list[dict[str, Any]] = Field(default_factory=list)
     extension_version: str | None = None
     inventory_complete: bool = False
