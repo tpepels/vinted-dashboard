@@ -39,7 +39,7 @@ def version(value):
     if not isinstance(value, str) or not re.fullmatch(r"\d{1,5}(?:\.\d{1,5}){0,3}", value):
         raise ValueError("Invalid bridge version")
     parts = tuple(map(int, value.split(".")))
-    if any(n > 65535 for n in parts):
+    if any(n > 65535 for n in parts) or any(len(p) > 1 and p.startswith("0") for p in value.split(".")):
         raise ValueError("Invalid bridge version")
     return parts + (0,) * (4 - len(parts))
 
@@ -56,7 +56,7 @@ def origin(value):
 
 def manifest(data):
     m = json.loads(data)
-    if m.get("name") != NAME or m.get("manifest_version") != 3:
+    if not isinstance(m, dict) or m.get("name") != NAME or m.get("manifest_version") != 3:
         raise ValueError("Not the Reseller Dashboard Chrome Bridge")
     version(m["version"])
     return m
@@ -145,7 +145,7 @@ def archive_files(payload):
             raw = entry.filename
             p = PurePosixPath(raw)
             if raw.startswith("/") or "\\" in raw or ":" in raw or not p.parts or ".." in p.parts:
-                raise ValueError("Unsafe archive path")
+                raise ValueError("Unsafe file path in extension ZIP")
             if stat.S_ISLNK(entry.external_attr >> 16):
                 raise ValueError("Symlink in bridge archive")
             if entry.is_dir():
@@ -462,7 +462,17 @@ def main():
     parser.add_argument("--extension-dir", type=Path)
     parser.add_argument("--extension-id")
     args = parser.parse_args()
-    folder = args.extension_dir or Path(input("Existing unpacked extension folder: ").strip().strip("'\""))
+    folder = args.extension_dir
+    if folder is None:
+        raw = input("Existing unpacked extension folder (drag it here or paste its path): ").strip()
+        folder = Path(raw.strip("'\"")).expanduser()
+        if not folder.is_dir():
+            try:
+                parts = shlex.split(raw)
+                if len(parts) == 1:
+                    folder = Path(parts[0]).expanduser()
+            except ValueError:
+                pass
     identifier = args.extension_id or input("Extension ID from chrome://extensions: ").strip()
     install(folder, identifier)
 
