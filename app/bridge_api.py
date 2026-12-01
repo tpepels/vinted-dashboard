@@ -8,6 +8,7 @@ snapshot ingestion. Product inventory/business endpoints remain in
 from __future__ import annotations
 
 import os
+import re
 import secrets
 import uuid
 from datetime import timedelta
@@ -272,6 +273,29 @@ def extension_status(context: RequestContext = Depends(extension_context)):
             context.extension.extension_version if context.extension else None
         ),
     }
+
+
+class BridgeHeartbeatRequest(BaseModel):
+    extension_version: str = Field(max_length=23)
+
+
+@router.post("/api/extension/heartbeat")
+def extension_heartbeat(
+    payload: BridgeHeartbeatRequest,
+    context: RequestContext = Depends(extension_context),
+):
+    """Report the actual running version without collecting Vinted data."""
+    if not re.fullmatch(r"[0-9]{1,5}(?:\.[0-9]{1,5}){0,3}", payload.extension_version):
+        raise HTTPException(status_code=422, detail="Invalid bridge version")
+    if context.extension is None:
+        raise HTTPException(status_code=401, detail="Bridge credential required")
+    with db.session_scope() as session:
+        row = session.get(ExtensionCredential, context.extension.id)
+        if row is None or row.revoked_at is not None:
+            raise HTTPException(status_code=401, detail="Bridge credential revoked")
+        row.extension_version = payload.extension_version
+        row.last_seen_at = utcnow()
+    return {"ok": True, "latest_version": extension_source_version()}
 
 
 @router.post("/api/extension/browser-sync")
