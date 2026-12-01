@@ -306,8 +306,13 @@ def command(identifier, request):
                 raise ValueError("Previous update has not been verified")
             if failure.get("rolled_back") == target and request.get("manual") is not True:
                 raise ValueError("This release was rolled back; automatic retry disabled")
-            payload, actual = download(dashboard, target)
-            pending = stage_update(folder, identifier, dashboard, payload, actual)
+            with (state / "sync.lock").open("a") as lease:
+                try:
+                    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return {"ok": False, "busy": True, "error": "A Chrome profile is syncing"}
+                payload, actual = download(dashboard, target)
+                pending = stage_update(folder, identifier, dashboard, payload, actual)
             failure_file.unlink(missing_ok=True)
             return {"ok": True, "disk_version": actual, "pending": pending}
         if op == "confirm":
@@ -327,6 +332,39 @@ def command(identifier, request):
         raise ValueError("Unknown updater operation")
 
 
+def write_reply(result):
+    encoded = json.dumps(result).encode()
+    sys.stdout.buffer.write(struct.pack("=I", len(encoded)) + encoded)
+    sys.stdout.buffer.flush()
+
+
+def sync_lease(identifier, request):
+    # A shared native process lease protects the same directory even when
+    # multiple Chrome profiles have it loaded. Chrome closes the pipe when
+    # the worker or browser exits, so abandoned leases cannot persist.
+    lease = None
+    try:
+        with locked(identifier) as state:
+            folder, _ = load_config(state)
+            pending = recover(folder, identifier)
+            disk = manifest((folder / "manifest.json").read_bytes())["version"]
+            if pending and not pending.get("rolled_back") or request.get("version") != disk:
+                write_reply({"ok": False, "busy": True, "error": "Bridge update or reload pending"})
+                return
+            lease = (state / "sync.lock").open("a")
+            try:
+                fcntl.flock(lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                write_reply({"ok": False, "busy": True, "error": "Bridge update in progress"})
+                return
+        write_reply({"ok": True})
+        # No additional commands are accepted on a sync lease connection.
+        sys.stdin.buffer.read(1)
+    finally:
+        if lease is not None:
+            lease.close()
+
+
 def native(identifier):
     try:
         head = sys.stdin.buffer.read(4)
@@ -338,12 +376,14 @@ def native(identifier):
         raw = sys.stdin.buffer.read(size)
         if len(raw) != size:
             raise ValueError("Incomplete native message")
-        result = command(identifier, json.loads(raw))
+        request = json.loads(raw)
+        if isinstance(request, dict) and request.get("op") == "sync-begin":
+            sync_lease(identifier, request)
+            return
+        result = command(identifier, request)
     except Exception as exc:
         result = {"ok": False, "error": str(exc)[:400]}
-    encoded = json.dumps(result).encode()
-    sys.stdout.buffer.write(struct.pack("=I", len(encoded)) + encoded)
-    sys.stdout.buffer.flush()
+    write_reply(result)
 
 
 def chrome_host_dir():
@@ -392,9 +432,19 @@ def install(folder, identifier):
         if pending and not pending.get("rolled_back"):
             print("An update is already pending. Reload the existing extension.")
             return
+        m = manifest((folder / "manifest.json").read_bytes())
         payload, target = download(dashboard)
-        if version(target) > version(m["version"]):
-            stage_update(folder, identifier, dashboard, payload, target, bootstrap=True)
+        if "nativeMessaging" not in manifest(archive_files(payload)["manifest.json"]).get("permissions", []):
+            raise ValueError("This dashboard has not yet deployed the automatic updater release")
+        with (state / "sync.lock").open("a") as lease:
+            try:
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise ValueError("Finish the current Vinted sync before installing") from exc
+            if version(target) > version(m["version"]):
+                stage_update(folder, identifier, dashboard, payload, target, bootstrap=True)
+            elif "nativeMessaging" not in m.get("permissions", []):
+                raise ValueError("Install the current bridge manually before registering the updater")
     print("Updater installed. In chrome://extensions click Reload on the EXISTING bridge once.")
     print("Do not remove the extension. Pairing and settings remain in Chrome.")
 
