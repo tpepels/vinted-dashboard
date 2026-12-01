@@ -5322,14 +5322,56 @@ function favouritePhotoNotice(result) {
     : " " + result.available + " photos included.";
 }
 
+async function copyTextCompat(value) {
+  if (navigator.clipboard?.writeText) {
+    try { await navigator.clipboard.writeText(value); return; } catch {}
+  }
+  const input = document.createElement("textarea");
+  input.value = value;
+  input.setAttribute("readonly", "");
+  input.style.cssText = "position:fixed;left:-10000px;top:0";
+  const previous = document.activeElement;
+  document.body.appendChild(input);
+  try {
+    input.focus();
+    input.select();
+    if (!document.execCommand("copy")) throw new Error("Browser refused text copying");
+  } finally { input.remove(); previous?.focus?.(); }
+}
+function openFavouriteCopyPage(row) {
+  const requestId = Date.now() + "-" + Math.random();
+  return new Promise((resolve, reject) => {
+    const listener = event => {
+      if (event.source !== window || event.origin !== location.origin ||
+          event.data?.type !== "reseller-favourite-copy-response" || event.data.id !== requestId) return;
+      clearTimeout(timer);
+      window.removeEventListener("message", listener);
+      if (event.data.result?.ok) resolve({copyPage:true});
+      else reject(new Error(event.data.result?.error || "Could not open the secure copy page"));
+    };
+    const timer = setTimeout(() => {
+      window.removeEventListener("message", listener);
+      reject(new Error("Update or reload the Chrome Bridge to copy images on an HTTP dashboard"));
+    }, 5000);
+    window.addEventListener("message", listener);
+    window.postMessage({type:"reseller-favourite-copy-request",id:requestId,itemId:row.id,
+      workspaceId:state.me?.workspace?.id}, location.origin);
+  });
+}
 async function copyFavouriteImage(row) {
   // Start ClipboardItem.write during the click, not after network awaits.
   // PNG itself contains the description, links and all retrieved photographs.
   if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined")
-    throw new Error("Image clipboard unavailable; use Download image.");
+    return openFavouriteCopyPage(row);
   const result = favouriteImageExport(row);
-  await navigator.clipboard.write([new ClipboardItem({"image/png": result.then(r => r.blob)})]);
-  return result;
+  try {
+    await navigator.clipboard.write([new ClipboardItem({"image/png": result.then(r => r.blob)})]);
+    return result;
+  } catch {
+    // Observe the export promise even if the clipboard call was rejected.
+    void result.catch(()=>{});
+    return openFavouriteCopyPage(row);
+  }
 }
 
 $("#favourites-table").addEventListener("click", async event => {
@@ -5341,11 +5383,12 @@ $("#favourites-table").addEventListener("click", async event => {
   button.disabled = true;
   try {
     if (button.dataset.favouriteAction === "text") {
-      await navigator.clipboard.writeText(favouriteAsText(row));
+      await copyTextCompat(favouriteAsText(row));
       flash("All available item details and photo links copied.");
     } else if (button.dataset.favouriteAction === "image") {
       const result = await copyFavouriteImage(row);
-      flash("Item image copied; paste it directly into the chat." + favouritePhotoNotice(result));
+      if (result.copyPage) flash("Secure copy page opened. Click Copy image there.");
+      else flash("Item image copied; paste it directly into the chat." + favouritePhotoNotice(result));
     } else {
       const result = await favouriteImageExport(row);
       downloadFavouriteBlob(result.blob, "vinted-" + row.external_id + ".png");
@@ -5357,10 +5400,7 @@ $("#favourites-table").addEventListener("click", async event => {
 });
 
 async function refreshVintedFavourites() {
-  const data = await api("/api/app/vinted-favourites");
-  state.vintedFavourites = data.favourites || [];
-  state.favouriteSync = data.sync || {};
-  renderVintedFavourites();
+  await loadFavouriteFeed(true);
 }
 
 [
@@ -5448,7 +5488,7 @@ $("#favourites-copy").onclick = async () => {
   const rows = state.favouriteRowsShown || [];
   if (!rows.length) return flash("There are no shown favourites to copy.", true);
   try {
-    await navigator.clipboard.writeText(favouritesAsTsv(rows));
+    await copyTextCompat(favouritesAsTsv(rows));
     flash(rows.length + " favourite" + (rows.length === 1 ? "" : "s") + " copied.");
   } catch {
     flash("Could not copy automatically. Select the table rows and copy them manually.", true);
