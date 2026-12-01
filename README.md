@@ -150,32 +150,58 @@ example `~/Applications/vinted-chrome-bridge`). Open `chrome://extensions`,
 enable Developer mode, choose **Load unpacked** and select that folder.
 Use **Connections → Vinted → Pair Chrome** in the dashboard once.
 
-**Updating without pairing again:** Keep that exact extension and its original
-folder. Download the new bridge ZIP, replace the files *inside the existing
-folder*, and click **Reload** on that extension in `chrome://extensions`.
-Never click **Remove** or **Load unpacked** for an update, and do not switch
-to a version-numbered extraction directory. Those actions can change the
-extension ID and lose the `chrome.storage.local` pairing. Chrome stores the
-pairing outside the extension folder, so overwriting its files is safe.
-
-On Linux, the included updater validates the ZIP and dashboard origin, updates
-the current extension folder in place, and remembers the folder for next time:
+**Automatic updates (Google Chrome on macOS and Linux):** Go to
+**Connections → Vinted → Chrome extension updates** and download the one-time
+updater. Finish any Vinted sync in every Chrome profile using that folder.
+Run:
 
 ```bash
-# First update: specify the folder ALREADY loaded in Chrome:
-python scripts/update_chrome_bridge.py \
-  ~/Downloads/reseller-dashboard-chrome-bridge-v3.4.21.zip \
-  --extension-dir /path/to/your/current/extension
-
-# Later versions: only supply the new downloaded ZIP:
-python scripts/update_chrome_bridge.py \
-  ~/Downloads/reseller-dashboard-chrome-bridge-vNEXT.zip
+python3 ~/Downloads/reseller-bridge-updater.py
 ```
 
-After each run, click **Reload** in `chrome://extensions`. The updater does
-not remove or re-pair the extension, and the pairing token is never exported.
-If the original extension was already removed, pair once after installing in
-a permanent directory; subsequent in-place updates preserve the connection.
+Python 3.9 or newer is required. Enter the exact existing unpacked extension
+folder and its ID from `chrome://extensions`. The installer verifies that the
+ID matches the folder and installs a user-scoped Chrome native messaging host.
+Reload the **existing** extension once in every Chrome profile where it is
+loaded. Never remove it, move it or load a new folder. Its ID, workspace
+pairing, settings, cooldowns and caches remain in Chrome's profile storage.
+
+After setup, the browser checks for newer bridge releases on startup and every
+30 minutes, without making Vinted requests. Automatic updates are enabled by
+default; the dashboard shows the actual running version, the latest release,
+an automatic-update switch and a manual **Update extension** button. Active
+syncs in all updater-enabled profiles sharing the directory hold a native
+filesystem lease; an update waits until those syncs finish. The helper accepts
+only the exact configured dashboard's versioned ZIP over HTTPS (or loopback
+HTTP), rejects redirects and version/checksum mismatches, and refuses changes
+to extension identity or permission scope. It never receives pairing tokens.
+A staged directory replacement retains the previous directory until the new
+worker confirms its running version against the paired dashboard. A failed
+verification restores the old files and suppresses automatic retries of that
+release. If a broken release prevents Chrome from starting the worker at all,
+the watchdog still restores the original files, but you must click **Reload**
+or restart Chrome to activate them.
+
+Remote plain-HTTP dashboards cannot use automatic executable downloads.
+Chrome Web Store builds retain Chrome's own updater and do not request the
+native messaging permission. The local installer requires standard Google
+Chrome, rather than a sandboxed browser with restricted native host access.
+
+**Manual fallback without pairing again:** Download the new ZIP, replace the
+files inside the exact already-loaded extension folder and click **Reload**
+in `chrome://extensions`. Do not remove the extension or choose **Load
+unpacked** again. Finish active syncs first. You can also use the existing
+manual ZIP updater:
+
+```bash
+python scripts/update_chrome_bridge.py \
+  ~/Downloads/reseller-dashboard-chrome-bridge-vNEXT.zip \
+  --extension-dir /path/to/your/current/extension
+```
+
+The manual script remembers the folder for subsequent invocations. It does not
+automatically reload Chrome. Use it if automatic updating is unavailable or
+a release requires explicit new browser permissions.
 
 The bridge supports the principal European Vinted web origins. On its first
 sync it uses an already-open signed-in Vinted tab and remembers that origin for
