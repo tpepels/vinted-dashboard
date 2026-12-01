@@ -14,7 +14,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app import db, models
 from app.vinted_favourites import merge_favourite_details
@@ -512,28 +512,56 @@ def _listing_item(
 
 def _record_favourites(session, workspace, account, snapshot, captured_at):
     """Merge a favourites observation without touching wardrobe or order data."""
+    # Serialize favourite writes across devices in the same workspace. A
+    # no-op account update takes the database write/row lock on SQLite/Postgres.
+    session.flush()
+    session.execute(update(models.ChannelAccount).where(models.ChannelAccount.id == account.id)
+                    .values(config=models.ChannelAccount.config))
+    session.refresh(account)
+    current = (account.config or {}).get("favourites_sync", {})
+    started = snapshot.get("collection_started_at")
+    observed = datetime.fromtimestamp(float(started), tz=timezone.utc) if started is not None else captured_at
+    previous = current.get("collection_started_at")
+    previous_dt = _dt(previous, observed) if previous else None
+    collection_id = snapshot.get("collection_id")
+    if previous_dt and observed < previous_dt:
+        return 0, False, current.get("state", "partial")
+    if previous_dt and observed == previous_dt and current.get("collection_id") not in (None, collection_id):
+        return 0, False, current.get("state", "partial")
+    details_only = bool(snapshot.get("details_only"))
+    if details_only and (not collection_id or collection_id != current.get("collection_id")):
+        return 0, False, current.get("state", "partial")
     favourite_items = list(snapshot.get("favourites") or [])
     favourite_seen: set[str] = set()
     favourites_reported = snapshot.get("favourites_reported")
+    ids = {str(row.get("id") or row.get("external_id") or "").strip()[:200] for row in favourite_items}
+    existing = {}
+    valid = [item_id for item_id in ids if item_id.isdigit()]
+    for start in range(0, len(valid), 400):
+        existing.update({row.external_id: row for row in session.execute(
+            select(models.VintedFavourite).where(
+                models.VintedFavourite.channel_account_id == account.id,
+                models.VintedFavourite.external_id.in_(valid[start:start+400]),
+            )
+        ).scalars()})
     for row in favourite_items:
         external_id = str(row.get("id") or row.get("external_id") or "").strip()[:200]
         if not external_id or not external_id.isdigit() or external_id in favourite_seen:
             continue
         favourite_seen.add(external_id)
-        favourite = session.execute(
-            select(models.VintedFavourite).where(
-                models.VintedFavourite.channel_account_id == account.id,
-                models.VintedFavourite.external_id == external_id,
-            )
-        ).scalar_one_or_none()
+        favourite = existing.get(external_id)
+        if details_only and (favourite is None or favourite.removed_at is not None):
+            continue
+        if favourite is not None and favourite.last_seen_at and favourite.last_seen_at > observed:
+            continue
         if favourite is None:
             favourite = models.VintedFavourite(
                 workspace_id=workspace.id,
                 channel_account_id=account.id,
                 external_id=external_id,
                 title=(str(row.get("title") or "Untitled").strip() or "Untitled")[:500],
-                first_seen_at=captured_at,
-                last_seen_at=captured_at,
+                first_seen_at=observed,
+                last_seen_at=observed,
             )
             session.add(favourite)
 
@@ -549,11 +577,12 @@ def _record_favourites(session, workspace, account, snapshot, captured_at):
         favourite.url = str(row.get("vinted_url") or row.get("url") or "").strip()[:1000] or favourite.url
         if row.get("favourites") is not None:
             favourite.favourites = _int(row.get("favourites"))
-        favourite.metadata_json = merge_favourite_details(favourite.metadata_json, metadata, row, captured_at, favourite.image_url)
+        favourite.metadata_json = merge_favourite_details(favourite.metadata_json, metadata, row, observed, favourite.image_url)
         photos = favourite.metadata_json.get("_listing", {}).get("image_urls", [])
         favourite.image_url = photos[0] if photos else favourite.image_url
-        favourite.last_seen_at = captured_at
-        favourite.removed_at = None
+        favourite.last_seen_at = observed
+        if not details_only:
+            favourite.removed_at = None
 
     # Only a successfully completed, paginated favourites response may
     # retire missing rows. A failed/blocked optional Vinted request leaves
@@ -568,7 +597,7 @@ def _record_favourites(session, workspace, account, snapshot, captured_at):
         "partial" if favourite_seen or snapshot.get("favourites_state") == "partial" else
         "failed" if snapshot.get("favourites_state") == "failed" else "skipped"
     )
-    if not snapshot.get("details_only") or not (account.config or {}).get("favourites_sync"):
+    if not details_only:
         account.config = {
             **(account.config or {}),
             "favourites_sync": {
@@ -576,6 +605,8 @@ def _record_favourites(session, workspace, account, snapshot, captured_at):
                 "received": len(favourite_seen),
                 "reported": favourites_reported,
                 "at": captured_at.isoformat(),
+                "collection_started_at": observed.isoformat(),
+                "collection_id": collection_id,
                 "last_complete_at": captured_at.isoformat() if favourites_complete else
                     (account.config or {}).get("favourites_sync", {}).get("last_complete_at"),
             },
@@ -588,8 +619,8 @@ def _record_favourites(session, workspace, account, snapshot, captured_at):
             )
         ).scalars().all()
         for favourite in active_favourites:
-            if favourite.external_id not in favourite_seen:
-                favourite.removed_at = captured_at
+            if favourite.external_id not in favourite_seen and favourite.last_seen_at <= observed:
+                favourite.removed_at = observed
 
     return len(favourite_seen), favourites_complete, favourite_state
 
