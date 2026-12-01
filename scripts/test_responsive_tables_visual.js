@@ -13,7 +13,10 @@ const resizeStart = app.indexOf("const tableResizeSeen = new WeakSet();");
 const mobileStart = app.indexOf("const mobileCardTableIds =");
 const mobileEnd = app.indexOf("function startResponsiveTables()", mobileStart);
 assert(sortStart>=0 && sortEnd>sortStart && resizeStart>=0 && mobileStart>resizeStart && mobileEnd>mobileStart);
-const realHelpers = app.slice(sortStart,sortEnd)+"\n"+app.slice(resizeStart,mobileEnd);
+const favouriteStart = app.indexOf("function renderVintedFavourites() {");
+const favouriteEnd = app.indexOf("function favouriteFields(row)",favouriteStart);
+assert(favouriteStart>=0 && favouriteEnd>favouriteStart);
+const realHelpers = app.slice(sortStart,sortEnd)+"\n"+app.slice(resizeStart,mobileEnd)+"\n"+app.slice(favouriteStart,favouriteEnd);
 const browser = process.env.CHROME_BIN || execFileSync(
   "bash",["-lc","command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser"],
   {encoding:"utf8"},
@@ -54,9 +57,32 @@ for(const width of widths){
   const tables=makeTable("inventory-table",inventoryLabels,inventoryRows,true)
     +makeTable("listings-table",listingLabels,listingRows)
     +makeTable("sales-table",salesLabels,salesRows)
+    +'<div id="favourite-count"></div><div id="favourites-sync-note"></div><div id="favourites-table" class="card table-wrap"></div>'
     +'<div id="editable-table" class="card table-wrap"><table class="stock-scan-table"><thead><tr><th>SKU</th><th>Description</th><th>Quantity</th></tr></thead><tbody><tr><td><input value="BOOK-001"></td><td><input value="Example"></td><td><input value="1"></td></tr></tbody></table></div>';
   const inline='const $=selector=>document.querySelector(selector);\n'+realHelpers + [
     'const shell=document.querySelector(".shell");',
+    'const esc='+esc.toString()+';',
+    'const money=(c,currency)=>currency+" "+(c/100).toFixed(2);',
+    'const favouriteHttpUrl=value=>String(value||"").startsWith("https://")?value:"";',
+    'const favouriteAge=row=>row.listed_age_seconds?"12 days":"—";',
+    'const fixturePhoto="https://images1.vinted.net/test.jpg";',
+    'const state={vintedFavourites:[{id:"1",external_id:"10541022792",title:"3 English books - Aleksandr Solzhenitsyn",seller:"vendinhasdegaragem",price_cents:700,currency:"EUR",status:"active",favourites:10,views:0,image_urls:[fixturePhoto],url:"https://www.vinted.pt/items/10541022792",metadata:{}},{id:"2",external_id:"10539923752",title:"5 English books - Robert Graves",seller:"other seller",price_cents:1100,currency:"EUR",status:"active",favourites:8,views:45,image_urls:[fixturePhoto],url:"https://www.vinted.pt/items/10539923752",metadata:{brand:"Example",category:"Books",description:"A long description ".repeat(10)}}]};',
+    'const filteredVintedFavourites=()=>state.vintedFavourites;',
+    'localStorage.setItem("reseller:table-widths:v1:favourites-table:0",JSON.stringify({labels:["Favourite","Price","Seller","Actions","Status","Favourites","Views","Listing age","Photos","Brand","Category","Size","Condition","Colour","Material","Description","Link"],widths:Array(17).fill(118)}));',
+    'renderVintedFavourites();',
+    'const favHost=document.querySelector("#favourites-table");',
+    'const favTable=favHost.querySelector("table");',
+    'const favRow=favTable.tBodies[0].rows[0];',
+    'const favHeaders=Array.from(favTable.tHead.rows[0].cells);',
+    'const favMeasure=()=>{const title=favRow.querySelector(".favourite-title-text"); const rect=c=>c.getBoundingClientRect();return {host:favHost.clientWidth,scroll:favHost.scrollWidth,display:getComputedStyle(favRow).display,title:rect(title).width,price:rect(favRow.cells[1]).width,views:rect(favRow.cells[6]).width,alignment:Math.max(...favHeaders.map((h,i)=>Math.max(Math.abs(rect(h).left-rect(favRow.cells[i]).left),Math.abs(rect(h).width-rect(favRow.cells[i]).width)))),headers:favHeaders.map(h=>h.textContent.trim()),rowCells:favRow.cells.length,actions:favRow.querySelectorAll("[data-favourite-action]").length,description:rect(favRow.cells[15]).width};};',
+    'const favBefore=favMeasure();',
+    'if(favBefore.display==="table-row"){',
+    '  const handle=favHeaders[0].querySelector(".table-resize-handle");',
+    '  handle.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true}));',
+    '  if(favMeasure().title<=favBefore.title)throw Error("Favourite title resize did not work");',
+    '  handle.dispatchEvent(new MouseEvent("dblclick",{bubbles:true}));',
+    '  if(Math.abs(favMeasure().title-favBefore.title)>2)throw Error("Favourite width reset did not restore baseline");',
+    '}',
     'const inventory=document.querySelector("#inventory-table table");',
     'const headerSelect=document.querySelector("#inventory-select-all");',
     'headerSelect.addEventListener("change",()=>{inventory.querySelectorAll(".inventory-select").forEach(box=>box.checked=headerSelect.checked);});',
@@ -96,7 +122,7 @@ for(const width of widths){
     'const measure=id=>{const host=document.getElementById(id);const table=host.querySelector("table");const tr=table.tBodies[0].rows[0];return {host:host.clientWidth,hostScroll:host.scrollWidth,table:Math.round(table.getBoundingClientRect().width),tableDisplay:getComputedStyle(table).display,rowDisplay:getComputedStyle(tr).display,gridColumns:getComputedStyle(tr).gridTemplateColumns.trim().split(/\\s+/).filter(Boolean).length,cards:table.classList.contains("mobile-cards"),labels:tr.cells[1].dataset.label||null};};',
     'const output=document.createElement("output");',
     'output.id="responsive-table-metrics";',
-    'output.dataset.state=encodeURIComponent(JSON.stringify({requestedWidth:parseInt(shell.dataset.width),shellWidth:shell.clientWidth,shellScroll:shell.scrollWidth,bodyScroll:document.documentElement.scrollWidth,viewport:innerWidth,buttonClicked:clicked,selected,sorted,columnShift,identicalRenderSkipped:skipped,mobileSortVisible,inventory:measure("inventory-table"),listings:measure("listings-table"),sales:measure("sales-table"),editable:measure("editable-table")}));',
+    'output.dataset.state=encodeURIComponent(JSON.stringify({requestedWidth:parseInt(shell.dataset.width),shellWidth:shell.clientWidth,shellScroll:shell.scrollWidth,bodyScroll:document.documentElement.scrollWidth,viewport:innerWidth,buttonClicked:clicked,selected,sorted,columnShift,identicalRenderSkipped:skipped,mobileSortVisible,favourites:favBefore,inventory:measure("inventory-table"),listings:measure("listings-table"),sales:measure("sales-table"),editable:measure("editable-table")}));',
     'document.body.appendChild(output);',
   ].join("\n");
   const html='<!doctype html><html lang="en"><head><meta charset="utf-8">'+
@@ -138,6 +164,23 @@ for(const width of widths){
       assert.equal(data[key].gridColumns,columns,
         "Card facts should use available tablet/phone width: "+key+" at "+width);
     }
+  }
+  const fav=data.favourites;
+  assert.equal(fav.rowCells,17,"Favourite data/header count must stay aligned");
+  assert.equal(fav.headers.length,17);
+  assert.deepEqual(fav.headers.slice(0,4),["Favourite","Price","Seller","Actions"]);
+  assert.equal(fav.actions,3,"All existing export actions remain accessible");
+  assert(fav.title>=150,"Favourite title must never collapse into a narrow strip: "+JSON.stringify(fav));
+  if(fav.host<=580){
+    assert.equal(fav.display,"grid","Phone-sized favourites should be readable cards");
+    assert(fav.scroll<=fav.host+2,"Favourite cards must fit their container");
+  }else{
+    assert.equal(fav.display,"table-row");
+    assert(fav.title>=220,"Desktop item text should have room beside the photo");
+    assert(fav.price<=100 && fav.views<=85,"Short numeric fields must stay compact");
+    assert(fav.description>=330,"Description requires a readable column");
+    assert(fav.alignment<=2,"Header and body columns must align: "+JSON.stringify(fav));
+    assert(fav.scroll>fav.host,"Wide table must scroll locally");
   }
   assert.equal(data.mobileSortVisible,shouldBeCards,
     "Mobile sort should appear only in card mode");
