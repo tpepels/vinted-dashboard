@@ -1018,7 +1018,7 @@ chrome.runtime.onMessage.addListener((msg,_sender,sendResponse)=>{
       if(!Array.isArray(msg.favourites)||!msg.favourites.length||msg.favourites.length>2880)
         throw new Error("Invalid favourite checkpoint");
       const result=await api("/api/extension/favourites-checkpoint",{
-        method:"POST",body:JSON.stringify({favourites:msg.favourites,favourites_reported:msg.favourites_reported??null})
+        method:"POST",body:JSON.stringify({favourites:msg.favourites,favourites_reported:msg.favourites_reported??null,details_only:msg.details_only===true})
       });
       for(const row of msg.favourites)if(row?.id)context.favouriteIds.add(String(row.id));
       context.favouritesSaved=context.favouriteIds.size;
