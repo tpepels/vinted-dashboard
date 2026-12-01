@@ -14,7 +14,7 @@ const mobileStart = app.indexOf("const mobileCardTableIds =");
 const mobileEnd = app.indexOf("function startResponsiveTables()", mobileStart);
 assert(sortStart>=0 && sortEnd>sortStart && resizeStart>=0 && mobileStart>resizeStart && mobileEnd>mobileStart);
 const favouriteStart = app.indexOf("function renderVintedFavourites() {");
-const favouriteEnd = app.indexOf("function favouriteFields(row)",favouriteStart);
+const favouriteEnd = app.indexOf("function favouriteTsvCell",favouriteStart);
 assert(favouriteStart>=0 && favouriteEnd>favouriteStart);
 const realHelpers = app.slice(sortStart,sortEnd)+"\n"+app.slice(resizeStart,mobileEnd)+"\n"+app.slice(favouriteStart,favouriteEnd);
 const browser = process.env.CHROME_BIN || execFileSync(
@@ -74,7 +74,7 @@ for(const width of widths){
     'const favTable=favHost.querySelector("table");',
     'const favRow=favTable.tBodies[0].rows[0];',
     'const favHeaders=Array.from(favTable.tHead.rows[0].cells);',
-    'const favMeasure=()=>{const title=favRow.querySelector(".favourite-title-text"); const rect=c=>c.getBoundingClientRect();return {host:favHost.clientWidth,scroll:favHost.scrollWidth,display:getComputedStyle(favRow).display,title:rect(title).width,price:rect(favRow.cells[1]).width,views:rect(favRow.cells[6]).width,alignment:Math.max(...favHeaders.map((h,i)=>Math.max(Math.abs(rect(h).left-rect(favRow.cells[i]).left),Math.abs(rect(h).width-rect(favRow.cells[i]).width)))),headers:favHeaders.map(h=>h.textContent.trim()),rowCells:favRow.cells.length,actions:favRow.querySelectorAll("[data-favourite-action]").length,description:rect(favRow.cells[15]).width};};',
+    'const favMeasure=()=>{const title=favRow.querySelector(".favourite-title-text"); const rect=c=>c.getBoundingClientRect();return {host:favHost.clientWidth,scroll:favHost.scrollWidth,display:getComputedStyle(favRow).display,title:rect(title).width,price:rect(favRow.cells[1]).width,favourites:rect(favRow.cells[5]).width,alignment:Math.max(...favHeaders.map((h,i)=>Math.max(Math.abs(rect(h).left-rect(favRow.cells[i]).left),Math.abs(rect(h).width-rect(favRow.cells[i]).width)))),headers:favHeaders.map(h=>h.textContent.trim()),rowCells:favRow.cells.length,actions:favRow.querySelectorAll("[data-favourite-action]").length,details:rect(favRow.cells[7]).width,expandable:!!favRow.querySelector(".favourite-expanded")};};',
     'const favBefore=favMeasure();',
     'if(favBefore.display==="table-row"){',
     '  const handle=favHeaders[0].querySelector(".table-resize-handle");',
@@ -166,8 +166,8 @@ for(const width of widths){
     }
   }
   const fav=data.favourites;
-  assert.equal(fav.rowCells,17,"Favourite data/header count must stay aligned");
-  assert.equal(fav.headers.length,17);
+  assert.equal(fav.rowCells,8,"Favourite data/header count must stay aligned");
+  assert.equal(fav.headers.length,8);
   assert.deepEqual(fav.headers.slice(0,4),["Favourite","Price","Seller","Actions"]);
   assert.equal(fav.actions,3,"All existing export actions remain accessible");
   assert(fav.title>=150,"Favourite title must never collapse into a narrow strip: "+JSON.stringify(fav));
@@ -177,8 +177,8 @@ for(const width of widths){
   }else{
     assert.equal(fav.display,"table-row");
     assert(fav.title>=220,"Desktop item text should have room beside the photo");
-    assert(fav.price<=100 && fav.views<=85,"Short numeric fields must stay compact");
-    assert(fav.description>=330,"Description requires a readable column");
+    assert(fav.price<=110 && fav.favourites<=120,"Short numeric fields must stay compact");
+    assert(fav.details>=220 && fav.expandable,"Detailed metadata must remain accessible without widening the table");
     assert(fav.alignment<=2,"Header and body columns must align: "+JSON.stringify(fav));
     assert(fav.scroll>fav.host,"Wide table must scroll locally");
   }
