@@ -292,6 +292,7 @@ def test_exact_vinted_date_stays_distinct_from_relative_age():
     workspace_id = _workspace("listing-date-exact-plus-relative")
     exact = NOW - timedelta(days=40)
     snapshot = _snapshot(listed_at=exact.isoformat(), collected_at=NOW)
+    snapshot["listings"][0]["listed_at_source"] = "list"
     snapshot["listings"][0]["listed_age_seconds"] = 39 * 86400
     snapshot["listings"][0]["listed_age_source"] = "vinted_page_uploaded"
     record_workspace_snapshot(
@@ -308,7 +309,7 @@ def test_exact_vinted_date_stays_distinct_from_relative_age():
             )
         ).scalar_one()
         assert listing.extra["listed_at"] == exact.isoformat()
-        assert listing.extra["listed_at_source"] == "vinted"
+        assert listing.extra["listed_at_source"] == "list"
         assert listing.extra["listed_age_seconds"] == 39 * 86400
 
 
