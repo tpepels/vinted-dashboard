@@ -520,6 +520,7 @@ def record_workspace_snapshot(
     listings = list(snapshot.get("listings") or [])
     notifications = list(snapshot.get("notifications") or [])
     orders = list(snapshot.get("orders") or [])
+    favourite_items = list(snapshot.get("favourites") or [])
 
     with db.session_scope() as session:
         workspace = session.get(models.Workspace, workspace_id)
@@ -597,6 +598,58 @@ def record_workspace_snapshot(
                     following=_int(current.get("following_count")),
                 )
             )
+
+        favourite_seen: set[str] = set()
+        for row in favourite_items:
+            external_id = str(row.get("id") or row.get("external_id") or "").strip()[:200]
+            if not external_id:
+                continue
+            favourite_seen.add(external_id)
+            favourite = session.execute(
+                select(models.VintedFavourite).where(
+                    models.VintedFavourite.channel_account_id == account.id,
+                    models.VintedFavourite.external_id == external_id,
+                )
+            ).scalar_one_or_none()
+            if favourite is None:
+                favourite = models.VintedFavourite(
+                    workspace_id=workspace.id,
+                    channel_account_id=account.id,
+                    external_id=external_id,
+                    title=(str(row.get("title") or "Untitled").strip() or "Untitled")[:500],
+                    first_seen_at=captured_at,
+                    last_seen_at=captured_at,
+                )
+                session.add(favourite)
+
+            metadata = _clean_vinted_metadata(row.get("metadata"))
+            currency = str(row.get("currency") or "").strip().upper()
+            favourite.workspace_id = workspace.id
+            favourite.title = (str(row.get("title") or favourite.title or "Untitled").strip() or "Untitled")[:500]
+            favourite.seller = str(row.get("seller") or "").strip()[:200] or None
+            favourite.price_cents = _int(row.get("price_cents"))
+            favourite.currency = currency[:3] if len(currency) == 3 else None
+            favourite.status = str(row.get("status") or "").strip().lower()[:20] or None
+            favourite.url = str(row.get("vinted_url") or row.get("url") or "").strip()[:1000] or None
+            favourite.image_url = str(row.get("image_url") or "").strip()[:1000] or None
+            favourite.favourites = _int(row.get("favourites"))
+            favourite.metadata_json = metadata
+            favourite.last_seen_at = captured_at
+            favourite.removed_at = None
+
+        # Only a successfully completed, paginated favourites response may
+        # retire missing rows. A failed/blocked optional Vinted request leaves
+        # the previous table intact.
+        if snapshot.get("favourites_complete") is True:
+            active_favourites = session.execute(
+                select(models.VintedFavourite).where(
+                    models.VintedFavourite.channel_account_id == account.id,
+                    models.VintedFavourite.removed_at.is_(None),
+                )
+            ).scalars().all()
+            for favourite in active_favourites:
+                if favourite.external_id not in favourite_seen:
+                    favourite.removed_at = captured_at
 
         favorites = 0
         for notification in notifications:
@@ -705,13 +758,18 @@ def record_workspace_snapshot(
                         1 for row in listings
                         if str(row.get("status") or "active").lower() == ListingStatus.ACTIVE
                     ),
-                    detail={"extension_version": extension_version} if extension_version else {},
+                    detail={
+                        **({"extension_version": extension_version} if extension_version else {}),
+                        "favourites_synced": len(favourite_seen),
+                        "favourites_complete": snapshot.get("favourites_complete") is True,
+                    },
                 )
             )
 
     return {
         "listings": len(seen),
         "favorites_added": favorites,
+        "favourites_synced": len(favourite_seen),
         "orders_added": sales,
         "sales_auto_linked": auto_link_result["linked"],
         "sales_remaining_unlinked": auto_link_result["remaining"],
