@@ -624,10 +624,193 @@ async function connectionStatus(){
     return{paired:true,workspace:data.bridgeWorkspace,status:data.syncStatus||null,error:error instanceof Error?error.message:String(error),apiOrigin:API_ORIGIN,vinted_tab_open,manualSyncProgress:progress,next_sync_at,recovery_speed};
   }
 }
+
+const BRIDGE_UPDATE_ALARM="reseller-bridge-update";
+const BRIDGE_UPDATER_HOST="com.reseller_dashboard.bridge_updater";
+let bridgeUpdateTask=null;
+let bridgeReloadPending=false;
+const bridgeVersion=()=>chrome.runtime.getManifest().version;
+function bridgeVersionParts(value){
+  if(typeof value!=="string"||!/^\d{1,5}(?:\.\d{1,5}){0,3}$/.test(value))return null;
+  const parts=value.split(".").map(Number);
+  while(parts.length<4)parts.push(0);
+  return parts;
+}
+function bridgeNewer(candidate,installed){
+  const a=bridgeVersionParts(candidate),b=bridgeVersionParts(installed);
+  if(!a||!b)return false;
+  for(let i=0;i<4;i++){if(a[i]!==b[i])return a[i]>b[i]}
+  return false;
+}
+function bridgeNative(request,hold=false){
+  if(!chrome.runtime.getManifest().permissions?.includes("nativeMessaging")||
+     typeof chrome.runtime.connectNative!=="function")return Promise.resolve(null);
+  return new Promise((resolve,reject)=>{
+    let port,settled=false,timer;
+    const finish=(error,value,keep=false)=>{
+      if(settled)return;
+      settled=true;clearTimeout(timer);
+      if(!keep&&port)try{port.disconnect()}catch{}
+      if(error)reject(error);else resolve(value);
+    };
+    try{
+      port=chrome.runtime.connectNative(BRIDGE_UPDATER_HOST);
+      port.onMessage.addListener(reply=>{
+        const keep=hold&&reply?.ok===true;
+        finish(null,{reply,port:keep?port:null},keep);
+      });
+      port.onDisconnect.addListener(()=>{
+        const message=chrome.runtime.lastError?.message||"Native updater disconnected";
+        if(/native messaging host not found|specified native messaging host not found/i.test(message))
+          finish(null,null);
+        else finish(new Error(message));
+      });
+      timer=setTimeout(()=>finish(new Error("Native updater timed out")),90000);
+      port.postMessage(request);
+    }catch(error){finish(error)}
+  });
+}
+async function withBridgeSyncLease(callback){
+  let lease=null;
+  try{
+    lease=await bridgeNative({op:"sync-begin",version:bridgeVersion()},true);
+    if(lease&&!lease.reply?.ok)return{ok:false,error:lease.reply?.error||"Bridge update pending"};
+    return await callback();
+  }catch(error){
+    return{ok:false,error:"Chrome bridge updater: "+String(error?.message||error)};
+  }finally{if(lease?.port)try{lease.port.disconnect()}catch{}}
+}
+function scheduleBridgeCheck(delay=0.5){
+  chrome.alarms.create(BRIDGE_UPDATE_ALARM,{delayInMinutes:delay,periodInMinutes:30});
+}
+function reloadBridge(){
+  bridgeReloadPending=true;
+  // Reply to the dashboard first. The reloaded worker will verify the staged
+  // package and report its running version without contacting Vinted.
+  setTimeout(()=>chrome.runtime.reload(),200);
+}
+async function bridgeUpdateWork(mode){
+  const installed=bridgeVersion();
+  const local=await chrome.storage.local.get(["bridgeAutoUpdate","bridgeUpdateRequested","bridgeToken"]);
+  const result={ok:true,installed,auto:local.bridgeAutoUpdate!==false,paired:Boolean(local.bridgeToken),supported:false};
+  const native=await bridgeNative({op:"status"});
+  if(!native){
+    await chrome.storage.local.remove(["bridgeUpdateRequested"]);
+    return{...result,state:"setup-required"};
+  }
+  if(!native.reply?.ok)return{...result,state:"error",error:native.reply?.error||"Native updater unavailable"};
+  const status=native.reply;
+  result.supported=true;
+  if(status.rolled_back)result.rolled_back=status.rolled_back;
+  if(status.disk_version!==installed){
+    reloadBridge();
+    return{...result,state:"reloading"};
+  }
+  if(status.pending){
+    if(status.pending.target!==installed)return{...result,state:"error",error:"Unexpected staged version"};
+    try{
+      if(local.bridgeToken){
+        const heartbeat=await api("/api/extension/heartbeat",{
+          method:"POST",body:JSON.stringify({extension_version:installed}),signal:AbortSignal.timeout(15000)
+        });
+        if(!heartbeat.ok)throw new Error("Dashboard did not confirm the bridge");
+        result.latest=heartbeat.latest_version;
+      }
+      const confirmed=await bridgeNative({op:"confirm",version:installed});
+      if(!confirmed?.reply?.ok)throw new Error(confirmed?.reply?.error||"Update verification failed");
+      await chrome.storage.local.remove(["bridgeUpdateRequested"]);
+      await logDiagnostic("bridge.update.verified","version="+installed);
+    }catch(error){
+      scheduleBridgeCheck();
+      return{...result,state:"verifying",error:String(error?.message||error)};
+    }
+  }
+  if(local.bridgeToken&&!result.latest){
+    try{
+      const remote=await api("/api/extension/status",{signal:AbortSignal.timeout(15000)});
+      result.latest=remote.latest_version;
+    }catch(error){return{...result,state:"error",error:String(error?.message||error)}}
+  }
+  if(!result.latest)return{...result,state:"not-paired"};
+  const available=bridgeNewer(result.latest,installed);
+  result.available=available;
+  if(!available){
+    await chrome.storage.local.remove(["bridgeUpdateRequested"]);
+    return{...result,state:"current"};
+  }
+  const manual=mode==="manual"||local.bridgeUpdateRequested===true;
+  if(status.rolled_back===result.latest&&!manual)
+    return{...result,state:"rolled-back"};
+  if(!manual&&(mode!=="auto"||!result.auto))return{...result,state:"available"};
+  // This flag blocks the local sync gate; the native host also checks shared
+  // leases from any other profile loading the same unpacked directory.
+  const updated=await bridgeNative({op:"install",version:result.latest,manual});
+  if(updated?.reply?.busy){
+    if(manual)await chrome.storage.local.set({bridgeUpdateRequested:true});
+    scheduleBridgeCheck();
+    return{...result,state:"waiting"};
+  }
+  if(!updated?.reply?.ok){
+    await chrome.storage.local.remove(["bridgeUpdateRequested"]);
+    return{...result,state:"error",error:updated?.reply?.error||"Update installation failed"};
+  }
+  await chrome.storage.local.remove(["bridgeUpdateRequested"]);
+  await logDiagnostic("bridge.update.staged","version="+result.latest);
+  reloadBridge();
+  return{...result,state:"reloading"};
+}
+async function bridgeUpdate(mode="status",enabled){
+  if(mode==="set-auto"){
+    if(typeof enabled!=="boolean")throw new Error("Invalid automatic update preference");
+    await chrome.storage.local.set({bridgeAutoUpdate:enabled});
+    mode=enabled?"auto":"status";
+  }
+  if(bridgeReloadPending)return{ok:true,installed:bridgeVersion(),state:"reloading",supported:true};
+  if(mode==="manual"){
+    await chrome.storage.local.set({bridgeUpdateRequested:true});
+    scheduleBridgeCheck();
+  }
+  if(syncInFlight||ageJobInFlight){
+    const local=await chrome.storage.local.get(["bridgeAutoUpdate","bridgeUpdateRequested"]);
+    return{ok:true,installed:bridgeVersion(),state:"waiting",auto:local.bridgeAutoUpdate!==false,
+      requested:local.bridgeUpdateRequested===true};
+  }
+  if(bridgeUpdateTask)return bridgeUpdateTask;
+  bridgeUpdateTask=bridgeUpdateWork(mode).catch(async error=>{
+    const message=String(error?.message||error);
+    await logDiagnostic("bridge.update.error",message,"warn");
+    return{ok:false,installed:bridgeVersion(),state:"error",error:message};
+  }).finally(()=>{bridgeUpdateTask=null});
+  return bridgeUpdateTask;
+}
+async function ensureBridgeDashboardScript(){
+  try{
+    const pattern=chrome.runtime.getManifest().content_scripts[1]?.matches?.[0];
+    if(!pattern)return;
+    const tabs=await chrome.tabs.query({url:pattern});
+    for(const tab of tabs){
+      if(tab.id==null||new URL(tab.url).origin!==new URL(API_ORIGIN).origin)continue;
+      try{await chrome.scripting.executeScript({target:{tabId:tab.id},files:["dashboard_update.js"]})}catch{}
+    }
+  }catch{}
+}
+function bridgeUpdaterStartup(){
+  if(!chrome.runtime.getManifest().permissions?.includes("nativeMessaging")||
+     typeof chrome.runtime.connectNative!=="function")return;
+  scheduleBridgeCheck();
+  void bridgeUpdate("auto").finally(()=>ensureBridgeDashboardScript());
+}
+
 // Every trigger shares the same in-flight promise and persisted attempt gate.
 function runSync(reason="manual"){
   if(syncInFlight)return syncInFlight;
-  syncInFlight=runGuardedSync(reason).finally(()=>{syncInFlight=null});
+  if(bridgeUpdateTask||bridgeReloadPending)return Promise.resolve({ok:false,error:"Chrome bridge update in progress"});
+  syncInFlight=withBridgeSyncLease(()=>runGuardedSync(reason)).finally(()=>{
+    syncInFlight=null;
+    void chrome.storage.local.get(["bridgeUpdateRequested"]).then(data=>{
+      if(data.bridgeUpdateRequested)scheduleBridgeCheck();
+    }).catch(()=>{});
+  });
   return syncInFlight;
 }
 async function runGuardedSync(reason){
@@ -811,10 +994,12 @@ function alarms(){
     delayInMinutes:120,periodInMinutes:120,
   });
   stopLegacyAgeScan();
+  bridgeUpdaterStartup();
 }
 chrome.runtime.onInstalled.addListener(alarms);
 chrome.runtime.onStartup.addListener(alarms);
 chrome.alarms.onAlarm.addListener(async a=>{
+  if(a.name===BRIDGE_UPDATE_ALARM)return bridgeUpdate("auto");
   if(a.name===AGE_JOB_ALARM)return stopLegacyAgeScan();
   if(a.name===SYNC_ALARM){
     return runSync("periodic");
@@ -822,6 +1007,12 @@ chrome.alarms.onAlarm.addListener(async a=>{
 });
 chrome.runtime.onMessage.addListener((msg,_sender,sendResponse)=>{
   (async()=>{
+    if(msg?.type==="bridge-updater"){
+      if(!_sender?.tab?.url||new URL(_sender.tab.url).origin!==new URL(API_ORIGIN).origin)
+        throw new Error("Updater requests must come from the paired dashboard");
+      if(!["status","manual","set-auto"].includes(msg.mode))throw new Error("Unknown updater action");
+      return sendResponse(await bridgeUpdate(msg.mode,msg.enabled));
+    }
     if(msg?.type==="pair")return sendResponse(await pair(msg.code));
     if(msg?.type==="unpair"){await unpair();return sendResponse({ok:true})}
     if(msg?.type==="set-age-recovery-speed"){

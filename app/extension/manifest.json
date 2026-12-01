@@ -1,12 +1,13 @@
 {
   "manifest_version": 3,
   "name": "Reseller Dashboard Chrome Bridge",
-  "version": "3.4.23",
+  "version": "3.4.24",
   "description": "Connects your signed-in Vinted tab to your reseller workspace for inventory and analytics sync.",
   "permissions": [
     "storage",
     "alarms",
-    "scripting"
+    "scripting",
+    "nativeMessaging"
   ],
   "host_permissions": [
     "https://www.vinted.pt/*",
@@ -41,6 +42,15 @@
       "js": [
         "vinted_age.js",
         "content.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "__API_HOST_PERMISSION__"
+      ],
+      "js": [
+        "dashboard_update.js"
       ],
       "run_at": "document_idle"
     }

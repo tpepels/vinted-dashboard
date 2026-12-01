@@ -15,10 +15,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import stat
 import tempfile
-from pathlib import Path, PurePosixPath
-from zipfile import ZipFile
+from pathlib import Path
+import sys
+
+# Shared archive validator with the native updater; the CLI remains an offline fallback.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app.bridge_updater import archive_files
 
 EXPECTED_NAME = "Reseller Dashboard Chrome Bridge"
 REQUIRED_FILES = {"manifest.json", "background.js", "content.js", "popup.html", "popup.js"}
@@ -62,30 +65,9 @@ def update_extension(archive_path: Path, extension_dir: Path) -> tuple[str, str]
         raise ValueError("Choose the EXISTING unpacked extension folder containing manifest.json.")
     installed = _read_manifest(manifest_path.read_bytes())
 
-    with ZipFile(archive_path) as archive:
-        names: set[str] = set()
-        contents: dict[str, bytes] = {}
-        if len(archive.infolist()) > MAX_FILES:
-            raise ValueError("Unexpected number of files in extension ZIP.")
-        if sum(item.file_size for item in archive.infolist()) > MAX_ZIP_BYTES:
-            raise ValueError("Extension ZIP is unexpectedly large.")
-        for item in archive.infolist():
-            raw = item.filename
-            relative = PurePosixPath(raw)
-            if (raw.startswith("/") or "\\" in raw or
-                    not relative.parts or ".." in relative.parts):
-                raise ValueError("Unsafe file path in extension ZIP.")
-            if stat.S_ISLNK(item.external_attr >> 16):
-                raise ValueError("Extension ZIP must not contain symlinks.")
-            if item.is_dir():
-                continue
-            name = relative.as_posix()
-            if name in names:
-                raise ValueError("Duplicate file in extension ZIP.")
-            names.add(name)
-            contents[name] = archive.read(item)
-    if not REQUIRED_FILES.issubset(contents):
-        raise ValueError("Extension ZIP is missing required files.")
+    if archive_path.stat().st_size > MAX_ZIP_BYTES:
+        raise ValueError("Extension ZIP is unexpectedly large.")
+    contents = archive_files(archive_path.read_bytes())
     new = _read_manifest(contents["manifest.json"])
     if new.get("homepage_url") != installed.get("homepage_url"):
         raise ValueError("Extension ZIP belongs to a different dashboard. Pairing cannot be reused.")

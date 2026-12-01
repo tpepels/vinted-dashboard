@@ -121,6 +121,9 @@ def test_dev_build_can_use_local_http_and_replaces_homepage(tmp_path):
     manifest = _manifest(output)
     assert manifest["homepage_url"] == "http://localhost:5050"
     assert "http://localhost/*" in manifest["host_permissions"]
+    assert "nativeMessaging" in manifest["permissions"]
+    assert manifest["content_scripts"][-1]["matches"] == ["http://localhost/*"]
+    assert manifest["content_scripts"][-1]["js"] == ["dashboard_update.js"]
 
 
 def test_publish_inspection_rejects_invalid_package_and_reads_version(tmp_path):
@@ -183,7 +186,7 @@ def test_host_permission_drops_port_but_keeps_scheme():
 
 def test_source_extension_version_is_bumped_for_local_download():
     manifest = json.loads((ROOT / "app" / "extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "3.4.22"
+    assert manifest["version"] == "3.4.24"
 
 
 
@@ -205,16 +208,16 @@ def test_vinted_quiet_bridge_does_not_scan_pages_or_reload_browser():
     assert "const ageScanItems=[];" in content
     assert "const queue=missing.filter(row=>" in content
     assert "const maxRetries=0;" in content
-    assert "const BRIDGE_CONTENT_PROTOCOL=18;" in content
-    assert "const CONTENT_PROTOCOL=18;" in background
+    assert "const BRIDGE_CONTENT_PROTOCOL=19;" in content
+    assert "const CONTENT_PROTOCOL=19;" in background
 
 
 def test_content_script_has_reinjection_guard():
     content = (ROOT / "app" / "extension" / "content.js").read_text(encoding="utf-8")
     workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "(() => {" in content
-    assert "globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ === 18" in content
-    assert "globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ = 18" in content
+    assert "globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ === 19" in content
+    assert "globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ = 19" in content
     assert content.rstrip().endswith("})();")
     assert "node scripts/test_vinted_content_idempotent.js" in workflow
 
@@ -279,13 +282,18 @@ def test_dashboard_download_uses_versioned_bridge_filename(monkeypatch):
     assert response.status_code == 200
     assert (
         response.headers["content-disposition"]
-        == 'attachment; filename="reseller-dashboard-chrome-bridge-v3.4.22.zip"'
+        == 'attachment; filename="reseller-dashboard-chrome-bridge-v3.4.24.zip"'
     )
-    assert response.headers["x-bridge-version"] == "3.4.22"
+    assert response.headers["x-bridge-version"] == "3.4.24"
+    import hashlib
+    assert response.headers["x-bridge-sha256"] == hashlib.sha256(response.content).hexdigest()
+    installer = client.get("/downloads/reseller-bridge-updater.py")
+    assert installer.status_code == 200
+    assert b"com.reseller_dashboard.bridge_updater" in installer.content
 
-    versioned = client.get("/downloads/reseller-chrome-bridge-v3.4.22.zip")
+    versioned = client.get("/downloads/reseller-chrome-bridge-v3.4.24.zip")
     assert versioned.status_code == 200
-    assert "v3.4.22.zip" in versioned.headers["content-disposition"]
+    assert "v3.4.24.zip" in versioned.headers["content-disposition"]
 
     wrong = client.get("/downloads/reseller-chrome-bridge-v0.0.1.zip")
     assert wrong.status_code == 404

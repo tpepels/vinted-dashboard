@@ -85,8 +85,13 @@ def validate_manifest(manifest: dict, *, mode: str, api_origin: str) -> None:
     scripts = manifest.get("content_scripts") or []
     for script in scripts:
         matches = script.get("matches") or []
-        if not matches or any(not _is_vinted_pattern(value) for value in matches):
-            raise ValueError("Content scripts may only run on explicit Vinted web origins")
+        is_updater = (
+            mode == "dev"
+            and script.get("js") == ["dashboard_update.js"]
+            and matches == [permission_for(api_origin)]
+        )
+        if not is_updater and (not matches or any(not _is_vinted_pattern(value) for value in matches)):
+            raise ValueError("Content scripts may only run on explicit Vinted web origins or the dev dashboard")
 
     if manifest.get("homepage_url") != api_origin:
         raise ValueError("Extension homepage_url must be the paired dashboard origin")
@@ -137,6 +142,13 @@ def build(mode: str, api_origin: str, output: Path, version: str | None) -> Path
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         if version:
             manifest["version"] = version
+        if mode == "store":
+            # The Web Store provides its own signed update mechanism. Do not
+            # give store-installed extensions access to the unpacked updater.
+            manifest["permissions"] = [p for p in manifest["permissions"] if p != "nativeMessaging"]
+            manifest["content_scripts"] = [s for s in manifest["content_scripts"]
+                                           if s.get("js") != ["dashboard_update.js"]]
+            (staging / "dashboard_update.js").unlink(missing_ok=True)
         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         validate_manifest(manifest, mode=mode, api_origin=api_origin)
         files = validate_package_files(staging)

@@ -6902,6 +6902,100 @@ if (biblioPostingsRefresh) biblioPostingsRefresh.onclick = async () => {
   finally { biblioPostingsRefresh.disabled = false; }
 };
 
+
+function bridgeUpdaterRequest(mode, enabled) {
+  const id = typeof crypto.randomUUID === "function" ? crypto.randomUUID() : Date.now() + "-" + Math.random();
+  return new Promise(resolve => {
+    const listener = event => {
+      if (event.source !== window || event.origin !== location.origin ||
+          event.data?.type !== "reseller-bridge-update-response" || event.data.id !== id) return;
+      clearTimeout(timer);
+      window.removeEventListener("message", listener);
+      resolve(event.data.result || null);
+    };
+    const timer = setTimeout(() => {
+      window.removeEventListener("message", listener);
+      resolve(null);
+    }, mode === "status" ? 8000 : 100000);
+    window.addEventListener("message", listener);
+    window.postMessage({type:"reseller-bridge-update-request", id, mode, enabled}, location.origin);
+  });
+}
+function mountBridgeUpdater() {
+  const panel = $(".bridge-updater");
+  if (!panel) return;
+  const text = panel.querySelector(".bridge-update-status");
+  const versions = panel.querySelector(".bridge-update-versions");
+  const check = panel.querySelector(".bridge-update-check");
+  const update = panel.querySelector(".bridge-update-now");
+  const auto = panel.querySelector(".bridge-update-auto");
+  const checkbox = auto.querySelector("input");
+  const setup = panel.querySelector(".bridge-update-setup");
+  const secure = location.protocol === "https:" ||
+    ["localhost","127.0.0.1","[::1]"].includes(location.hostname);
+  let generation = 0, poll;
+  const refresh = async (mode = "status", enabled) => {
+    const request = ++generation;
+    clearTimeout(poll);
+    check.disabled = true;
+    update.disabled = true;
+    checkbox.disabled = true;
+    if (mode === "manual") text.textContent = "Preparing extension update…";
+    if (!secure) {
+      text.textContent = "Automatic updates require HTTPS or a local dashboard. Use the manual extension download above.";
+      versions.textContent = "Available: v" + (panel.dataset.latest || "unknown");
+      check.disabled = false;
+      return;
+    }
+    const result = await bridgeUpdaterRequest(mode, enabled);
+    if (!panel.isConnected || request !== generation) return;
+    check.disabled = false;
+    const latest = result?.latest || panel.dataset.latest || "unknown";
+    versions.textContent = (result?.installed ? "Installed: v" + result.installed + " · " : "") + "Available: v" + latest;
+    if (!result) {
+      text.textContent = mode === "status"
+        ? "Automatic updater not detected in this browser. Install it once, or reload the dashboard after an extension update."
+        : "The extension may be reloading. Checking its new version…";
+      setup.classList.toggle("hidden", mode !== "status");
+      update.classList.add("hidden");
+      auto.classList.add("hidden");
+      if (mode !== "status") poll = setTimeout(() => { if(panel.isConnected) refresh(); }, 2500);
+      return;
+    }
+    const status = result.state || "error";
+    const pending = ["waiting","reloading","verifying"].includes(status);
+    setup.classList.toggle("hidden", status !== "setup-required");
+    auto.classList.toggle("hidden", result.supported !== true && status !== "waiting");
+    if (typeof result.auto === "boolean") checkbox.checked = result.auto;
+    checkbox.disabled = pending || result.supported !== true;
+    update.classList.toggle("hidden", !result.available || pending);
+    update.disabled = pending || !result.available;
+    const descriptions = {
+      "setup-required": "Install the local updater once. Your existing Chrome pairing will be retained.",
+      "current": "This browser is up to date.",
+      "available": "An extension update is available.",
+      "waiting": "Waiting for the current Vinted sync to finish.",
+      "reloading": "Extension files updated. Reloading Chrome Bridge…",
+      "verifying": "Verifying the new bridge and dashboard connection…",
+      "rolled-back": "The last release was rolled back. Automatic retry is disabled for that release.",
+      "not-paired": "Updater installed. Pair the extension to enable update detection.",
+      "error": "The extension updater could not complete its check."
+    };
+    text.textContent = (descriptions[status] || descriptions.error) +
+      (result.error ? " " + result.error : "");
+    if (pending) poll = setTimeout(() => { if(panel.isConnected) refresh(); }, 5000);
+  };
+  check.onclick = () => refresh();
+  update.onclick = () => refresh("manual");
+  checkbox.onchange = () => refresh("set-auto", checkbox.checked);
+  panel.bridgeUpdateRefresh = refresh;
+  void refresh();
+}
+window.addEventListener("message", event => {
+  if (event.source === window && event.origin === location.origin && event.data?.type === "reseller-bridge-update-ready")
+    $(".bridge-updater")?.bridgeUpdateRefresh?.();
+});
+
 async function connections() {
   // A connector load may finish after the user has switched pages. Do not
   // render a stale account into the currently selected connector screen.
@@ -7026,6 +7120,18 @@ async function connections() {
         + esc(devices.download_url || "/downloads/reseller-chrome-bridge.zip")
         + '">Download Chrome extension v' + esc(devices.latest_version || state.me?.bridge_version || "unknown") + '</a>'
         + '<button class="btn vinted-open-browsers" type="button">Manage browsers</button></div>'
+        + '<section class="connector-action-strip bridge-updater" data-latest="' + esc(devices.latest_version || state.me?.bridge_version || "") + '">'
+        + '<div><strong>Chrome extension updates</strong>'
+        + '<p class="bridge-update-status" role="status">Checking this browser…</p>'
+        + '<p class="bridge-update-versions muted"></p></div>'
+        + '<div class="connector-utility-actions">'
+        + '<button class="btn bridge-update-check" type="button">Check version</button>'
+        + '<button class="btn primary bridge-update-now hidden" type="button">Update extension</button>'
+        + '<label class="bridge-update-auto hidden"><input type="checkbox" checked> Install updates automatically</label></div>'
+        + '<div class="bridge-update-setup hidden"><a class="btn" href="/downloads/reseller-bridge-updater.py">Download one-time updater (macOS / Linux)</a>'
+        + '<p>Finish any Vinted sync, then run <code>python3 ~/Downloads/reseller-bridge-updater.py</code> in Terminal. '
+        + 'Choose the existing unpacked extension folder and enter its ID from chrome://extensions. '
+        + 'Reload the existing extension once. Do not remove it or pair again. Python 3.9 or newer is required.</p></div></section>'
         + '<details class="connection-technical-help connector-account-help">'
         + '<summary>Update the Chrome extension without reconnecting</summary>'
         + '<p>Keep the existing extension installed. Extract the new ZIP over the files in the '
@@ -7112,6 +7218,7 @@ async function connections() {
   $("#connector-page-settings .connector-settings-row")?.remove();
   $("#connector-page-card").innerHTML = current ? connectorHtml(current)
     : '<p class="muted">This marketplace is not available in the current workspace.</p>';
+  if (selectedChannel === "vinted") mountBridgeUpdater();
 
   // Keep technical recovery and the multi-step wizard out of the overview.
   // Moving actual DOM nodes (instead of duplicating them) preserves the same
