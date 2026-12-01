@@ -11,6 +11,7 @@ import contextlib
 import fcntl
 import hashlib
 import io
+import ipaddress
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -24,7 +25,7 @@ import sys
 import tempfile
 import time
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from zipfile import ZipFile
 
 HOST = "com.reseller_dashboard.bridge_updater"
@@ -44,14 +45,42 @@ def version(value):
     return parts + (0,) * (4 - len(parts))
 
 
-def origin(value):
+LAN_NETWORKS = tuple(ipaddress.ip_network(block) for block in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+))
+
+
+def private_lan_http(value):
+    """Only literal RFC1918 IPv4 addresses; no DNS names or public HTTP hosts."""
     u = urlsplit(value)
-    if (u.scheme != "https" and not (u.scheme == "http" and u.hostname in
-            {"localhost", "127.0.0.1", "::1"})) or not u.hostname or u.username or u.password:
-        raise ValueError("Automatic updates require HTTPS or a loopback dashboard")
+    if u.scheme != "http":
+        return False
+    try:
+        address = ipaddress.IPv4Address(u.hostname or "")
+    except ValueError:
+        return False
+    return any(address in network for network in LAN_NETWORKS)
+
+
+def origin(value, *, trusted_http_origin=None):
+    if not isinstance(value, str) or value != value.strip() or any(ord(c) < 33 for c in value):
+        raise ValueError("Invalid dashboard origin")
+    u = urlsplit(value)
+    # Accessing port also rejects malformed or out-of-range ports.
+    port = u.port
+    if not u.hostname or u.username is not None or u.password is not None or port == 0:
+        raise ValueError("Invalid dashboard origin")
     if u.path not in ("", "/") or u.query or u.fragment:
         raise ValueError("Expected the dashboard origin")
-    return value.rstrip("/")
+    normalized = value.rstrip("/")
+    if u.scheme == "https" or (u.scheme == "http" and u.hostname in
+            {"localhost", "127.0.0.1", "::1"}):
+        return normalized
+    if private_lan_http(normalized):
+        if trusted_http_origin == normalized:
+            return normalized
+        raise ValueError("Private-network HTTP updates require one-time trust of this exact dashboard origin")
+    raise ValueError("Automatic updates require HTTPS, loopback HTTP or an explicitly trusted private IPv4 dashboard")
 
 
 def manifest(data):
@@ -112,7 +141,13 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def get(url, maximum):
-    with build_opener(NoRedirect()).open(Request(url, headers={"Cache-Control": "no-cache"}), timeout=20) as response:
+    # A configured LAN address must be reached directly, not via a proxy.
+    u = urlsplit(url)
+    direct = private_lan_http(url) or u.hostname in {"localhost", "127.0.0.1", "::1"}
+    handlers = [NoRedirect()]
+    if direct:
+        handlers.insert(0, ProxyHandler({}))
+    with build_opener(*handlers).open(Request(url, headers={"Cache-Control": "no-cache"}), timeout=20) as response:
         body = response.read(maximum + 1)
         if len(body) > maximum:
             raise ValueError("Update response too large")
@@ -188,7 +223,7 @@ def load_config(state):
     folder = Path(config["folder"])
     if folder.is_symlink() or not folder.is_absolute():
         raise ValueError("Invalid installed extension directory")
-    return folder, origin(config["origin"])
+    return folder, origin(config["origin"], trusted_http_origin=config.get("trusted_http_origin"))
 
 
 def transaction_paths(folder, identifier):
@@ -395,19 +430,22 @@ def chrome_host_dir():
     raise ValueError("The updater supports Google Chrome on macOS and Linux")
 
 
-def install(folder, identifier):
+def install(folder, identifier, *, trusted_http_origin=None):
     folder = folder.expanduser().absolute()
     if folder.is_symlink() or not folder.is_dir() or folder == Path.home() or folder == folder.parent:
         raise ValueError("Choose the existing unpacked extension folder")
     m = manifest((folder / "manifest.json").read_bytes())
-    dashboard = origin(m["homepage_url"])
+    dashboard = origin(m["homepage_url"], trusted_http_origin=trusted_http_origin)
     if identifier != extension_id(folder, m):
         raise ValueError("Chrome extension ID does not match the selected directory")
     with locked(identifier) as state:
         config = state / "config.json"
         if config.exists() and load_config(state) != (folder, dashboard):
             raise ValueError("This extension ID is already registered for a different directory")
-        atomic_json(config, {"folder": str(folder), "origin": dashboard})
+        registration = {"folder": str(folder), "origin": dashboard}
+        if private_lan_http(dashboard):
+            registration["trusted_http_origin"] = dashboard
+        atomic_json(config, registration)
         helper = ROOT / "bridge_updater.py"
         source = Path(__file__).resolve()
         if source != helper:
@@ -461,6 +499,7 @@ def main():
     parser = argparse.ArgumentParser(description="Install the Chrome bridge updater once")
     parser.add_argument("--extension-dir", type=Path)
     parser.add_argument("--extension-id")
+    parser.add_argument("--trust-http-origin", help="Explicitly trust this exact private IPv4 HTTP dashboard, including its port")
     args = parser.parse_args()
     folder = args.extension_dir
     if folder is None:
@@ -474,7 +513,18 @@ def main():
             except ValueError:
                 pass
     identifier = args.extension_id or input("Extension ID from chrome://extensions: ").strip()
-    install(folder, identifier)
+    trusted = args.trust_http_origin
+    dashboard = manifest((folder / "manifest.json").read_bytes()).get("homepage_url")
+    if isinstance(dashboard, str) and private_lan_http(dashboard):
+        expected = dashboard.rstrip("/")
+        if trusted is None:
+            print("This dashboard uses plain HTTP: " + expected)
+            print("Automatic executable updates cannot authenticate the server over HTTP.")
+            print("Only continue on a private network you trust. A checksum does not prevent network tampering.")
+            trusted = input("To trust this exact origin, type " + expected + ": ").strip()
+        if trusted != expected:
+            parser.error("The trusted HTTP origin must exactly match the installed dashboard, including its port.")
+    install(folder, identifier, trusted_http_origin=trusted)
 
 
 if __name__ == "__main__":
