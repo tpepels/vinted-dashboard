@@ -423,7 +423,7 @@ function tableResizeKey(table) {
   const index = Array.from(scope.querySelectorAll("table")).indexOf(table);
   if (index < 0) return null;
   // Discard the old equal-width favourites layout, including saved overrides.
-  const schema = scope.id === "favourites-table" ? "v2" : "v1";
+  const schema = scope.id === "favourites-table" ? "v3" : "v1";
   return "reseller:table-widths:" + schema + ":" + scope.id + ":" + index;
 }
 
@@ -485,7 +485,7 @@ const STABLE_TABLE_WIDTHS = {
   "sales-table": [148,115,285,170,105,115,115],
   // Match the explicit favourites headers below; give the item and description
   // space while keeping the numbers, status and short attributes compact.
-  "favourites-table": [330,90,150,166,88,100,72,115,128,120,150,80,110,96,110,360,138],
+  "favourites-table": [320,92,145,164,92,100,115,245],
 };
 function stableTableWidths(table, labels) {
   const root = table.closest(".table-wrap");
@@ -905,6 +905,8 @@ async function init() {
       await selectView(routeFromHash(), {historyMode:"none"});
     }
   } catch {
+    clearListingFeeds();
+    state.me = null;
     authScreen("login");
   }
 }
@@ -5225,16 +5227,23 @@ function renderVintedFavourites() {
     + ". Open a favourite on Vinted and run a manual Bridge sync to prioritize its full details.";
   const markup = rows.length
     ? '<table class="favourites-grid"><thead><tr><th>Favourite</th><th class="favourite-number">Price</th><th>Seller</th><th>Actions</th>'
-      + '<th>Status</th><th class="favourite-number">Favourites</th><th class="favourite-number">Views</th>'
-      + '<th>Listing age</th><th>Photos</th><th>Brand</th><th>Category</th><th>Size</th><th>Condition</th><th>Colour</th>'
-      + '<th>Material</th><th>Description</th><th>Link</th></tr></thead><tbody>'
+      + '<th>Status</th><th class="favourite-number">Favourites</th><th>Listing age</th><th>Details</th></tr></thead><tbody>'
       + rows.map(row => {
         const metadata = row.metadata || {};
         const url = favouriteHttpUrl(row.url);
         const title = url ? '<a href="' + esc(url) + '" target="_blank" rel="noreferrer">' + esc(row.title) + "</a>" : esc(row.title);
         const photos = (row.image_urls || []).map(favouriteHttpUrl).filter(Boolean);
         const photo = photos[0] ? '<img class="favourite-thumb" loading="lazy" referrerpolicy="no-referrer" src="' + esc(photos[0]) + '" alt="">' : "";
-        const link = url ? '<a class="favourite-url" href="' + esc(url) + '" title="' + esc(url) + '" target="_blank" rel="noreferrer">Open on Vinted</a>' : "—";
+        const fields = favouriteFields(row);
+        const info = Object.entries(fields).filter(([key,value]) =>
+          !["Title","Price","Seller","Status","Favourites","Listing age","Item ID","Description","Photo URLs","URL"].includes(key)
+          && value !== null && value !== undefined && value !== "");
+        const detail = '<details class="favourite-expanded"><summary>' + esc(
+          [metadata.brand,metadata.size,metadata.condition].filter(Boolean).join(" · ") || (row.detail_complete ? "Full item details" : "List data only")
+        ) + '</summary><dl>' + info.map(([key,value])=>'<dt>'+esc(key)+'</dt><dd>'+esc(value)+'</dd>').join("") + '</dl>'
+          + (metadata.description?'<div class="favourite-description">'+esc(metadata.description)+'</div>':"")
+          + (url?'<a class="favourite-url" href="'+esc(url)+'" target="_blank" rel="noreferrer">Open on Vinted</a>':"")
+          + '</details>';
         return '<tr data-favourite-id="' + esc(row.id) + '">'
           + '<td class="favourite-item"><div class="favourite-title">' + photo + '<div class="favourite-title-text"><div class="title">' + title + '</div><div class="sub">'
             + esc(row.external_id || "") + "</div></div></div></td>"
@@ -5245,17 +5254,9 @@ function renderVintedFavourites() {
           + '<button class="btn" type="button" data-favourite-action="download">Download image</button></td>'
           + "<td>" + esc(row.status || "—") + "</td>"
           + '<td class="favourite-number">' + esc(row.favourites ?? "—") + "</td>"
-          + '<td class="favourite-number">' + esc(row.views ?? "—") + "</td>"
           + "<td>" + esc(favouriteAge(row)) + "</td>"
-          + "<td>" + photos.length + (row.detail_complete ? " · Page read" : " · List only") + "</td>"
-          + "<td>" + esc(metadata.brand || "—") + "</td>"
-          + "<td>" + esc(metadata.category || "—") + "</td>"
-          + "<td>" + esc(metadata.size || "—") + "</td>"
-          + "<td>" + esc(metadata.condition || "—") + "</td>"
-          + "<td>" + esc(metadata.color || "—") + "</td>"
-          + "<td>" + esc(metadata.material || "—") + "</td>"
-          + '<td class="favourite-description">' + esc(metadata.description || "—") + "</td>"
-          + "<td>" + link + "</td></tr>";
+          + '<td class="favourite-details">' + detail + '</td></tr>';
+
       }).join("") + "</tbody></table>"
     : '<div class="empty">No matching Vinted favourites. Run a Chrome Bridge sync to import them.</div>';
   replaceStableTable("#favourites-table", markup);
