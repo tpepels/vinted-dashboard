@@ -15,7 +15,11 @@ async function scenario(mode,reason="manual",rememberedOrigin=null,accountId=nul
       status:mode==="loading"?"loading":"complete",
       url:"https://www.vinted.pt/member/42"});
   }
-  const created=[],removed=[],reloaded=[];
+  if(mode==="multiple"||mode==="favourites"){
+    tabs.push({id:10,windowId:1,active:true,status:"complete",url:"https://www.vinted.nl/member/favourites"});
+    if(mode==="multiple")tabs.push({id:11,windowId:1,active:false,status:"complete",url:"https://www.vinted.nl/member/42"});
+  }
+  const created=[],removed=[],reloaded=[],protectedTabs=[];
   let getCalls=0,collections=0,posted=0;
   const chrome={
     runtime:{
@@ -49,6 +53,7 @@ async function scenario(mode,reason="manual",rememberedOrigin=null,accountId=nul
         }
         return tab;
       },
+      async update(id,fields){protectedTabs.push({id,...fields});return tabs.find(t=>t.id===id);},
       async remove(id){
         removed.push(id);
         const index=tabs.findIndex(t=>t.id===id);
@@ -87,7 +92,7 @@ async function scenario(mode,reason="manual",rememberedOrigin=null,accountId=nul
   vm.createContext(ctx);
   vm.runInContext(source,ctx,{filename:"background.js"});
   const result=await ctx.runSync(reason);
-  return {result,created,removed,reloaded,collections,posted,tabs,getCalls,state};
+  return {result,created,removed,reloaded,collections,posted,tabs,getCalls,state,protectedTabs};
 }
 
 (async()=>{
@@ -125,6 +130,18 @@ async function scenario(mode,reason="manual",rememberedOrigin=null,accountId=nul
   assert.equal(existing.removed.length,0);
   assert.equal(existing.reloaded.length,0);
 
+  for(const mode of ["multiple","favourites"]){
+    const isolated=await scenario(mode,"manual","https://www.vinted.nl","42");
+    assert.equal(isolated.result.ok,true);
+    assert.equal(isolated.created.length,1,"Use one owned worker rather than a browsing favourites tab");
+    assert.equal(isolated.created[0].url,"https://www.vinted.nl/member/42");
+    assert.equal(isolated.created[0].active,false);
+    assert.deepEqual(isolated.protectedTabs,[{id:20,autoDiscardable:false}]);
+    assert.deepEqual(isolated.removed,[20]);
+    assert.equal(isolated.reloaded.length,0);
+    assert.equal(isolated.collections,1);
+    assert.equal(isolated.tabs.length,mode==="multiple"?2:1);
+  }
   const loading=await scenario("loading");
   assert.equal(loading.result.ok,true);
   assert(loading.getCalls>0,"Wait for a loading Vinted tab");
