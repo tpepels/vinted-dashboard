@@ -29,9 +29,10 @@ async function scenario(mode) {
   const detailIds=[];
   const diagnosticEvents=[];
   let optionalRequests = 0;
+  const checkpoints=[];
   let currentRequestOptions = null;
 
-  const items = Array.from({ length: mode === "multiPage" ? 202 : ["fast","maximum","maximumPeriodic","maximum429","invalidSpeed"].includes(mode)?100:50 }, (_, index) => ({
+  const items = Array.from({ length: mode === "favouritesInterrupted" ? 3 : mode === "multiPage" ? 202 : ["fast","maximum","maximumPeriodic","maximum429","invalidSpeed"].includes(mode)?100:50 }, (_, index) => ({
     id: String(index + 1),
     title: "Item " + (index + 1),
     price: { amount: "5.00", currency_code: "EUR" },
@@ -63,7 +64,11 @@ async function scenario(mode) {
     clearTimeout() {},
     chrome: {
       runtime: {
-        sendMessage(event) { diagnosticEvents.push(event); return Promise.resolve(); },
+        sendMessage(event) {
+          if(event.type==="bridge-favourites-checkpoint")checkpoints.push(JSON.parse(JSON.stringify(event)));
+          else diagnosticEvents.push(event);
+          return Promise.resolve({ok:true});
+        },
         onMessage: {
           addListener(listener) { listeners.push(listener); },
         },
@@ -117,14 +122,14 @@ async function scenario(mode) {
         if (!mode.startsWith("favourites")) return response(200, {items: [], pagination:{total_entries:0,total_pages:1}});
         const page=Number(url.searchParams.get("page")||1);
         const perPage=Number(url.searchParams.get("per_page")||96);
-        const all=Array.from({length:102},(_,index)=>({
+        const all=Array.from({length:mode==="favouritesInterrupted"?26:102},(_,index)=>({
           id:String(1000+index),title:"Favourite "+index,price:{amount:"35.00",currency_code:"EUR"},
           photos:[{url:"https://images1.vinted.net/t/"+index+".jpg"},{url:"https://images2.vinted.net/t/"+index+".jpg"}],
           description:"Favourite description",user:{login:"other-seller"}
         }));
         if(mode==="favouritesBlocked"&&page===2)return response(429,{});
         return response(200,{items:all.slice((page-1)*perPage,page*perPage),
-          pagination:{total_entries:mode==="favouritesExact"?102:100,total_pages:2}});
+          pagination:{total_entries:mode==="favouritesInterrupted"?0:mode==="favouritesExact"?102:100,total_pages:2}});
       }
       if (/^\/api\/v2\/items\/\d+$/.test(pathname)) {
         throw new Error("Removed item JSON endpoint must not be requested");
@@ -170,11 +175,22 @@ async function scenario(mode) {
       (result) => resolve(result),
     ));
   }
-  const result=await collect();
+  let result;
+  if(mode==="favouritesInterrupted"){
+    const request=(msg)=>new Promise(resolve=>listeners[0](msg,{},resolve));
+    const jobId="checkpoint-regression";
+    const start=await request({type:"collect-vinted-start",reason:"manual",job_id:jobId,recovery_speed:"fast"});
+    assert(start.ok,"Production async collection must start");
+    for(let i=0;i<1000;i++){
+      await new Promise(resolve=>setImmediate(resolve));
+      result=await request({type:"collect-vinted-result",job_id:jobId});
+      if(result.state!=="running")break;
+    }
+  }else result=await collect();
   const firstIds=[...detailIds];
   const second=["page404","unrecognizedPage","cachedComplete","noAge"].includes(mode)?await collect():null;
   return {result,second,firstIds,detailIds,detailRequests,
-    optionalRequests,currentRequestOptions,diagnosticEvents,detailTimes};
+    optionalRequests,currentRequestOptions,diagnosticEvents,detailTimes,checkpoints};
 }
 
 function assert(condition, message) {
@@ -182,6 +198,13 @@ function assert(condition, message) {
 }
 
 (async () => {
+  const interrupted = await scenario("favouritesInterrupted");
+  assert(interrupted.checkpoints[0]?.favourites.length===26 && interrupted.checkpoints[0]?.favourites_reported===0,
+    "Save every returned favourite even when the API reports a contradictory zero");
+  assert(interrupted.checkpoints[0]?.details_only===false,"Initial checkpoint must report the complete observed row count");
+  assert(interrupted.checkpoints.some(x=>x.details_only&&x.favourites.length===1&&x.favourites[0].detail_complete),
+    "Persist each completed favourite detail before the rest of the collection");
+  assert(interrupted.result.ok&&!interrupted.result.snapshot.favourites_complete,"Contradictory zero cannot authorize removals");
   const mismatch = await scenario("favouritesMismatch");
   assert(mismatch.result.ok && mismatch.result.snapshot.favourites.length===102,"102 rows must survive reported count 100");
   assert(mismatch.result.snapshot.favourites_complete===false && mismatch.result.snapshot.favourites_reported===100,"Mismatched snapshot must not retire favourites");
