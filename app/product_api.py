@@ -848,11 +848,60 @@ def inventory(
         return {"items": serialized, "count": len(items)}
 
 
+def _listing_age_fields(listing, extra, now):
+    listed_at = extra.get("listed_at")
+    listed_at_source = (
+        str(extra.get("listed_at_source") or "vinted")
+        if listed_at
+        else None
+    )
+    listed_age_seconds = None
+    age_source = str(extra.get("listed_age_source") or "").strip()
+    raw_age = extra.get("listed_age_seconds")
+    trusted_relative_age = (
+        listing.channel != Channel.VINTED
+        or age_source.startswith("vinted_page")
+    )
+    try:
+        if trusted_relative_age and raw_age not in (None, ""):
+            listed_age_seconds = max(0, int(float(raw_age)))
+            observed_raw = extra.get("listed_age_observed_at")
+            if observed_raw:
+                observed = datetime.fromisoformat(
+                    str(observed_raw).replace("Z", "+00:00")
+                )
+                if observed.tzinfo is None:
+                    observed = observed.replace(tzinfo=timezone.utc)
+                listed_age_seconds += max(
+                    0,
+                    int((now - observed.astimezone(timezone.utc)).total_seconds()),
+                )
+    except (TypeError, ValueError, OverflowError):
+        listed_age_seconds = None
+    return {
+        "listed_at": listed_at,
+        "listed_at_source": listed_at_source,
+        "listed_age_seconds": listed_age_seconds,
+        "age_calculated_at": now.isoformat() if listed_age_seconds is not None else None,
+        "listed_age_source": (
+            age_source
+            if listed_age_seconds is not None and age_source
+            else None
+        ),
+        "listed_age_text": (
+            extra.get("listed_age_text")
+            if listed_age_seconds is not None
+            else None
+        ),
+    }
+
+
 @router.get("/api/app/listings")
 def listings(
     channel: str = "",
-    recover_ages: bool = True,
     context: RequestContext = Depends(require_context),
+    recover_ages: bool = True,
+    age_only: bool = False,
 ):
     """Workspace listing feed with the latest analytics snapshot.
 
@@ -886,15 +935,21 @@ def listings(
             .outerjoin(models.ListingSnapshot, models.ListingSnapshot.id == latest_id)
             .order_by(listing_row.first_seen_at.desc())
         ).all()
+        pending_age_ids = set()
         publication_by_id = recover_publication_evidence(
             session, [listing for listing, _ in rows],
             snapshot_ids={listing.id: snapshot.id if snapshot else None for listing, snapshot in rows},
             include_history=recover_ages,
+            pending_ids=pending_age_ids,
         )
-        age_history_pending = not recover_ages and any(
-            listing.channel == Channel.VINTED and listing.id not in publication_by_id
-            for listing, _ in rows
-        )
+        if age_only:
+            now = datetime.now(timezone.utc)
+            ages = [
+                {"id": str(listing.id), **_listing_age_fields(listing, publication_by_id[listing.id], now)}
+                for listing, _ in rows if listing.id in publication_by_id
+            ]
+            return {"listings": ages, "count": len(ages)}
+        age_history_pending = bool(pending_age_ids)
         linked_item_ids = {
             listing.inventory_item_id
             for listing, _snapshot in rows
@@ -926,35 +981,6 @@ def listings(
             if isinstance(extra.get("bibliographic_enrichment"), dict)
             else {}
         )
-        listed_at = extra.get("listed_at")
-        listed_at_source = (
-            str(extra.get("listed_at_source") or "vinted")
-            if listed_at
-            else None
-        )
-        listed_age_seconds = None
-        age_source = str(extra.get("listed_age_source") or "").strip()
-        raw_age = extra.get("listed_age_seconds")
-        trusted_relative_age = (
-            listing.channel != Channel.VINTED
-            or age_source.startswith("vinted_page")
-        )
-        try:
-            if trusted_relative_age and raw_age not in (None, ""):
-                listed_age_seconds = max(0, int(float(raw_age)))
-                observed_raw = extra.get("listed_age_observed_at")
-                if observed_raw:
-                    observed = datetime.fromisoformat(
-                        str(observed_raw).replace("Z", "+00:00")
-                    )
-                    if observed.tzinfo is None:
-                        observed = observed.replace(tzinfo=timezone.utc)
-                    listed_age_seconds += max(
-                        0,
-                        int((now - observed.astimezone(timezone.utc)).total_seconds()),
-                    )
-        except (TypeError, ValueError, OverflowError):
-            listed_age_seconds = None
         result.append(
             {
                 "id": str(listing.id),
@@ -1004,20 +1030,7 @@ def listings(
                 "currency": listing.currency,
                 "quantity": listing.quantity,
                 "url": listing.url,
-                "listed_at": listed_at,
-                "listed_at_source": listed_at_source,
-                "listed_age_seconds": listed_age_seconds,
-                "age_calculated_at": now.isoformat() if listed_age_seconds is not None else None,
-                "listed_age_source": (
-                    age_source
-                    if listed_age_seconds is not None and age_source
-                    else None
-                ),
-                "listed_age_text": (
-                    extra.get("listed_age_text")
-                    if listed_age_seconds is not None
-                    else None
-                ),
+                **_listing_age_fields(listing, extra, now),
                 "first_seen_at": (
                     listing.first_seen_at.isoformat() if listing.first_seen_at else None
                 ),
@@ -1092,7 +1105,10 @@ def listings(
                 ),
             }
         )
-    return {"listings": result, "count": len(result), "age_history_pending": age_history_pending}
+    response = {"listings": result, "count": len(result)}
+    if not recover_ages:
+        response["age_history_pending"] = age_history_pending
+    return response
 
 
 @router.get("/api/app/vinted-favourites")
