@@ -2538,31 +2538,31 @@ main > header .eyebrow{color:#436e65}
 
 /* Shared disclosures: a visible action with native keyboard/touch behaviour.
    Keep the complete summary clickable, including its text and description. */
-:is(#shell,#reseller-dialog,#item-marketplaces-panel) details>summary{
+:is(#shell,#reseller-dialog,#item-marketplaces-panel) details:not([data-native-summary])>summary{
   position:relative;cursor:pointer;list-style:none!important;
   min-height:42px;padding:10px 90px 10px 12px!important;
   border:1px solid var(--line);border-radius:8px;
   background:var(--card);color:var(--ink);font-weight:650;
   line-height:1.5;overflow-wrap:anywhere;box-sizing:border-box;
 }
-:is(#shell,#reseller-dialog,#item-marketplaces-panel) details>summary::-webkit-details-marker{display:none!important}
-:is(#shell,#reseller-dialog,#item-marketplaces-panel) details>summary::marker{content:""}
-:is(#shell,#reseller-dialog,#item-marketplaces-panel) details>summary::before{content:none!important}
-:is(#shell,#reseller-dialog,#item-marketplaces-panel) details>summary::after{
-  content:"Show + "!important;position:absolute;right:9px;top:50%;
+:is(#shell,#reseller-dialog,#item-marketplaces-panel) details:not([data-native-summary])>summary::-webkit-details-marker{display:none!important}
+:is(#shell,#reseller-dialog,#item-marketplaces-panel) details:not([data-native-summary])>summary::marker{content:""}
+:is(#shell,#reseller-dialog,#item-marketplaces-panel) details:not([data-native-summary])>summary::before{content:none!important}
+:is(#shell,#reseller-dialog,#item-marketplaces-panel) details:not([data-native-summary])>summary::after{
+  content:"Show +"!important;position:absolute;right:9px;top:50%;
   transform:translateY(-50%);display:flex;align-items:center;justify-content:center;
   min-width:64px;min-height:28px;padding:3px 7px;border-radius:6px;
-  border:1px solid var(--accent);background:var(--soft);color:var(--accent-strong,var(--accent));
+  border:1px solid var(--accent);background:var(--soft);color:var(--accent-strong,var(--accent))!important;
   font-size:12px!important;font-weight:700;line-height:1.2!important;white-space:nowrap;
 }
-:is(#shell,#reseller-dialog,#item-marketplaces-panel) details[open]>summary::after{content:"Hide −"!important}
-:is(#shell,#reseller-dialog,#item-marketplaces-panel) details>summary:hover{
+:is(#shell,#reseller-dialog,#item-marketplaces-panel) details[open]:not([data-native-summary])>summary::after{content:"Hide −"!important}
+:is(#shell,#reseller-dialog,#item-marketplaces-panel) details:not([data-native-summary])>summary:hover{
   border-color:var(--accent);background:var(--soft);
 }
-:is(#shell,#reseller-dialog,#item-marketplaces-panel) details>summary:focus-visible{
+:is(#shell,#reseller-dialog,#item-marketplaces-panel) details:not([data-native-summary])>summary:focus-visible{
   outline:3px solid var(--accent);outline-offset:2px;
 }
-:is(#shell,#reseller-dialog,#item-marketplaces-panel) details[open]>summary{
+:is(#shell,#reseller-dialog,#item-marketplaces-panel) details[open]:not([data-native-summary])>summary{
   margin-bottom:10px;
 }
 #connections .marketplace-directory{overflow:hidden;padding:0}
