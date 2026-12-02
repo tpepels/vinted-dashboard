@@ -325,7 +325,7 @@ def merge_inventory_items(
     target.attributes = attrs
 
     # Preserve reseller records and local preparation state.
-     for record in domain_records(session,workspace_id,["expense","restoration","photo"],source_ids):
+    for record in domain_records(session,workspace_id,["expense","restoration","photo"],source_ids):
         if record.kind == "expense" and record.data.get("scope") not in {"item", "acquisition"}:
             continue
         record.subject_id = target.id

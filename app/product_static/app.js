@@ -5788,8 +5788,8 @@ $("#favourites-photos").onclick = async () => {
 };
 
 async function loadAcquisitionCosts(){
-  state.purchaseCostSuggestions=await api("/api/app/purchase-cost-suggestions");
-  renderPurchaseCostSuggestions();
+  // Cost history and suggested purchases share the existing sales data.
+  await sales();
 }
 async function sales() {
    // Revenue must display even if order rows or optional cost suggestions fail.

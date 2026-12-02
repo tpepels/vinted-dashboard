@@ -146,7 +146,9 @@ const browserTest=String.raw`
     document.querySelector('.nav[data-view="sales"]').click();
     await sleep(200);
     result.salesRevenue=document.querySelector("#sales-lifetime-metrics").textContent;
-    document.querySelector('[data-workspace-tabs="sales"] [data-workspace-tab="costs"]').click();
+    document.querySelector('.nav[data-view="finance"]').click();
+    await sleep(80);
+    document.querySelector('[data-workspace-tabs="finance"] [data-workspace-tab="costs"]').click();
     await sleep(80);
     result.backfillFormVisible=!document.querySelector("#sales-costs-panel").classList.contains("hidden");
     // No hard-coded purchase-cost preset; owner supplies the amount explicitly.
