@@ -374,3 +374,45 @@ def test_checkpoint_and_collection_start_obey_billing_write_lock(monkeypatch):
     assert client.post("/api/extension/collection-start", headers=auth).status_code == 402
     assert client.post("/api/extension/favourites-checkpoint", headers=auth,
                        json={"favourites": [_favourite()]}).status_code == 402
+
+
+def test_photo_only_sheet_preserves_every_saved_photo_in_order(monkeypatch):
+    import io
+    from PIL import Image
+    from app import vinted_favourites as exports
+
+    urls = [f"https://images1.vinted.net/t/photo-{i}.webp" for i in range(7)]
+    colours = [(220, 10, 10), (10, 220, 10), (10, 10, 220), (220, 220, 10),
+               (220, 10, 220), (10, 220, 220), (80, 90, 100)]
+    seen = []
+    def fetch(url):
+        seen.append(url)
+        index = urls.index(url)
+        return Image.new("RGB", (200, 400) if index % 2 else (400, 200), colours[index])
+    monkeypatch.setattr(exports, "download_photo", fetch)
+    monkeypatch.setattr(exports, "item_lines", lambda *_: (_ for _ in ()).throw(
+        AssertionError("PNG must not render item descriptions")))
+    data, available, total = exports.export_png({
+        "title": "This description must not be rasterized", "image_urls": urls + [urls[0]]
+    })
+    assert available == total == 7
+    assert sorted(seen) == sorted(urls)
+    sheet = Image.open(io.BytesIO(data))
+    assert sheet.size == (1848, 1848)
+    for i, colour in enumerate(colours):
+        assert sheet.getpixel((312 + i % 3 * 612, 312 + i // 3 * 612)) == colour
+    assert sheet.getpixel((12, 12)) == (255, 255, 255), "Landscape photo must not be cropped"
+
+    monkeypatch.setattr(exports, "download_photo", lambda url: None if url == urls[1] else fetch(url))
+    partial, available, total = exports.export_png({"image_urls": urls[:3]})
+    assert (available, total) == (2, 3)
+    sheet = Image.open(io.BytesIO(partial))
+    assert sheet.getpixel((312, 312)) == colours[0]
+    assert sheet.getpixel((924, 312)) == (240, 242, 244)
+    assert sheet.getpixel((1536, 312)) == colours[2]
+    single, available, total = exports.export_png({"image_urls": urls[:1]})
+    assert (available, total) == (1, 1)
+    assert Image.open(io.BytesIO(single)).size == (624, 624)
+    empty, available, total = exports.export_png({"image_urls": []})
+    assert (available, total) == (0, 0)
+    assert Image.open(io.BytesIO(empty)).size == (624, 624)
