@@ -59,16 +59,12 @@ per-market physical-stock reference counts.
 
 ## Current limitations driving the roadmap
 
-1. **BIBLIO**: full listing FTP export, delta updates, photo retry and sold
-   record closure exist. It cannot automatically fetch BIBLIO inventory/orders
-   or verify BIBLIO's final image count. Manual inventory import and
-   remote-listing comparison exist; photo processing still needs seller UI.
-2. **eBay**: active inventory import and `EndItem` are implemented. eBay
+1. **eBay**: active inventory import and `EndItem` are implemented. eBay
    **order import, new listing publishing, price/quantity update** are not.
    The legacy broad `FETCH_ORDERS` flag was incorrect and is now removed.
-3. **Etsy**: OAuth, active listings and receipt/order reads exist. Remote
+2. **Etsy**: OAuth, active listings and receipt/order reads exist. Remote
    create/edit/end operations are not implemented.
-4. **WooCommerce / Shopify / Wix**: remote create, inventory and order
+3. **WooCommerce / Shopify / Wix**: remote create, inventory and order
    reads exist. WooCommerce and Shopify have explicit, limited stock and price
    changes; WooCommerce additionally has selected content updates. WooCommerce
    simple products and Shopify products with exactly one linked variant offer
@@ -76,11 +72,11 @@ per-market physical-stock reference counts.
    closure path runs automatically on sale import. Multi-variant Shopify
    products, WooCommerce variations and Wix closure remain manual.
    Photo upload during creation does not prove later media synchronization.
-5. **BigCommerce / Squarespace**: read products and orders. Publishing and
+4. **BigCommerce / Squarespace**: read products and orders. Publishing and
    updates are not wired through cross-listing.
-6. **Depop**: import code exists, but partner access must be granted by
+5. **Depop**: import code exists, but partner access must be granted by
    Depop; do not describe this as generally usable.
-7. **Vinted**: paired Chrome source of listings and order signals. Automated
+6. **Vinted**: paired Chrome source of listings and order signals. Automated
    write/close operations are intentionally not offered.
 
 ## Verification process for each marketplace
@@ -157,8 +153,6 @@ queued -> running -> succeeded             (read-only marketplace snapshot)
                   -> attention             (remote write outcome uncertain)
 ```
 
-BIBLIO inventory FTP transfers, updates, photo uploads and delete uploads are
-**not** marked remotely verified. The target marketplace must process them.
 Successful storefront creates similarly await independent readback.
 `succeeded` on an import operation means the remote read and local
 snapshot completed, not that every listed product is for sale.
@@ -167,15 +161,11 @@ snapshot completed, not that every listed product is for sale.
 
 - **Sync/import**: eBay, Etsy, WooCommerce, Shopify, BigCommerce,
   Squarespace, Wix and Depop reuse their existing supported server workers.
-- **BIBLIO**: incremental/full inventory sync, queued listing publishes,
-  photo-only upload and targeted retries are all tracked as operations.
-  A scheduled delayed photo pickup can be promoted to immediate user retry;
-  no second FTP job is created for the same target.
 - **Other publishers**: WooCommerce, Shopify and Wix retain synchronous
   preflight/preview/remote create behavior but first reserve a durable
   publish operation. An ambiguous result blocks another create until the
   operator verifies remote state. This protects against duplicate listings.
-- **Sold-out closing**: supported eBay and BIBLIO close workers are tracked;
+- **Sold-out closing**: supported eBay close workers are tracked;
   a failed audited remote close does not auto-retry, because the previous
   request may already have reached the marketplace. Existing manual and
   legacy untracked actions remain supported.
@@ -184,26 +174,20 @@ snapshot completed, not that every listed product is for sale.
   BigCommerce, Squarespace, Wix and Depop). A retry reuses its audit record
   and queues one new `BackgroundJob`. Custom job payloads, unknown handlers
   and marketplace writes are not generically retryable.
-- **BIBLIO / photos**: an uncertain FTP upload cannot be replayed using the
-  generic activity-history Retry control. The operator must first inspect
-  BIBLIO's listing or seller export. Book photo recovery uses the dedicated
-  per-book inspection and selective resend controls, which validate the
-  current listing and source photos before creating a new job.
 - **Isolation**: operation IDs, listing targets, workspace IDs and retries
   are checked server-side. Payloads deliberately exclude connector secrets.
 
 The dashboard exposes operation history under
 **Connections → Marketplace operations**, and an API:
 
-- `GET /api/app/marketplace-operations?channel=biblio&limit=60`
+- `GET /api/app/marketplace-operations?channel=ebay&limit=60`
 - `GET /api/app/marketplace-operations/{operation_id}`
 - `POST /api/app/marketplace-operations/{operation_id}/retry`
 
 ### Deliberate limitations
 
 This engine does **not** invent missing remote publish/edit/close
-capabilities. There is not yet a generic remote readback verifier for BIBLIO
-FTP photographs or deletion records, and there is no legitimate way to
+capabilities. There is no legitimate way to
 recover automatically from a storefront create where the marketplace may
 have succeeded but the local process lost its acknowledgement. Such
 operations require explicit remote reconciliation. Detailed per-item
@@ -245,9 +229,7 @@ a timed-out write, changes physical stock, or updates a remote product.
 The original requested stock count, currency/price, content fields or intended
 draft status, plus the exact target record identity, are now captured *before*
 supported remote writes. Older operations missing those immutable snapshots
-cannot be retroactively certified. Existing BIBLIO seller-export comparison
-remains the appropriate evidence for FTP processing. An FTP receipt alone
-cannot establish which books or photos BIBLIO has published.
+cannot be retroactively certified.
 
 Reconciliation updates only the operation audit record. Physical stock,
 marketplace listing metadata, sale actions and remote listings are not silently
@@ -263,11 +245,6 @@ dashboard data and independent remote verification.
 
 - A failed read-only import offers **Retry read-only import**. This does not
   publish, edit stock, change prices or resend photographs.
-- A BIBLIO photo problem opens **Fix photos for one book**, where the user
-  checks per-file transfer receipts and explicitly selects recovery.
-- Other BIBLIO transfer uncertainty opens the **BIBLIO seller inventory
-  comparison**, a read-only file comparison. It never automatically repeats a
-  potentially accepted FTP upload.
 - An ambiguous publish, update or close remains **manual review**. The
   dashboard does not infer remote success from a timeout or transport receipt.
 - Item-level marketplace history uses the same recovery guidance rather than
@@ -276,47 +253,6 @@ dashboard data and independent remote verification.
 These UI pathways do not constitute live marketplace certification. All
 remote writes remain explicit and are verified only to the extent the
 underlying adapter supports readback.
-
-## Phase 4: BIBLIO selective photo recovery and verified inventory boundary
-
-The BIBLIO uploader now maintains **per-file FTP transfer receipts** on each
-BIBLIO listing: a SHA-256 digest of the original image URL and its exact BIBLIO
-filename (including its Book ID and image index). These receipts are evidence
-of a successful `STOR` response **only**. They are not proof that BIBLIO's
-image processing or public site has displayed the photo.
-
-**Photo repair choices** under Connections → BIBLIO → Fix photos for one book:
-
-- **Check this book's photos** displays source counts, the last transfer
-  summary, each filename and whether that precise filename/source pair has a
-  successful FTP receipt.
-- **Retry failed photo files** is offered when the latest photo state includes
-  an error, some files have receipts, and others have no receipts. It resends
-  only unconfirmed files, preserving their original indices and filenames.
-  This is a transport-recovery operation, not a remote publication verifier.
-- **Resend all photos for this book** deliberately ignores existing file
-  receipts. Use it if the BIBLIO website shows missing photos even though all
-  transfers succeeded or if there are no reliable individual receipts.
-- **New books** still receive a delayed complete photo follow-up if images
-  were first transferred before BIBLIO had indexed the listing. That first
-  transfer intentionally does not create skippable per-file receipts, so a
-  delayed retry cannot incorrectly omit photos that BIBLIO never attached.
-
-The targeted retry endpoint accepts `failed_only: true` when available.
-It returns HTTP 409 if an incomplete batch cannot be identified safely.
-The default `failed_only: false` preserves the existing all-photos retry.
-A scheduled retry for the same listing may be promoted to an immediate user
-request without queuing duplicate FTP jobs.
-
-Upload logs and operation records include `photos_skipped` when receipts
-allowed files to be omitted. The existing full BIBLIO catalogue and
-all-photos recovery commands remain explicit and guarded.
-
-**Still blocked externally:** automatic BIBLIO order retrieval depends on
-the private Bulk Order Management integration and seller authorization.
-FTP inventory/photograph delivery cannot establish remote publication or
-order state. These are not advertised as completed capabilities.
-
 
 ## Phase 5: multi-sale stock and destructive closure safety
 
@@ -343,7 +279,7 @@ during the call, it is likewise flagged for manual reopening.
 **Not yet implemented:** automatic per-channel stock adjustments/reservations
 on APIs without existing write adapters, automatic remote reopening and
 marketplace event ordering guarantees. These remain guarded/manual until
-supported, and no BIBLIO FTP acknowledgement is called publication proof.
+supported.
 
 
 ## Phase 6: hosted-store update adapter, first supported slice

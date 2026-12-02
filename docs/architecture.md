@@ -34,11 +34,10 @@ data. The old file is read-only migration input:
 
 `app.connectors.hosted` owns connector transport and workspace synchronization.
 Encrypted workspace credentials are preferred. For self-hosted compatibility,
-BIBLIO/eBay environment credentials may be used only by the bootstrap personal
+eBay environment credentials may be used only by the bootstrap personal
 workspace and still write into the workspace database.
 
 Pure file-format logic should not depend on persistence or transport.
-`app.connectors.biblio_format` is the current example.
 
 ## Chrome bridge
 

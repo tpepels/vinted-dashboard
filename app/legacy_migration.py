@@ -257,7 +257,8 @@ def _backfill_channel_items(
         SELECT source, source_id, sku, isbn, title, author, description, status,
                quantity, price_cents, currency, url, first_seen_at, last_seen_at
         FROM channel_items
-        WHERE lower(source) != 'biblio'
+        WHERE lower(source) IN ('vinted', 'ebay', 'etsy', 'woocommerce', 'shopify',
+            'bigcommerce', 'squarespace', 'wix', 'depop', 'vestiaire', 'csv', 'excel', 'manual')
         ORDER BY source, source_id
         """
     ).fetchall()
@@ -418,7 +419,7 @@ def _backfill_channel_sync_runs(
     ).fetchall()
     for row in rows:
         channel = row["source"]
-        if channel.lower() == "biblio":
+        if channel.lower() not in KNOWN_CHANNELS:
             continue
         started_at = _epoch_to_dt(row["synced_at"])
         if started_at is None:

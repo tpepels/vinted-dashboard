@@ -10,7 +10,7 @@ of the entire application or live seller account.
 - **After:** PR #96, `ux/marketplaces-evidence-first`
 - **Fixture:** one physical book with two available copies; WooCommerce,
   Shopify and Wix have mismatched remote quantity (5 vs local 2) and price
-  (€8.50 vs €11.25); BIBLIO has a remote comparison discrepancy.
+  (€8.50 vs €11.25).
 - **Method:** execute the actual before/after `renderItemMarketplacePanel`
   functions in isolated Node VM contexts using identical inputs; count
   initially visible buttons, all existing buttons and text paragraphs while

@@ -46,7 +46,7 @@ bash scripts/upgrade.sh --compose-dir ~/media-stack
 
 The script takes a pre-migration SQLite backup automatically and runs
 post-upgrade migration/backfill/worker checks. Add `--live-connectors` to
-also test BIBLIO FTP login and read current eBay seller inventory.
+also read current eBay seller inventory.
 
 Backup/restore procedures are in `docs/backup-restore.md`.
 
@@ -124,9 +124,7 @@ owner and keeps the migrated historical inventory instead of starting empty.
 - Vinted: paired Chrome bridge, workspace-scoped inventory/orders/history.
 - CSV/TSV/XLSX: workspace-scoped import/export, including channel-specific
   exports.
-- BIBLIO: workspace-scoped initial inventory import plus FTP test and
-  inventory/delete synchronization.
 - eBay: workspace-scoped active seller inventory synchronization.
 - The migrated personal/bootstrap workspace can keep using its existing
-  environment-backed BIBLIO/eBay setup when no workspace credential has been
+  environment-backed eBay setup when no workspace credential has been
   saved.

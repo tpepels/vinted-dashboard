@@ -16,7 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import models
-from app.constants import BillingStatus, Channel, ChannelAccountStatus, MembershipRole
+from app.constants import BillingStatus, Channel, ChannelAccountStatus, MembershipRole, KNOWN_CHANNELS
 
 #: Bootstrap workspace reused by single-user/self-hosted installations and
 #: by one-way migration imports. Multi-tenant deployments may use it only for
@@ -95,6 +95,8 @@ def get_or_create_channel_account(
     """Returns ``(account, created)``. ``cache`` is an in/out per-call cache
     (keyed by channel) so a caller processing many rows for the same channel
     only hits the database once."""
+    if channel not in KNOWN_CHANNELS:
+        raise ValueError(f"Unsupported channel: {channel}")
     cached = cache.get(channel)
     if cached is not None:
         return cached, False
