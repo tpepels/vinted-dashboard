@@ -2655,3 +2655,11 @@ main > header .eyebrow{color:#436e65}
   .reseller-dialog-header{padding:10px 12px}
   .reseller-dialog-header .btn{flex:none}
 }
+
+/* Packing details use the same compact information hierarchy as workflow cards. */
+.shipping-contents{padding:10px 0;border-bottom:1px solid var(--border);margin-bottom:10px}
+.shipping-contents h4{margin:0 0 6px;font-size:13px}
+.shipping-contents ul{list-style:none;padding:0;margin:0;display:grid;gap:6px}
+.shipping-contents li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 12px;min-width:0}
+.shipping-contents li strong{font-weight:600;overflow-wrap:anywhere}
+.shipping-contents li span{color:var(--muted);font-size:12px;overflow-wrap:anywhere}
