@@ -274,11 +274,10 @@ def merge_inventory_items(
         sources.append(source)
 
     # A stock merge must not orphan restoration, expense or sourcing records.
-    from app.product_models import ResellerRecord, SellerWorkflowState
-    repairs = session.execute(select(ResellerRecord).where(
-        ResellerRecord.workspace_id == workspace_id, ResellerRecord.kind == "restoration",
-        ResellerRecord.subject_id.in_([target.id, *source_ids]),
-    )).scalars().all()
+    from app.product_models import SellerWorkflowState
+    from app.reseller_repository import records as domain_records
+    from app.reseller_models import SourcingAssessment
+    repairs = domain_records(session,workspace_id,["restoration"],[target.id,*source_ids])
     if len(repairs) > 1:
         raise ValueError("Both stock records have restoration histories; resolve them before merging")
     if repairs and target.category != "bag":
@@ -326,24 +325,16 @@ def merge_inventory_items(
     target.attributes = attrs
 
     # Preserve reseller records and local preparation state.
-    source_keys = {str(i) for i in source_ids}
-    for record in session.execute(select(ResellerRecord).where(
-        ResellerRecord.workspace_id == workspace_id,
-        ResellerRecord.kind.in_(["expense", "restoration", "photo"]),
-        ResellerRecord.subject_id.in_(source_ids),
-    )).scalars():
+     for record in domain_records(session,workspace_id,["expense","restoration","photo"],source_ids):
         if record.kind == "expense" and record.data.get("scope") not in {"item", "acquisition"}:
             continue
         record.subject_id = target.id
         if record.kind == "expense":
             record.data = {**record.data, "subject_id": str(target.id)}
-        elif record.kind == "restoration":
-            record.record_key = str(target.id)
-    for record in session.execute(select(ResellerRecord).where(
-        ResellerRecord.workspace_id == workspace_id, ResellerRecord.kind == "source",
+    for record in session.execute(select(SourcingAssessment).where(
+        SourcingAssessment.workspace_id == workspace_id, SourcingAssessment.inventory_id.in_(source_ids),
     )).scalars():
-        if record.data.get("inventory_id") in source_keys:
-            record.data = {**record.data, "inventory_id": str(target.id)}
+        record.inventory_id=target.id
     target_state = session.get(SellerWorkflowState, (workspace_id, "prep:" + str(target.id)))
     for source in sources:
         old = session.get(SellerWorkflowState, (workspace_id, "prep:" + str(source.id)))

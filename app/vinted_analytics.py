@@ -23,7 +23,7 @@ from app.stock_policy import sale_counts_as_sold
 from app.sale_costs import sale_acquisition_cost
 from app.vinted_publication import recover_publication_evidence
 from app.listing_performance import recommendation, comparable_key, recorded_comparables, price_floor
-from app.product_models import ResellerRecord
+from app.reseller_repository import records as domain_records
 
 
 @dataclass(frozen=True)
@@ -312,9 +312,7 @@ def build_vinted_analytics(
         else {}
     )
 
-    records = session.execute(select(ResellerRecord).where(
-        ResellerRecord.workspace_id == workspace_id, ResellerRecord.kind.in_(["expense", "source"])
-    )).scalars().all()
+    records = domain_records(session,workspace_id,["expense","source"])
     expenses_by_item = {}
     source_records = [r for r in records if r.kind == "source"]
     sources = [r.data for r in source_records]

@@ -22,7 +22,9 @@ from app import db, models
 from app.auth import RequestContext, require_context, require_write_context
 from app.book_costs import effective_item_cost
 from app.constants import KNOWN_ITEM_CATEGORIES
-from app.product_models import ResellerRecord, SellerWorkflowState
+from app.product_models import SellerWorkflowState
+from app.reseller_models import RestorationPhoto, SourcingAssessment, ExpenseRecord, SaleFinancialReview
+from app.reseller_repository import MODELS, records as domain_records, get_record, find_key, write_payload
 from app.reseller_economics import calculate_deal, bundle_totals, cost_allocation, group_finance, sale_financial_inputs, review_matches
 from app.seller_workflows import states_for, preparation_stage, validate_preparation_stage
 from app.sale_costs import sale_acquisition_cost, sale_book_quantity
@@ -184,10 +186,13 @@ def _owned(session, model, identity, workspace_id):
 
 
 def _records(session, workspace_id, kinds, subject=None):
-    stmt = select(ResellerRecord).where(ResellerRecord.workspace_id == workspace_id, ResellerRecord.kind.in_(kinds))
-    if subject is not None:
-        stmt = stmt.where(ResellerRecord.subject_id == subject)
-    return session.execute(stmt.order_by(ResellerRecord.updated_at.desc())).scalars().all()
+    return domain_records(session,workspace_id,kinds,[subject] if subject is not None else None)
+
+
+def _owned_record(session,workspace_id,identity,kinds=None):
+    row=get_record(session,workspace_id,identity,kinds)
+    if row is None:raise HTTPException(404,"Record not found")
+    return row
 
 
 def _serialize(row):
@@ -197,20 +202,15 @@ def _serialize(row):
 
 def _save(session, workspace_id, kind, data, *, record_id=None, subject=None, key=None):
     if record_id:
-        row = _owned(session, ResellerRecord, record_id, workspace_id)
-        if row.kind != kind:
-            raise HTTPException(404, "Record not found")
+        row = _owned_record(session,workspace_id,record_id,[kind])
     elif key:
-        row = session.execute(select(ResellerRecord).where(ResellerRecord.workspace_id == workspace_id,
-            ResellerRecord.kind == kind, ResellerRecord.record_key == key)).scalar_one_or_none()
+        row = find_key(session,workspace_id,kind,key)
     else:
         row = None
     if row is None:
-        row = ResellerRecord(workspace_id=workspace_id,kind=kind,subject_id=subject,record_key=key)
+        row = MODELS[kind](workspace_id=workspace_id)
         session.add(row)
-    row.data = data
-    row.subject_id = subject
-    row.record_key = key
+    write_payload(row,kind,data,subject,key)
     row.updated_at = _now()
     session.flush()
     return row
@@ -312,7 +312,7 @@ def save_source(payload: SourceInput, record_id: uuid.UUID | None = None, contex
     for comp in payload.comparables: _safe_url(comp.url)
     with db.session_scope() as session:
         _lock(session,context.workspace.id)
-        previous=_owned(session,ResellerRecord,record_id,context.workspace.id) if record_id else None
+        previous=_owned_record(session,context.workspace.id,record_id,["source"]) if record_id else None
         if previous and previous.kind!="source": raise HTTPException(404,"Record not found")
         if previous and previous.data.get("inventory_id"):
             raise HTTPException(409,"This candidate has already been purchased")
@@ -321,8 +321,7 @@ def save_source(payload: SourceInput, record_id: uuid.UUID | None = None, contex
         if payload.favourite_id:
             _owned(session,models.VintedFavourite,payload.favourite_id,context.workspace.id)
             if previous is None:
-                existing=session.execute(select(ResellerRecord).where(ResellerRecord.workspace_id==context.workspace.id,
-                    ResellerRecord.kind=="source",ResellerRecord.record_key==str(payload.favourite_id))).scalar_one_or_none()
+                existing=find_key(session,context.workspace.id,"source",str(payload.favourite_id))
                 if existing and existing.data.get("inventory_id"):
                     raise HTTPException(409,"This favourite was already purchased")
         if previous and previous.subject_id!=payload.favourite_id: raise HTTPException(422,"The linked favourite cannot change")
@@ -336,7 +335,7 @@ def convert_source(record_id: uuid.UUID,payload: PurchaseInput,context: RequestC
     with db.session_scope() as session:
         ws=context.workspace.id
         _lock(session,ws)
-        row=_owned(session,ResellerRecord,record_id,ws)
+        row=_owned_record(session,ws,record_id,["source"])
         if row.kind!="source": raise HTTPException(404,"Candidate not found")
         if row.data.get("inventory_id"): return {"inventory_id":row.data["inventory_id"],"already_recorded":True}
         if payload.date>_now().date():raise HTTPException(422,"Purchase date cannot be in the future")
@@ -401,8 +400,8 @@ def item_tools(item_id: uuid.UUID,context: RequestContext = Depends(require_cont
     with db.session_scope() as session:
         item=_owned(session,models.InventoryItem,item_id,context.workspace.id)
         rows=_records(session,context.workspace.id,["restoration","expense"],item.id)
-        photos=session.execute(select(ResellerRecord.id,ResellerRecord.created_at,ResellerRecord.record_key).where(
-            ResellerRecord.workspace_id==context.workspace.id,ResellerRecord.kind=="photo",ResellerRecord.subject_id==item.id)).all()
+        photos=session.execute(select(RestorationPhoto.id,RestorationPhoto.created_at,RestorationPhoto.label,RestorationPhoto.phase,RestorationPhoto.task_id).where(
+            RestorationPhoto.workspace_id==context.workspace.id,RestorationPhoto.item_id==item.id)).all()
         expenses=[_serialize(row) for row in rows if row.kind=="expense" and row.data["scope"] in {"item","acquisition"}]
         item_expenses=[e for e in expenses if e["scope"]=="item"]
         extras,minutes=_unit_extras(item,item_expenses)
@@ -413,7 +412,7 @@ def item_tools(item_id: uuid.UUID,context: RequestContext = Depends(require_cont
         return {"item":{"id":str(item.id),"title":item.title,"sku":item.sku,"category":item.category,
             "currency":item.currency or "EUR","cost_cents":cost,"quantity":item.quantity,"attributes":item.attributes},
             "restoration":restore,"expenses":expenses,"extra_unit_cents":extras,"minutes_per_unit":minutes,
-            "photos":[{"id":str(p.id),"date":p.created_at.isoformat(),"label":p.record_key or ""} for p in photos]}
+            "photos":[{"id":str(p.id),"date":p.created_at.isoformat(),"label":p.label,"phase":p.phase,"task_id":p.task_id} for p in photos]}
 
 
 @router.put("/items/{item_id}/restoration")
@@ -454,7 +453,7 @@ async def add_photo(item_id:uuid.UUID,photo:UploadFile=File(...),context:Request
         _lock(session,ws)
         item=_owned(session,models.InventoryItem,item_id,ws)
         if item.category!="bag": raise HTTPException(422,"Defect photos are available for bags")
-        count=len(session.execute(select(ResellerRecord.id).where(ResellerRecord.workspace_id==ws,ResellerRecord.kind=="photo",ResellerRecord.subject_id==item.id)).all())
+        count=len(session.execute(select(RestorationPhoto.id).where(RestorationPhoto.workspace_id==ws,RestorationPhoto.item_id==item.id)).all())
         if count>=20: raise HTTPException(422,"Maximum 20 defect photos per bag")
         row=_save(session,ws,"photo",{"jpeg":base64.b64encode(out.getvalue()).decode()},subject=item.id)
         return {"id":str(row.id)}
@@ -463,10 +462,10 @@ async def add_photo(item_id:uuid.UUID,photo:UploadFile=File(...),context:Request
 @router.get("/photos/{record_id}")
 def get_photo(record_id:uuid.UUID,context:RequestContext=Depends(require_context)):
     with db.session_scope() as session:
-        row=_owned(session,ResellerRecord,record_id,context.workspace.id)
+        row=_owned_record(session,context.workspace.id,record_id,["photo"])
         if row.kind!="photo": raise HTTPException(404,"Photo not found")
         _owned(session,models.InventoryItem,row.subject_id,context.workspace.id)
-        return Response(base64.b64decode(row.data["jpeg"]),media_type="image/jpeg",headers={"Cache-Control":"private, no-store"})
+        return Response(row.image,media_type="image/jpeg",headers={"Cache-Control":"private, no-store"})
 
 
 @router.post("/expenses")
@@ -489,7 +488,7 @@ def save_expense(payload:ExpenseInput,record_id:uuid.UUID|None=None,context:Requ
                     models.Sale.inventory_item_id==payload.subject_id,models.Sale.direction=="buy")).first()
                 if linked_purchase:raise HTTPException(409,"A marketplace purchase is already linked to this stock item")
         if record_id:
-            existing=_owned(session,ResellerRecord,record_id,ws)
+            existing=_owned_record(session,ws,record_id,["expense"])
             if existing.kind!="expense":raise HTTPException(404,"Expense not found")
             if existing.record_key:raise HTTPException(409,"Purchase cash entries are linked to their source record")
             if existing.subject_id!=payload.subject_id or existing.data["scope"]!=payload.scope:raise HTTPException(422,"Expense scope cannot change")
@@ -500,7 +499,7 @@ def save_expense(payload:ExpenseInput,record_id:uuid.UUID|None=None,context:Requ
         elif payload.scope=="item":
             related=session.execute(select(models.Sale.id).where(models.Sale.workspace_id==ws,models.Sale.inventory_item_id==payload.subject_id)).scalars().all()
             if related:
-                for review in session.execute(select(ResellerRecord).where(ResellerRecord.workspace_id==ws,ResellerRecord.kind=="sale_review",ResellerRecord.subject_id.in_(related))).scalars():review.data={**review.data,"complete":False}
+                for review in domain_records(session,ws,["sale_review"],related):review.data={**review.data,"complete":False}
         return _serialize(row)
 
 
@@ -563,7 +562,7 @@ def save_budget(payload:BudgetInput,context:RequestContext=Depends(require_write
 def delete_record(record_id:uuid.UUID,context:RequestContext=Depends(require_write_context)):
     with db.session_scope() as session:
         ws=context.workspace.id;_lock(session,ws)
-        row=_owned(session,ResellerRecord,record_id,ws)
+        row=_owned_record(session,ws,record_id)
         if row.kind not in {"expense","source","catalog","photo","budget"}: raise HTTPException(422,"Record cannot be deleted")
         if row.kind=="source" and row.data.get("inventory_id") or row.kind=="expense" and row.record_key:
             raise HTTPException(409,"This record belongs to a recorded purchase")
@@ -572,8 +571,7 @@ def delete_record(record_id:uuid.UUID,context:RequestContext=Depends(require_wri
             related=[row.subject_id] if scope=="sale" else session.execute(select(models.Sale.id).where(
                 models.Sale.workspace_id==ws,models.Sale.inventory_item_id==row.subject_id)).scalars().all() if scope=="item" else []
             if related:
-                for review in session.execute(select(ResellerRecord).where(ResellerRecord.workspace_id==ws,
-                    ResellerRecord.kind=="sale_review",ResellerRecord.subject_id.in_(related))).scalars():
+                for review in domain_records(session,ws,["sale_review"],related):
                     review.data={**review.data,"complete":False}
         session.delete(row)
         return {"ok":True}

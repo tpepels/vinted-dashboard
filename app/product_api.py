@@ -40,7 +40,8 @@ from app.marketplace_operations import (
 )
 from app.product_models import MarketplaceOperation, CrossChannelAction, ListingIntervention
 from app.listing_performance import change_history
-from app.product_models import SellerWorkflowState, ResellerRecord
+from app.product_models import SellerWorkflowState
+from app.reseller_models import RestorationRecord, SourcingAssessment
 from app.seller_workflows import states_for, shipping_rows, preparation_rows, operational_tasks, visible_tasks, validate_preparation_stage
 
 from app.auth import (
@@ -4705,9 +4706,8 @@ def update_seller_workflow(kind: str, target: str, payload: WorkflowInput,
             if kind == "prep" and payload.stage == "restore" and row["category"] != "bag":
                 raise HTTPException(422, "Restoration stage is for bags")
             if kind == "prep" and row["category"] == "bag":
-                repair = session.execute(select(ResellerRecord).where(
-                    ResellerRecord.workspace_id == workspace_id, ResellerRecord.kind == "restoration",
-                    ResellerRecord.subject_id == identity)).scalar_one_or_none()
+                repair = session.execute(select(RestorationRecord).where(
+                    RestorationRecord.workspace_id == workspace_id, RestorationRecord.item_id == identity)).scalar_one_or_none()
                 try:
                     validate_preparation_stage(payload.stage, (repair.data if repair else {}).get("tasks", []))
                 except ValueError as exc:
@@ -4726,7 +4726,7 @@ def update_seller_workflow(kind: str, target: str, payload: WorkflowInput,
                 ident = uuid.UUID(identity.split(":", 1)[0])
             except ValueError:
                 raise HTTPException(422, "Invalid task identity")
-            model = {"listing":models.ChannelListing, "prep":models.InventoryItem, "drop":models.VintedFavourite, "source":ResellerRecord}[prefix]
+            model = {"listing":models.ChannelListing, "prep":models.InventoryItem, "drop":models.VintedFavourite, "source":SourcingAssessment}[prefix]
             obj = session.get(model, ident)
             if obj is None or obj.workspace_id != workspace_id or (prefix=="source" and obj.kind!="source"):
                 raise HTTPException(404, "Task not found")

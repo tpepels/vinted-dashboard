@@ -2,7 +2,8 @@
 from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 from app import models
-from app.product_models import SellerWorkflowState, ResellerRecord
+from app.product_models import SellerWorkflowState
+from app.reseller_models import SourcingAssessment
 from app.stock_policy import sale_counts_as_sold
 from app.stock_relations import is_physical
 
@@ -116,8 +117,8 @@ def operational_tasks(session, workspace_id, states, shipping, prep, now):
         tasks.append({"id":"drop:"+str(fav.id)+":"+change["at"],"kind":"price_drop","priority":55,
                       "title":fav.title,"label":"Review price drop","url":fav.url,
                       "detail":f'{change["before"]/100:.2f} → {change["after"]/100:.2f} {change["currency"]}'})
-    for record in session.execute(select(ResellerRecord).where(
-        ResellerRecord.workspace_id==workspace_id,ResellerRecord.kind=="source"
+    for record in session.execute(select(SourcingAssessment).where(
+        SourcingAssessment.workspace_id==workspace_id
     )).scalars():
         data=record.data
         if data.get("status")=="review":

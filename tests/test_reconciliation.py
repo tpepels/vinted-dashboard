@@ -405,7 +405,8 @@ def test_reconciliation_api_requires_explicit_apply(monkeypatch):
 
 
 def test_reseller_records_follow_explicit_stock_merge():
-    from app.product_models import ResellerRecord, SellerWorkflowState
+    from app.product_models import SellerWorkflowState
+    from app.reseller_models import ExpenseRecord, RestorationRecord, RestorationPhoto, SourcingAssessment
     workspace_id = _workspace()
     with db.session_scope() as session:
         target = models.InventoryItem(workspace_id=workspace_id, sku="BAG-A", title="Bag", category="bag", quantity=1, status="active")
@@ -413,10 +414,12 @@ def test_reseller_records_follow_explicit_stock_merge():
         session.add_all([target, source])
         session.flush()
         target_id, source_id = target.id, source.id
-        expense = ResellerRecord(workspace_id=workspace_id, kind="expense", subject_id=source_id, data={"scope":"item","subject_id":str(source_id),"amount_cents":500})
-        restoration = ResellerRecord(workspace_id=workspace_id, kind="restoration", subject_id=source_id, record_key=str(source_id), data={"stage":"restore"})
-        photo = ResellerRecord(workspace_id=workspace_id, kind="photo", subject_id=source_id, data={"jpeg":"sample"})
-        candidate = ResellerRecord(workspace_id=workspace_id, kind="source", data={"inventory_id":str(source_id)})
+        from datetime import date
+        expense = ExpenseRecord(workspace_id=workspace_id, item_id=source_id, scope="item", category="restoration",
+                                amount_cents=500,currency="EUR",units=1,minutes=0,incurred_on=date.today())
+        restoration = RestorationRecord(workspace_id=workspace_id, item_id=source_id, data={"inspection":"Repair edge"})
+        photo = RestorationPhoto(workspace_id=workspace_id,item_id=source_id,image=b"sample")
+        candidate = SourcingAssessment(workspace_id=workspace_id,inventory_id=source_id,assessment={"status":"bought"})
         session.add_all([expense, restoration, photo, candidate, SellerWorkflowState(workspace_id=workspace_id, task_key="prep:"+str(source_id), data={"stage":"restore"})])
         session.flush()
         apply_reconciliation_merges(session, workspace_id, [(target_id, source_id)])
