@@ -33,25 +33,7 @@ const state = {
   stockEnrichmentQueued: new Set(),
   stockEnrichmentActive: 0,
   stockAudioContext: null,
-  biblioPublish: null,
-  biblioActivity: null,
-  biblioActivityExpanded: false,
-  biblioPhotoExpanded: false,
-  biblioRecoveryExpanded: false,
-  biblioBookChoices: null,
-  biblioCompareCheckedFile: null,
-  biblioCompareResult: null,
-  biblioPhotoTarget: "",
-  biblioPhotoInspection: null,
-  biblioPhotoError: "",
-  biblioPhotoStep: "choose",
-  biblioPhotoSelection: [],
-  biblioPhotoConnectionChecked: false,
-  biblioActivityTimer: null,
-  biblioInventoryTimer: null,
-  biblioPauseTimer: null,
   storeStockAuditTimer: null,
-  biblioListingsTimer: null,
   crossList: null,
   connectors: [],
   marketplaceDevelopment: null,
@@ -82,17 +64,6 @@ const importFields = [
 ];
 
 const connectorSchemas = {
-  biblio: {
-    title: "BIBLIO",
-    help: "Enter your BIBLIO FTP credentials. BIBLIO uses FTPS or FTP, not SFTP. Both switches save immediately. Saving them does not upload any listings. Disabling uploads after Vinted updates does not cancel manual uploads or queued photo follow-ups.",
-    fields: [
-      ["username", "BIBLIO FTP username", "", "text"],
-      ["password", "BIBLIO FTP password", "", "password"],
-      ["filename_prefix", "File name prefix (optional)", "reseller-dashboard", "text"],
-      ["allow_plain_ftp", "Allow unencrypted FTP if secure FTPS fails (less secure - saves immediately)", "", "checkbox"],
-      ["auto_sync", "Automatically upload after Vinted updates (saves immediately)", "", "checkbox"],
-    ],
-  },
   ebay: {
     title: "eBay",
     test: true,
@@ -1030,7 +1001,6 @@ const connectorPageViews = new Set(connectorPageChannels.map(channel => "connect
 function relocateConnectorPanels() {
   // Keep the one existing form and its event listeners; don't duplicate IDs.
   $("#connector-page-settings").appendChild($("#connector-config"));
-  $("#connector-page-biblio-compare").appendChild($("#biblio-compare-panel"));
   $("#connector-page-vinted").appendChild($("#paired-browsers-panel"));
 }
 relocateConnectorPanels();
@@ -1053,27 +1023,6 @@ function activateWorkspaceTab(group, tab, {load: shouldLoad=true, history=true}=
   if (group === "finance") {
     const card = $("#purchase-cost-card");
     if (card) card.classList.toggle("hidden", tab !== "costs");
-  }
-  if (group === "connector" && tab === "photos") {
-    const photos = $("#connector-page-photos .biblio-photos-panel");
-    if (photos) {
-      photos.open = true;
-      state.biblioPhotoExpanded = true;
-      loadBiblioPhotoChoices().catch(() => {});
-    }
-  }
-  if (group === "connector" && currentConnectorPage() === "biblio") {
-    const postings = $("#biblio-dashboard-postings-panel");
-    const comparison = $("#biblio-compare-panel");
-    if (tab === "books" && postings) {
-      postings.open = true;
-      if (state.biblioDashboardPostings == null) {
-        loadBiblioDashboardPostings().catch(error => {
-          $("#biblio-postings-content").textContent = "Could not load books: " + error.message;
-        });
-      }
-    }
-    if (tab === "compare" && comparison) comparison.open = true;
   }
   if (group === "connector" && tab === "activity") {
     const activity = $("#connector-page-activity");
@@ -1343,9 +1292,7 @@ async function today() {
   const activeInventory = Number(analyticsData.active_inventory || 0);
   const pricedCount = Number(analyticsData.priced_inventory_count || 0);
   const marginCount = Number(analyticsData.margin_inventory_count || 0);
-  const queue = (Array.isArray(todayData.work_queue) ? todayData.work_queue : [])
-    .filter(row => row.channel !== "biblio" && row.view !== "connector-biblio"
-      && row.stock_action?.channel !== "biblio");
+  const queue = Array.isArray(todayData.work_queue) ? todayData.work_queue : [];
   state.todayQueue = queue;
 
   $("#today-metrics").innerHTML =
@@ -1368,7 +1315,7 @@ async function today() {
         : "Add acquisition costs to calculate margin"
     );
 
-  renderTodaySourceStatus((connectorData.connectors || []).filter(row => row.channel !== "biblio"));
+  renderTodaySourceStatus((connectorData.connectors || []));
   renderTodayWorkQueue(queue, queue.length);
 }
 
@@ -1416,7 +1363,7 @@ function relativeTimestamp(value) {
 
 function renderTodaySourceStatus(connectors) {
   const rows = (connectors || [])
-    .filter((row) => row.group !== "files" && row.channel !== "manual" && row.channel !== "biblio")
+    .filter((row) => row.group !== "files" && row.channel !== "manual")
     .filter((row) => row.configured || row.operational)
     .sort((a, b) => String(a.display_name || a.channel).localeCompare(String(b.display_name || b.channel)));
 
@@ -1675,15 +1622,6 @@ function updateInventorySelection() {
 }
 
 function itemMarketplaceStatusLabel(listing) {
-  if (listing.channel === "biblio") {
-    return {
-      matches: "Matches last BIBLIO inventory download",
-      differs: "Details differ from the BIBLIO download",
-      stale: "Changed since last BIBLIO check",
-      compared: "Found in BIBLIO; details not compared",
-      not_verified: "Not yet verified on BIBLIO",
-    }[listing.verification] || "Not independently checked";
-  }
   if (["woocommerce", "shopify", "wix"].includes(listing.channel)) {
     return {
       stock_checked: "Stock matched at the last check",
@@ -1761,11 +1699,10 @@ function itemContentComparisonMarkup(listing, comparison, currency) {
 
 function renderItemMarketplacePanel(data) {
   const item = data.item || {};
-  const listings = (data.listings || []).filter(row => row.channel !== "biblio");
-  const operations = (data.operations || []).filter(row => row.channel !== "biblio");
+  const listings = (data.listings || []);
+  const operations = (data.operations || []);
   const closing = (data.closure_actions || []).filter(action =>
-    action.channel !== "biblio"
-    && (action.needs_reopen || ["attention", "error", "running", "queued"].includes(action.status)));
+    (action.needs_reopen || ["attention", "error", "running", "queued"].includes(action.status)));
   const comparison = data.content_comparison || null;
   $("#item-marketplaces-title").textContent = "Marketplace listings · " + (item.title || "this item");
   const reviewCount = listings.filter(listing =>
@@ -1791,14 +1728,7 @@ function renderItemMarketplacePanel(data) {
       price_checked: "Matched at last check", price_mismatch: "Different prices",
       price_stale: "Check may be outdated", not_checked: "Not checked",
     }[listing.price_verification] || "Not checked";
-    const actions = (listing.can_inspect_photos
-        ? '<button class="btn item-marketplace-photos" type="button" data-book="'
-          + esc(listing.external_id) + '">Check or resend book photos</button>' : "")
-      + (listing.channel === "biblio"
-        ? '<button class="btn item-biblio-remove-local" type="button" data-book="'
-          + esc(listing.external_id) + '">Remove from dashboard…</button>' : "")
-      + (listing.channel === "biblio"
-        ? '<button class="btn item-marketplace-verify" type="button">Compare with BIBLIO export</button>' : "")
+    const actions = ""
       + ((listing.can_sync_woocommerce_stock || listing.can_sync_shopify_stock || listing.can_sync_wix_stock)
         ? '<div class="item-marketplace-tool-group"><strong>Stock</strong>'
           + '<p>Check the store first. Changes affect this linked store listing, not the physical stock record.</p>'
@@ -1863,9 +1793,7 @@ function renderItemMarketplacePanel(data) {
           ? esc(money(listing.remote_price_cents, item.currency)) : "not checked")
         + '</strong></div></div>'
       : '<p class="item-marketplace-evidence">' + esc(itemMarketplaceStatusLabel(listing)) + '</p>'
-        + (listing.channel === "biblio" ? '<p class="item-marketplace-evidence">Photos saved locally: '
-          + Number(listing.photo_count || 0) + ' · Last transfer: '
-          + esc(listing.photo_state || "not recorded") + '</p>' : '');
+;
     return '<article class="item-marketplace-row" data-marketplace="' + esc(listing.channel) + '">'
       + '<div class="item-marketplace-main">'
       + '<div class="item-marketplace-head"><strong>' + esc(listing.channel.toUpperCase())
@@ -1908,7 +1836,7 @@ function renderItemMarketplacePanel(data) {
         ? '<button class="btn item-marketplace-inspect" data-id="' + esc(op.id)
           + '" type="button">Check live result (read only)</button>'
         : '')
-      + (op.next_step && ["biblio_photos","biblio_compare","inspect_item"].includes(op.next_step.kind)
+      + (op.next_step && ["inspect_item"].includes(op.next_step.kind)
         ? '<button class="btn item-marketplace-recovery" data-kind="' + esc(op.next_step.kind)
           + '" type="button">' + esc(op.next_step.label) + '</button>'
         : '')
@@ -1960,54 +1888,6 @@ function renderItemMarketplacePanel(data) {
     const original = state.inventoryItems.find(row => row.id === itemId);
     if (original) openItemForm(original);
   };
-  $$(".item-biblio-remove-local").forEach(button => {
-    button.onclick = async () => {
-      const bookId = button.dataset.book;
-      if (!window.confirm("Remove BIBLIO " + bookId + " from this dashboard? "
-        + "This does NOT delete the listing on BIBLIO. It hides the dashboard record "
-        + "until you add it again from Inventory. Finish any pending transfers first.")) return;
-      button.disabled = true;
-      try {
-        await api("/api/app/inventory/" + encodeURIComponent(itemId)
-          + "/marketplaces/biblio/remove-local", {
-          method:"POST",body:JSON.stringify({book_id:bookId}),
-        });
-        flash("BIBLIO dashboard posting removed. The BIBLIO seller listing is unchanged. "
-          + "Use Publish to BIBLIO in Inventory to re-add this posting.");
-        state.biblioBookChoices = null;
-        await inventory();
-        await openItemMarketplaces(itemId);
-      } catch (error) {
-        flash("Could not remove dashboard posting: " + error.message,true);
-        button.disabled = false;
-      }
-    };
-  });
-  $$(".item-marketplace-photos").forEach(button => {
-    button.onclick = async () => {
-      state.biblioPhotoTarget = button.dataset.book;
-      state.biblioPhotoExpanded = true;
-      await selectView("connector-biblio");
-      const target = $(".biblio-photos-panel");
-      if (target) {
-        target.open = true;
-        target.scrollIntoView({behavior:"smooth",block:"center"});
-        const field = $("#biblio-photo-book-id");
-        if (field) field.value = button.dataset.book;
-        await inspectBiblioPhotoTarget();
-      }
-    };
-  });
-  $$(".item-marketplace-verify").forEach(button => {
-    button.onclick = async () => {
-      await selectView("connector-biblio");
-      const target = $("#biblio-compare-panel");
-      if (target) {
-        target.open = true;
-        target.scrollIntoView({behavior:"smooth",block:"center"});
-      }
-    };
-  });
   $$(".item-close-check").forEach(button => {
     button.onclick = async () => {
       const channel = button.dataset?.channel === "shopify" ? "shopify" : "woocommerce";
@@ -2204,8 +2084,7 @@ function renderItemMarketplacePanel(data) {
       if (button.dataset.kind === "inspect_item") {
         return openItemMarketplaces(itemId);
       }
-      await selectView("connector-biblio");
-      await openMarketplaceRecovery(button.dataset.kind, itemId);
+
     };
   });
   $$(".item-marketplace-retry").forEach(button => {
@@ -2306,12 +2185,6 @@ function crossListDestinationAction(destination) {
   if (destination.action === "publish") {
     return '<button class="btn primary cross-destination-publish" data-channel="' + esc(destination.channel) + '">Publish</button>';
   }
-  if (destination.action === "biblio") {
-    return '<button class="btn primary cross-destination-biblio">Review / publish</button>';
-  }
-  if (destination.action === "biblio_classify") {
-    return '<button class="btn primary cross-destination-biblio-classify">Mark as book & review</button>';
-  }
   if (destination.action === "connect") {
     return '<button class="btn cross-destination-connect" data-channel="' + esc(destination.channel) + '">Connect</button>';
   }
@@ -2365,8 +2238,7 @@ function renderCrossList(data) {
       : []),
   ].join("");
 
-  const destinations = (Array.isArray(data.destinations) ? data.destinations : [])
-    .filter(destination => destination.channel !== "biblio");
+  const destinations = (Array.isArray(data.destinations) ? data.destinations : []);
   const groupOrder = ["ready", "manual", "attention", "listed", "unavailable"];
   const groups = groupOrder.map((group) => ({
     group,
@@ -2395,38 +2267,6 @@ function renderCrossList(data) {
   });
   document.querySelectorAll(".cross-destination-connect").forEach((button) => {
     button.onclick = () => openCrossListConnection(button.dataset.channel);
-  });
-  document.querySelectorAll(".cross-destination-biblio").forEach((button) => {
-    button.onclick = async () => {
-      const current = state.crossList;
-      if (!current?.itemId) return;
-      $("#cross-list-panel").classList.add("hidden");
-      await openBiblioPublish(current.itemId, current.sourceListingId);
-    };
-  });
-  document.querySelectorAll(".cross-destination-biblio-classify").forEach((button) => {
-    button.onclick = async () => {
-      const current = state.crossList;
-      if (!current?.itemId) return;
-      button.disabled = true;
-      button.textContent = "Updating…";
-      try {
-        await api("/api/app/inventory/" + encodeURIComponent(current.itemId), {
-          method: "PATCH",
-          body: JSON.stringify({ category: "book" }),
-        });
-        const itemId = current.itemId;
-        const sourceListingId = current.sourceListingId || null;
-        await inventory();
-        $("#cross-list-panel").classList.add("hidden");
-        flash("Marked as Book. Review the BIBLIO fields below.");
-        await openBiblioPublish(itemId, sourceListingId);
-      } catch (error) {
-        flash(error.message, true);
-        button.disabled = false;
-        button.textContent = "Mark as book & review";
-      }
-    };
   });
   document.querySelectorAll(".cross-destination-review").forEach((button) => {
     button.onclick = () => openCrossListReview(button.dataset.channel);
@@ -2686,195 +2526,6 @@ function bindCrossListButtons() {
   });
 }
 
-function biblioSourceBadge(source) {
-  if (!source) return "";
-  const labels = {
-    vinted: "Vinted",
-    isbn: "ISBN lookup",
-    master: "Master",
-    vinted_barcode: "Vinted barcode",
-    master_barcode: "Master barcode",
-    review: "Reviewed",
-    biblio: "BIBLIO",
-    default: "Default",
-  };
-  return '<span class="biblio-source">' + esc(labels[source] || source) + "</span>";
-}
-
-function renderBiblioPublish(data) {
-  state.biblioPublish.data = data;
-  $("#biblio-publish-title").textContent = (data.action === "update" ? "Update " : "Publish ") + (data.item_title || "book");
-  const source = data.source || {};
-  $("#biblio-publish-source").innerHTML = source.channel === "vinted"
-    ? 'Using the linked <strong>Vinted listing</strong> as the source'
-      + (source.url ? ' · <a href="' + esc(source.url) + '" target="_blank" rel="noreferrer">open Vinted</a>' : "")
-    : "No linked Vinted source was found; using the master inventory record.";
-
-  const photoUrls = Array.isArray(source.image_urls) ? source.image_urls.filter(Boolean).slice(0, 12) : [];
-  const photoPreview = $("#biblio-photo-preview");
-  if (photoUrls.length) {
-    photoPreview.classList.remove("hidden");
-    photoPreview.innerHTML = '<div class="biblio-photo-copy"><strong>'
-      + photoUrls.length + ' Vinted photo' + (photoUrls.length === 1 ? "" : "s")
-      + ' will be uploaded automatically to BIBLIO.</strong>'
-      + '<span>' + (photoUrls.length > 1
-        ? 'Multiple photos require BIBLIO to map the BookID.jpg, BookID_1.jpg, BookID_2.jpg… filename convention for your seller account.'
-        : 'No manual image upload is required.') + '</span></div>'
-      + '<div class="biblio-photo-strip">'
-      + photoUrls.map((url, index) =>
-        '<img src="' + esc(url) + '" alt="Vinted photo ' + (index + 1) + '" loading="lazy">'
-      ).join("")
-      + '</div>';
-  } else {
-    photoPreview.classList.add("hidden");
-    photoPreview.innerHTML = "";
-  }
-
-  const fields = data.fields || {};
-  const sources = data.field_sources || {};
-  const enrichment = data.bibliographic_enrichment || {};
-  const bibliographicSources = data.bibliographic_sources || {};
-  const bookIdValue = fields.book_id || data.book_id_suggestion || "";
-  const bookIdEditable = !data.book_id_locked;
-  const rows = [
-    ["title", "Title", fields.title || "", sources.title, true, true],
-    ["author", "Author", fields.author || "", sources.author, true, true],
-    ["description", "Description", fields.description || "", sources.description, true, true],
-    ["isbn", "ISBN", fields.isbn || "", sources.isbn, true, false],
-    ["subtitle", "Subtitle", enrichment.subtitle || "", bibliographicSources.subtitle || null, true, false],
-    ["publisher", "Publisher", enrichment.publisher || "", bibliographicSources.publisher || null, true, false],
-    ["edition", "Edition", enrichment.edition || "", bibliographicSources.edition || null, true, false],
-    ["binding", "Binding", enrichment.binding || "", bibliographicSources.binding || null, true, false],
-    ["language", "Language", enrichment.language || "", bibliographicSources.language || null, true, false],
-    ["publish_date", "Publish date", enrichment.publish_date || "", bibliographicSources.publish_date || null, true, false],
-    ["pages", "Pages", enrichment.pages || "", bibliographicSources.pages || null, true, false],
-    ["condition", "Condition", enrichment.condition || "", bibliographicSources.condition || null, true, false],
-    ["publication_place", "Publication place", enrichment.publication_place || "", bibliographicSources.publication_place || null, true, false],
-    ["first_edition", "First edition", enrichment.first_edition ?? "", bibliographicSources.first_edition || null, true, false],
-    ["signed", "Signed", enrichment.signed ?? "", bibliographicSources.signed || null, true, false],
-    ["dust_jacket_present", "Dust jacket present", enrichment.dust_jacket_present ?? "", bibliographicSources.dust_jacket_present || null, true, false],
-    ["dust_jacket_condition", "Dust jacket condition", enrichment.dust_jacket_condition || "", bibliographicSources.dust_jacket_condition || null, true, false],
-    ["dust_jacket_description", "Dust jacket description", enrichment.dust_jacket_description || "", bibliographicSources.dust_jacket_description || null, true, false],
-    ["illustrator", "Illustrator", enrichment.illustrator || "", bibliographicSources.illustrator || null, true, false],
-    ["keywords", "Keywords", enrichment.keywords || "", bibliographicSources.keywords || null, true, false],
-    ["catalog_1", "Catalog 1", enrichment.catalog_1 || "", bibliographicSources.catalog_1 || null, true, false],
-    ["catalog_2", "Catalog 2", enrichment.catalog_2 || "", bibliographicSources.catalog_2 || null, true, false],
-    ["catalog_3", "Catalog 3", enrichment.catalog_3 || "", bibliographicSources.catalog_3 || null, true, false],
-    ["catalog_4", "Catalog 4", enrichment.catalog_4 || "", bibliographicSources.catalog_4 || null, true, false],
-    ["catalog_5", "Catalog 5", enrichment.catalog_5 || "", bibliographicSources.catalog_5 || null, true, false],
-    ["catalog_6", "Catalog 6", enrichment.catalog_6 || "", bibliographicSources.catalog_6 || null, true, false],
-    ["catalog_7", "Catalog 7", enrichment.catalog_7 || "", bibliographicSources.catalog_7 || null, true, false],
-    ["catalog_8", "Catalog 8", enrichment.catalog_8 || "", bibliographicSources.catalog_8 || null, true, false],
-    ["price_cents", "Price", fields.price_cents == null ? "" : (Number(fields.price_cents) / 100).toFixed(2), sources.price_cents, true, true],
-    ["book_id", data.book_id_locked ? "Book ID (locked after first upload)" : "Book ID", bookIdValue, sources.book_id, bookIdEditable, true],
-    ["quantity", "Quantity", fields.quantity, sources.quantity, false, true],
-    ["photos", "Photos", source.photo_count ? source.photo_count + " Vinted photo" + (source.photo_count === 1 ? "" : "s") + " - automatic BIBLIO upload" : "No Vinted photos available", source.photo_count ? "vinted" : null, false, false],
-  ];
-  const renderedFields = rows.map(([key, label, value, sourceName, editable, required]) => {
-    const missing = required && (value == null || String(value).trim() === "");
-    let valueHtml;
-    if (editable) {
-      const booleanField = ["first_edition", "signed", "dust_jacket_present"].includes(key);
-      if (booleanField) {
-        const selected = value === true ? "true" : (value === false ? "false" : "");
-        valueHtml = '<select class="biblio-review-input" data-field="' + esc(key)
-          + '" data-type="boolean" data-required="' + (required ? "true" : "false") + '">'
-          + '<option value=""' + (selected === "" ? " selected" : "") + '>Not set</option>'
-          + '<option value="true"' + (selected === "true" ? " selected" : "") + '>Yes</option>'
-          + '<option value="false"' + (selected === "false" ? " selected" : "") + '>No</option>'
-          + '</select>';
-      } else if (key === "description" || key === "dust_jacket_description") {
-        valueHtml = '<textarea class="biblio-review-input" data-field="' + esc(key) + '" data-required="' + (required ? "true" : "false")
-          + '" rows="4" placeholder="' + esc(key === "description" ? "Description required by BIBLIO" : "Dust jacket description (optional)") + '">'
-          + esc(value || "") + '</textarea>';
-      } else {
-        const type = key === "price_cents" || key === "pages" ? "number" : "text";
-        const extra = key === "price_cents"
-          ? ' min="0" step="0.01" inputmode="decimal"'
-          : (key === "pages" ? ' min="0" step="1" inputmode="numeric"' : "");
-        const placeholder = key === "book_id" ? "Unique BIBLIO Book ID" : (required ? label : label + " (optional)");
-        valueHtml = '<input class="biblio-review-input" data-field="' + esc(key) + '" data-required="' + (required ? "true" : "false")
-          + '" type="' + type + '"' + extra + ' value="' + esc(value || "") + '" placeholder="' + esc(placeholder) + '">';
-      }
-    } else {
-      valueHtml = '<strong>' + esc(value == null || value === "" ? "—" : value) + '</strong>';
-    }
-    return '<div class="biblio-field ' + (missing ? "missing" : "") + '">'
-      + '<span class="biblio-field-label">' + esc(label) + '</span>'
-      + valueHtml
-      + (sourceName ? biblioSourceBadge(sourceName) : "")
-      + '</div>';
-  });
-  // Put core listing fields up front. The extended BIBLIO catalogue format has
-  // many useful but optional fields; rendering all of them at once obscures
-  // the actual publication decision.
-  const essentials = new Set(["title","author","description","isbn","condition",
-    "price_cents","book_id","quantity","photos"]);
-  const standardRows = renderedFields.filter((_, index) => essentials.has(rows[index][0]));
-  const extraRows = renderedFields.filter((_, index) => !essentials.has(rows[index][0]));
-  $("#biblio-publish-fields").innerHTML =
-    '<div class="biblio-review-main"><h3>Check this listing</h3>'
-    + '<p class="muted">These are the details that matter before publishing.</p>'
-    + standardRows.join("") + '</div>'
-    + '<details class="biblio-optional-book-fields"><summary>Edition, publication and catalogue details ('
-    + extraRows.length + ' optional fields)</summary>'
-    + '<div class="biblio-review-extra">' + extraRows.join("") + '</div></details>';
-
-  const missing = data.missing || [];
-  let warning = "";
-  if (!data.configured) warning = "BIBLIO is not connected yet.";
-  else if (missing.length) warning = "Before publishing: " + missing.join(", ") + ".";
-  else if (data.enrichment_warning) warning = "ISBN lookup warning: " + data.enrichment_warning;
-  else if (data.photo_warning) warning = "Photo warning: " + data.photo_warning;
-  else warning = data.already_listed
-    ? "Ready to update using the extended BIBLIO format, including the optional bibliographic fields shown above."
-      + (data.book_id_locked ? " Book ID is locked because changing it after upload could leave a duplicate remote listing." : "")
-    : "Ready. The extended BIBLIO format will send the optional bibliographic fields shown above.";
-  $("#biblio-publish-warning").textContent = warning;
-
-  $("#biblio-open-connections").classList.toggle("hidden", Boolean(data.configured));
-  $("#biblio-edit-stock").classList.toggle("hidden", !missing.includes("available stock"));
-  const publish = $("#biblio-publish-submit");
-  const hardMissing = missing.filter((value) => ![
-    "author", "title", "description", "price", "Book ID", "unique BIBLIO Book ID",
-  ].includes(value));
-  const refreshPublishState = () => {
-    const unresolvedEditable = Array.from(document.querySelectorAll(".biblio-review-input[data-required='true']"))
-      .some((field) => !String(field.value || "").trim());
-    publish.disabled = !data.configured || hardMissing.length > 0 || unresolvedEditable;
-  };
-  document.querySelectorAll(".biblio-review-input").forEach((field) => {
-    field.oninput = refreshPublishState;
-  });
-  refreshPublishState();
-  publish.textContent = data.action === "update" ? "Update on BIBLIO" : "Publish to BIBLIO";
-}
-
-async function openBiblioPublish(itemId, sourceListingId = null) {
-  if (!itemId) return flash("This listing is not linked to master inventory yet.", true);
-  state.biblioPublish = { itemId, sourceListingId, data: null };
-  $("#biblio-publish-panel").classList.remove("hidden");
-  $("#biblio-publish-title").textContent = "Checking BIBLIO…";
-  $("#biblio-publish-source").textContent = "";
-  $("#biblio-photo-preview").classList.add("hidden");
-  $("#biblio-photo-preview").innerHTML = "";
-  $("#biblio-publish-fields").innerHTML = '<div class="empty">Preparing listing from Vinted, ISBN metadata and master data…</div>';
-  $("#biblio-publish-warning").textContent = "";
-  $("#biblio-publish-submit").disabled = true;
-  $("#biblio-open-connections").classList.add("hidden");
-  $("#biblio-edit-stock").classList.add("hidden");
-  $("#biblio-publish-panel").scrollIntoView({ behavior: "smooth", block: "start" });
-  try {
-    const suffix = sourceListingId ? "?source_listing_id=" + encodeURIComponent(sourceListingId) : "";
-    const data = await api("/api/app/inventory/" + encodeURIComponent(itemId) + "/publish/biblio" + suffix);
-    renderBiblioPublish(data);
-  } catch (error) {
-    $("#biblio-publish-fields").innerHTML = "";
-    $("#biblio-publish-warning").textContent = error.message;
-    flash(error.message, true);
-  }
-}
-
 async function linkListingToInventory(listingId) {
   await selectView("reconcile");
   const select = $("#reconcile-listing");
@@ -2886,416 +2537,8 @@ async function linkListingToInventory(listingId) {
   flash("Choose the physical inventory item, then click Link to master item. Cross-listing will become available after linking.");
 }
 
-function biblioListingState(sync) {
-  if (!sync) return null;
-  const stateValue = String(sync.state || "").toLowerCase();
-  if (stateValue === "queued") return { label: "queued", cls: "queued", detail: "Waiting for worker" };
-  if (stateValue === "uploading") {
-    const photo = sync.photo_state === "uploading" ? " · photos uploading" : "";
-    return { label: "uploading" + photo, cls: "running", detail: "Sending to BIBLIO FTP" };
-  }
-  if (stateValue === "error") return { label: "error", cls: "error", detail: sync.error || "FTP publication failed" };
-  if (stateValue === "ftp_uploaded") {
-    if (sync.photo_state === "error") {
-      return { label: "FTP uploaded · photo error", cls: "warn", detail: sync.photo_error || "Inventory reached FTP; one or more photos failed" };
-    }
-    if (sync.photo_state === "queued" || sync.photo_state === "uploading") {
-      return { label: "inventory uploaded · photos pending", cls: "running", detail: "Inventory reached FTP; photos are still being sent" };
-    }
-    if (sync.photo_state === "retry_scheduled") {
-      return {
-        label: "FTP uploaded · photo retry scheduled",
-        cls: "warn",
-        detail: sync.photo_error || "BIBLIO may ignore photos until the listing is active; one delayed retry is scheduled",
-      };
-    }
-    return { label: "FTP uploaded", cls: "success", detail: "Transfer finished; BIBLIO processing is separate" };
-  }
-  return null;
-}
-
 function marketplaceListingBadge(listing) {
-  const pill = '<span class="pill ' + esc(listing.channel) + '">' + esc(listing.channel) + "</span>";
-  if (listing.channel !== "biblio") return pill;
-  const stateInfo = biblioListingState(listing.biblio_sync);
-  if (!stateInfo) return pill;
-  const title = stateInfo.detail ? ' title="' + esc(stateInfo.detail) + '"' : "";
-  return '<span class="channel-sync-stack">' + pill
-    + '<span class="biblio-sync-mini ' + esc(stateInfo.cls) + '"' + title + '>'
-    + esc(stateInfo.label) + "</span></span>";
-}
-
-function biblioListingDetails(row) {
-  if (row.channel !== "biblio") return "";
-  const details = row.biblio_details || {};
-  const parts = [];
-  if (details.author) parts.push("Author: " + details.author);
-  if (details.condition) parts.push("Condition: " + details.condition);
-  if (details.publisher) parts.push("Publisher: " + details.publisher);
-  if (details.edition) parts.push("Edition: " + details.edition);
-  if (details.isbn) parts.push("ISBN: " + details.isbn);
-  let verification = "Submitted locally by FTP; not yet verified from a BIBLIO inventory download.";
-  if (details.remote_verification_stale) {
-    verification = "Remote verification is stale because this listing changed locally after the last BIBLIO download.";
-  } else if (details.remote_verified) {
-    if (details.remote_matches_local === true) {
-      verification = "Verified in BIBLIO inventory" + (details.remote_verified_at ? " · " + when(details.remote_verified_at) : "");
-    } else {
-      const fields = (details.remote_mismatch_fields || []).join(", ");
-      verification = "Verified in BIBLIO, but remote data differs" + (fields ? ": " + fields : "");
-    }
-  } else if (details.remote_missing_at) {
-    verification = "Missing from the last complete BIBLIO active-inventory snapshot.";
-  }
-  const metadata = parts.length
-    ? '<div class="sub">' + esc(parts.join(" · ")) + '</div>'
-    : '<div class="sub">BIBLIO FTP listing</div>';
-  return metadata + '<div class="sub">' + esc(verification) + '</div>';
-}
-
-function biblioActivityStatus(row) {
-  if (!row) return { label: "Nothing sent yet", cls: "idle" };
-  if (row.status === "queued") return { label: "Waiting to send", cls: "queued" };
-  if (row.status === "running") {
-    const stages = {
-      preparing: "Preparing files",
-      connecting: "Connecting to BIBLIO",
-      connected: "Sending files",
-      inventory_uploaded: "Book details sent",
-      deletes_uploaded: "Sold-out updates sent",
-      photos_uploading: "Sending photos",
-    };
-    return { label: stages[row.stage] || "Sending to BIBLIO", cls: "running" };
-  }
-  if (row.status === "error") return { label: "Could not send files", cls: "error" };
-  if (row.status === "success") {
-    return {
-      label: (row.photo_errors || []).length ? "Some photos could not be sent" : "Files sent to BIBLIO",
-      cls: (row.photo_errors || []).length ? "warn" : "success",
-    };
-  }
-  return { label: String(row.status || "Unknown"), cls: "idle" };
-}
-
-function biblioActivityDetail(row) {
-  if (!row) return "No BIBLIO transfer has been recorded yet.";
-  const parts = [];
-  if (row.listing_title) parts.push(row.listing_title);
-  if (row.photos_only || row.mode === "photos") parts.push("Photos only");
-  else if (row.full_sync || row.mode === "full") parts.push("Entire catalogue");
-  else if (row.mode === "incremental") parts.push("Only changed records");
-  if (row.message) parts.push(row.message);
-  const inventoryDone = row.inventory_uploaded ?? (row.status === "success" ? row.active_count : null);
-  if (row.inventory_total != null || inventoryDone != null) {
-    parts.push("book records sent " + Number(inventoryDone || 0) + "/" + Number(row.inventory_total ?? row.active_count ?? 0));
-  }
-  if (row.photos_total != null) {
-    parts.push("photos sent " + Number(row.photos_uploaded || 0) + "/" + Number(row.photos_total || 0));
-  }
-  if (Number(row.photos_skipped || 0) > 0) {
-    parts.push(Number(row.photos_skipped) + " previously accepted photos skipped");
-  }
-  if (Number(row.photo_retry_scheduled || 0) > 0) {
-    parts.push(Number(row.photo_retry_scheduled) + " automatic photo follow-up");
-  }
-  if (row.error) parts.push(row.error);
-  return parts.join(" · ") || "BIBLIO transfer recorded.";
-}
-
-function biblioPhotoAccessProblem(info) {
-  const errors = [info?.photo_error, info?.job?.error].filter(Boolean).join(" ");
-  // Server/login errors require a fresh read-only connection check. Merely
-  // having missing FTP receipts is not proof that a photo is absent online.
-  return /BDB0004|fop_read_meta|vsftpd|FTP sync failed|login failed|authentication|permission denied|connection refused|cannot connect/i.test(errors);
-}
-
-function biblioPhotoInspectionHtml() {
-  const info = state.biblioPhotoInspection;
-  if (state.biblioPhotoError) return '<p class="biblio-photo-error" role="alert">' + esc(state.biblioPhotoError) + '</p>';
-  if (!info) return '';
-  const files = Array.isArray(info.file_progress) ? info.file_progress : [];
-  const known = Number(info.biblio_source_photos || 0);
-  const vinted = info.vinted_source_photos;
-  const mismatch = vinted != null && Number(vinted) !== known;
-  const problem = biblioPhotoAccessProblem(info);
-  return '<div class="biblio-photo-review">'
-    + (problem
-      ? '<div class="biblio-wizard-warning" role="alert"><strong>The last BIBLIO upload failed.</strong>'
-        + '<p>You can review your photos now, but check the BIBLIO connection before sending any again.</p></div>'
-      : info.photo_error
-        ? '<div class="biblio-wizard-warning"><strong>Some photos may not have transferred.</strong>'
-          + '<p>Review what is actually displayed on BIBLIO before choosing photos to resend.</p></div>'
-        : '')
-    + '<p class="biblio-photo-source-title">' + esc(info.title || info.book_id) + '</p>'
-    + (mismatch
-      ? '<p class="biblio-wizard-warning">Vinted and staged BIBLIO photo counts differ. You can refresh prepared photos below.</p>'
-      : '')
-    + (files.length
-      ? '<fieldset class="biblio-missing-photo-set"><legend>Select photos missing on BIBLIO</legend>'
-        + '<div class="biblio-photo-choice-grid">'
-        + files.map(file =>
-          '<label class="biblio-photo-choice"><input type="checkbox" name="biblio-missing-photo" value="'
-          + Number(file.index) + '"'
-          + (state.biblioPhotoSelection.includes(Number(file.index)) ? ' checked' : '') + '>'
-          + (file.preview_url
-            ? '<img src="' + esc(file.preview_url) + '" alt="Source photo '
-              + (Number(file.index) + 1) + '" loading="lazy">'
-            : '<span class="biblio-photo-no-preview">Photo preview unavailable</span>')
-          + '<strong>Photo ' + (Number(file.index) + 1) + '</strong>'
-          + '</label>').join('')
-        + '</div></fieldset>'
-      : '<p class="biblio-wizard-warning">No prepared photos found for this book. Update prepared photos below before continuing.</p>')
-    + '<details class="biblio-photo-files biblio-photo-diagnostics"><summary>Technical transfer details</summary>'
-    + '<p>Saved in dashboard: ' + known
-    + ' · Available on Vinted: ' + esc(vinted == null ? "unknown" : vinted)
-    + ' · Last sent count: ' + esc(info.last_ftp_photo_count ?? "unrecorded") + '</p>'
-    + '<p>Dashboard transfer status: ' + esc(info.photo_state || "not sent")
-    + (info.last_ftp_photo_at ? ' · last FTP ' + esc(when(info.last_ftp_photo_at)) : '') + '</p>'
-    + (info.photo_error ? '<p class="error">' + esc(info.photo_error) + '</p>' : '')
-    + (info.job?.error ? '<p class="error">' + esc(info.job.error) + '</p>' : '')
-    + '<p>' + Number(info.successful_file_transfers || 0) + ' FTP receipts · '
-    + Number(info.unconfirmed_file_transfers || 0) + ' files without a receipt</p>'
-    + files.map(file => '<p>' + esc(file.filename) + ': '
-      + (file.sent_to_ftp ? 'Previously accepted by FTP' : 'No matching successful FTP receipt') + '</p>').join('')
-    + '</details></div>';
-}
-
-function biblioPhotoSelectedIndices() {
-  return $$(".biblio-missing-photo-set input:checked").map(input => Number(input.value))
-    .filter(Number.isInteger);
-}
-
-function setBiblioPhotoStep(step) {
-  if (!["choose", "review", "confirm", "done"].includes(step)) return;
-  state.biblioPhotoStep = step;
-  const progress = ["choose", "review", "confirm", "done"];
-  $$(".biblio-progress-item").forEach(item => {
-    const current = item.dataset.biblioProgress === step;
-    item.classList.toggle("is-complete",
-      progress.indexOf(item.dataset.biblioProgress) < progress.indexOf(step));
-    if (current) item.setAttribute("aria-current", "step");
-    else item.removeAttribute("aria-current");
-  });
-  const stages = {choose:"#biblio-photo-choose-step",review:"#biblio-photo-review-step",
-    confirm:"#biblio-photo-confirm-step",done:"#biblio-photo-done-step"};
-  Object.entries(stages).forEach(([name, selector]) => {
-    const element = $(selector);
-    if (element) element.classList.toggle("hidden", name !== step);
-  });
-  if (step === "review") {
-    const count = biblioPhotoSelectedIndices().length;
-    const countLabel = $("#biblio-photo-selected-count");
-    if (countLabel) countLabel.textContent = count
-      ? count + " photo" + (count === 1 ? "" : "s") + " selected"
-      : "Select the photos you want to send";
-    const next = $("#biblio-send-selected-photos");
-    if (next) next.disabled = !state.biblioPhotoInspection?.active || !count;
-  }
-  if (step === "confirm") {
-    const selected = state.biblioPhotoSelection;
-    const summary = $("#biblio-photo-confirm-summary");
-    if (summary) summary.textContent = selected.length + " photo"
-      + (selected.length === 1 ? "" : "s") + " for "
-      + (state.biblioPhotoInspection?.title || state.biblioPhotoTarget);
-    const check = biblioPhotoAccessProblem(state.biblioPhotoInspection);
-    const gate = $("#biblio-photo-connection-gate");
-    if (gate) gate.classList.toggle("hidden", !check);
-    const send = $("#biblio-confirm-selected-photos");
-    if (send) {
-      send.disabled = !state.biblioPhotoInspection?.active || !selected.length
-        || (check && !state.biblioPhotoConnectionChecked);
-      send.textContent = "Send " + selected.length + " photo" + (selected.length === 1 ? "" : "s");
-    }
-  }
-}
-
-async function loadBiblioPhotoChoices() {
-  const select = $("#biblio-photo-book-select");
-  if (!select) return;
-  if (state.biblioBookChoices === null) {
-    select.innerHTML = '<option value="">Loading your BIBLIO books…</option>';
-    try {
-      const response = await api("/api/app/listings?channel=biblio");
-      state.biblioBookChoices = (response.listings || [])
-        .filter(book => book.status === "active" && Number(book.quantity || 0) > 0)
-        .sort((a,b) => String(a.title || "").localeCompare(String(b.title || "")));
-    } catch (error) {
-      select.innerHTML = '<option value="">Could not load books. Enter a Book ID below.</option>';
-      return;
-    }
-  }
-  select.innerHTML = '<option value="">Choose a book by title…</option>'
-    + state.biblioBookChoices.map(book =>
-      '<option value="' + esc(book.external_id) + '"'
-      + (state.biblioPhotoTarget === book.external_id ? ' selected' : '') + '>'
-      + esc(book.title || "Untitled") + ' (' + esc(book.external_id) + ')</option>'
-    ).join("");
-}
-
-function resetBiblioPhotoInspection(value) {
-  state.biblioPhotoTarget = value;
-  if (value !== state.biblioPhotoInspection?.book_id) {
-    state.biblioPhotoInspection = null;
-    state.biblioPhotoError = "";
-    state.biblioPhotoSelection = [];
-    state.biblioPhotoConnectionChecked = false;
-    setBiblioPhotoStep("choose");
-  }
-}
-
-async function inspectBiblioPhotoTarget() {
-  const field = $("#biblio-photo-book-id");
-  const target = (field?.value || "").trim();
-  state.biblioPhotoTarget = target;
-  state.biblioPhotoError = "";
-  state.biblioPhotoInspection = null;
-  state.biblioPhotoConnectionChecked = false;
-  if (!target) {
-    state.biblioPhotoError = "Choose a book to continue.";
-  } else {
-    try {
-      state.biblioPhotoInspection = await api(
-        "/api/app/connectors/biblio/photo-status?book_id=" + encodeURIComponent(target)
-      );
-    } catch (error) {
-      state.biblioPhotoError = "Could not load photos: " + error.message;
-    }
-  }
-  const report = $("#biblio-photo-inspection");
-  if (report) report.innerHTML = biblioPhotoInspectionHtml();
-  state.biblioPhotoSelection = [];
-  $$(".biblio-missing-photo-set input[type=checkbox]").forEach(input => {
-    input.onchange = () => {
-      state.biblioPhotoSelection = biblioPhotoSelectedIndices();
-      setBiblioPhotoStep("review");
-    };
-  });
-  const retry = $("#biblio-retry-listing-photos");
-  if (retry) retry.disabled = !state.biblioPhotoInspection?.active
-    || !(state.biblioPhotoInspection.biblio_source_photos || state.biblioPhotoInspection.vinted_source_photos);
-  const selective = $("#biblio-retry-failed-photos");
-  if (selective) selective.disabled = !state.biblioPhotoInspection?.active
-    || !state.biblioPhotoInspection?.photo_error
-    || !(state.biblioPhotoInspection?.successful_file_transfers > 0)
-    || !(state.biblioPhotoInspection?.unconfirmed_file_transfers > 0);
-  if (state.biblioPhotoInspection) setBiblioPhotoStep("review");
-  else {
-    setBiblioPhotoStep("choose");
-    const error = $("#biblio-photo-choose-error");
-    if (error) error.textContent = state.biblioPhotoError;
-  }
-}
-
-function renderBiblioActivity(activity, operational) {
-  const runs = activity?.runs || [];
-  const photoHelp = operational
-    ? '<details class="biblio-task-panel biblio-photos-panel"'
-      + (state.biblioPhotoExpanded ? ' open' : '') + '>'
-      + '<summary><span><strong>Check a book’s photos</strong><small>Compare, select and send</small></span></summary>'
-      + '<div class="biblio-task-inner biblio-photo-wizard">'
-      + '<div class="biblio-photo-progress" role="list" aria-label="Photo repair progress">'
-      + '<span role="listitem" class="biblio-progress-item" data-biblio-progress="choose"><span class="biblio-progress-number" aria-hidden="true">1</span>Choose book</span>'
-      + '<span role="listitem" class="biblio-progress-item" data-biblio-progress="review"><span class="biblio-progress-number" aria-hidden="true">2</span>Select photos</span>'
-      + '<span role="listitem" class="biblio-progress-item" data-biblio-progress="confirm"><span class="biblio-progress-number" aria-hidden="true">3</span>Confirm</span>'
-      + '</div>'
-      + '<div id="biblio-photo-choose-step" class="biblio-photo-stage'
-      + (state.biblioPhotoStep !== "choose" ? ' hidden' : '') + '">'
-      + '<p class="biblio-photo-step-count">Step 1 of 3</p><h3>Choose the book to check</h3>'
-      + '<label class="biblio-field-label" for="biblio-photo-book-select">Choose a BIBLIO book</label>'
-      + '<select id="biblio-photo-book-select"><option value="">Loading books when opened…</option></select>'
-      + '<details class="biblio-photo-manual-id"><summary>Enter a book ID instead</summary>'
-      + '<input id="biblio-photo-book-id" aria-label="BIBLIO Book ID" placeholder="BIBLIO Book ID" value="'
-      + esc(state.biblioPhotoTarget) + '"></details>'
-      + '<p id="biblio-photo-choose-error" class="error" role="alert"></p>'
-      + '<button id="biblio-inspect-photos" class="btn primary" type="button">Continue →</button>'
-      + '</div>'
-      + '<div id="biblio-photo-review-step" class="biblio-photo-stage'
-      + (state.biblioPhotoStep !== "review" ? ' hidden' : '') + '">'
-      + '<p class="biblio-photo-step-count">Step 2 of 3</p><h3>Select missing photos</h3>'
-      + '<p class="muted">Compare with the book on BIBLIO, then select only photos that need to be sent. '
-      + 'This dashboard cannot see BIBLIO’s published photos.</p>'
-      + '<div id="biblio-photo-inspection" role="status" aria-live="polite">' + biblioPhotoInspectionHtml() + '</div>'
-      + '<div class="biblio-wizard-actions">'
-      + '<button id="biblio-photo-back-to-book" class="btn" type="button">← Change book</button>'
-      + '<span id="biblio-photo-selected-count" class="muted">Select photos to continue</span>'
-      + '<button id="biblio-send-selected-photos" class="btn primary" type="button" disabled>Review selection →</button>'
-      + '</div>'
-      + '<details class="biblio-photo-source-tools"><summary>Are these the wrong source photos?</summary>'
-      + '<p>Replace prepared photos from the last saved Vinted listing. No Vinted scan or BIBLIO upload.</p>'
-      + '<button id="biblio-refresh-photo-sources" class="btn" type="button">Use saved Vinted photos</button>'
-      + '</details>'
-      + '<details class="biblio-photo-advanced"><summary>Other photo recovery options</summary>'
-      + '<p class="muted">These can resend images already transferred. Use only if selecting individual photos does not help.</p>'
-      + '<div class="actions biblio-photo-recovery-controls">'
-      + '<button id="biblio-retry-failed-photos" class="btn" type="button" disabled>Retry files without an FTP receipt…</button>'
-      + '<button id="biblio-retry-listing-photos" class="btn" type="button" disabled>Resend every photo for this book…</button>'
-      + '</div></details>'
-      + '</div>'
-      + '<div id="biblio-photo-confirm-step" class="biblio-photo-stage'
-      + (state.biblioPhotoStep !== "confirm" ? ' hidden' : '') + '">'
-      + '<p class="biblio-photo-step-count">Step 3 of 3</p><h3>Send these photos?</h3>'
-      + '<p id="biblio-photo-confirm-summary" class="biblio-photo-confirm-summary"></p>'
-      + '<p>Only the selected photos will be queued. The book listing and all other photos will stay unchanged.</p>'
-      + '<div id="biblio-photo-connection-gate" class="biblio-wizard-warning hidden">'
-      + '<strong>Previous upload failed. Check access first.</strong>'
-      + '<p>Even a successful login check does not guarantee BIBLIO will process these photos.</p>'
-      + '<button id="biblio-photo-check-connection" class="btn" type="button">Check BIBLIO connection</button>'
-      + '<p id="biblio-photo-connection-result" role="status" aria-live="polite"></p>'
-      + '</div>'
-      + '<details class="biblio-photo-source-tools"><summary>How BIBLIO handles multiple photos</summary>'
-      + '<p>Additional images require your BIBLIO seller account to support BookID.jpg, BookID_1.jpg naming. '
-      + '<a href="https://help.biblio.com/en/support/solutions/articles/70000339419" target="_blank" rel="noopener noreferrer">BIBLIO instructions</a>.</p>'
-      + '<p>Transferring a file does not confirm publication; allow processing time before repeating uploads.</p>'
-      + '</details>'
-      + '<div class="biblio-wizard-actions">'
-      + '<button id="biblio-photo-back-to-review" class="btn" type="button">← Change selection</button>'
-      + '<button id="biblio-confirm-selected-photos" class="btn primary" type="button" disabled>Send selected photos</button>'
-      + '</div></div>'
-      + '<div id="biblio-photo-done-step" class="biblio-photo-stage'
-      + (state.biblioPhotoStep !== "done" ? ' hidden' : '') + '" role="status" aria-live="polite">'
-      + '<h3>Photos queued</h3>'
-      + '<p>Selected photos have been scheduled for transfer. BIBLIO has not confirmed that they are visible yet.</p>'
-      + '<p>Check the upload status below, then check the book on BIBLIO. Avoid sending the same photos again while processing.</p>'
-      + '<div class="biblio-wizard-actions">'
-      + '<button id="biblio-photo-done-another" class="btn" type="button">Check another book</button>'
-      + '<button id="biblio-photo-done-activity" class="btn primary" type="button">View upload status</button>'
-      + '</div></div></div></details>'
-    : '';
-  const fileHistory = runs.map((run) => {
-    const state = biblioActivityStatus(run);
-    const photos = (run.photo_results || []).length
-      ? '<details class="biblio-photo-files"><summary>See individual photo transfer results (' + run.photo_results.length + ')</summary>'
-        + run.photo_results.map(photo => '<div class="' + (photo.status === "error" ? "error" : "muted") + '">'
-          + esc(photo.filename) + ' · ' + esc(photo.status === "error" ? "Transfer failed" : "Sent to BIBLIO") + '</div>').join("") + '</details>'
-      : "";
-    return '<article class="biblio-activity-run"><div><strong>' + esc(state.label) + '</strong><time>' + esc(when(run.started_at)) + '</time></div>'
-      + '<p>' + esc(biblioActivityDetail(run)) + '</p>'
-      + ((run.photo_errors || []).length ? '<p class="error">' + esc(run.photo_errors.join(" · ")) + '</p>' : '')
-      + photos + '</article>';
-  }).join("");
-  const history = '<details class="biblio-task-panel biblio-history-panel"'
-    + (state.biblioActivityExpanded ? ' open' : '') + '><summary>'
-    + '<span><strong>Past BIBLIO uploads</strong><small>Review previous transfers if something is missing</small></span>'
-    + '</summary><div class="biblio-task-inner">'
-    + '<div class="connector-context-note"><strong>Transfers are not publication</strong>'
-    + '<span>BIBLIO may take time to show new books and photos. The dashboard schedules one later photo follow-up when needed.</span></div>'
-    + '<div class="biblio-activity-history">' + (fileHistory || '<p>No transfers have been recorded yet.</p>') + '</div>'
-    + '</div></details>';
-  const advanced = operational
-    ? '<details class="biblio-task-panel biblio-recovery-panel"'
-      + (state.biblioRecoveryExpanded ? ' open' : '') + '><summary>'
-      + '<span><strong>Other troubleshooting</strong><small>Only for unusual problems affecting many books</small></span></summary>'
-      + '<div class="biblio-task-inner">'
-      + '<div class="biblio-recovery-row"><div><strong>Resend all photos</strong><p>Reuploads pictures for every active BIBLIO book. Use the one-book tool above for a single missing image.</p></div>'
-      + '<button class="btn biblio-retry-photos" type="button">Resend all photos…</button></div>'
-      + '<div class="biblio-recovery-row"><div><strong>Resend the entire catalogue</strong><p>Reuploads every active listing, updates and photos, even if nothing has changed. Usually unnecessary.</p></div>'
-      + '<button class="btn biblio-full-sync" type="button">Resend all listings…</button></div>'
-      + '<p class="biblio-user-note">Only use these recovery actions for a confirmed bulk-upload problem.</p>'
-      + '</div></details>'
-    : '';
-  return '<div class="biblio-human-workflow">'
-    + photoHelp + history + advanced
-    + '</div>';
+  return '<span class="pill ' + esc(listing.channel) + '">' + esc(listing.channel) + "</span>";
 }
 
 async function inspectInventoryRelationships() {
@@ -3541,57 +2784,6 @@ $("#inventory-refresh").onclick = async () => {
 $("#close-cross-list").onclick = () => {
   state.crossList = null;
   $("#cross-list-panel").classList.add("hidden");
-};
-
-$("#close-biblio-publish").onclick = () => {
-  state.biblioPublish = null;
-  $("#biblio-publish-panel").classList.add("hidden");
-};
-$("#biblio-open-connections").onclick = () => selectView("connector-biblio");
-$("#biblio-edit-stock").onclick = () => {
-  const itemId = state.biblioPublish?.itemId;
-  const item = state.inventoryItems.find((row) => row.id === itemId);
-  if (!item) return flash("Inventory item could not be found.", true);
-  $("#biblio-publish-panel").classList.add("hidden");
-  openItemForm(item);
-  flash("Set the physical stock quantity, save, then publish to BIBLIO.");
-};
-$("#biblio-publish-submit").onclick = async () => {
-  const current = state.biblioPublish;
-  if (!current?.itemId) return;
-  const button = $("#biblio-publish-submit");
-  if (button.disabled) return;
-  const payload = { source_listing_id: current.sourceListingId || null };
-  document.querySelectorAll(".biblio-review-input").forEach((field) => {
-    const value = String(field.value || "").trim();
-    const required = field.dataset.required === "true";
-    if (!value && required) return;
-    if (field.dataset.field === "price_cents") {
-      if (value) payload.price_cents = Math.round(Number(value) * 100);
-    } else if (field.dataset.field === "pages") {
-      payload.pages = value === "" ? null : Number(value);
-    } else if (field.dataset.type === "boolean") {
-      payload[field.dataset.field] = value === "" ? null : value === "true";
-    } else {
-      payload[field.dataset.field] = value;
-    }
-  });
-  button.disabled = true;
-  button.textContent = "Queueing BIBLIO…";
-  try {
-    const result = await api("/api/app/inventory/" + encodeURIComponent(current.itemId) + "/publish/biblio", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
-    flash("BIBLIO listing and available Vinted photos queued for FTP publication.");
-    $("#biblio-publish-panel").classList.add("hidden");
-    state.biblioPublish = null;
-    await inventory();
-  } catch (error) {
-    flash(error.message, true);
-    button.disabled = false;
-    button.textContent = current.data.action === "update" ? "Update on BIBLIO" : "Publish to BIBLIO";
-  }
 };
 
 function averageCostPayload(preview = true) {
@@ -5003,7 +4195,7 @@ async function reconcile() {
     api("/api/app/cross-channel-actions"),
   ]);
   state.inventoryItems = inventoryData.items || [];
-  state.listings = (listingData.listings || []).filter(row => row.channel !== "biblio");
+  state.listings = (listingData.listings || []);
   renderReconciliation(data, crossData);
 }
 
@@ -5342,7 +4534,7 @@ async function loadListingFeed(force = false) {
     if (epoch !== feedEpoch || !state.me) return;
     if (typeof diagnosticLog === "function") diagnosticLog("info", "listings.initial_feed",
       (data.listings || []).length + " rows · " + (Date.now() - started) + "ms");
-    listingFeedCache = {rows:(data.listings || []).filter(row => row.channel !== "biblio"),
+    listingFeedCache = {rows:(data.listings || []),
       at:Date.now(), agePending:Boolean(data.age_history_pending)};
     renderCachedListingFeed();
     $("#listings-sync-note").textContent = listingFeedNote();
@@ -5432,7 +4624,7 @@ function renderListingStats(rows, duplicates) {
 function renderListings() {
   const category = globalThis.CategoryTables?.category("listing", state.me, renderListings) || "";
   updateOptionalFilterSummaries();
-  const rows = (state.listings || []).filter(row => row.channel !== "biblio").map((row, _index) => ({ ...row, _index }));
+  const rows = (state.listings || []).map((row, _index) => ({ ...row, _index }));
   const query = $("#listing-search").value.trim().toLowerCase();
   const channel = $("#listing-channel").value;
   const status = $("#listing-status").value;
@@ -5488,7 +4680,7 @@ function renderListings() {
           + '<td><div class="title">' + title
           + (duplicateCount ? '<span class="duplicate-pill">' + duplicateCount + " copies</span>" : "")
           + '</div><div class="sub">' + esc(row.external_sku || row.external_id || "") + "</div>"
-          + biblioListingDetails(row) + "</td>"
+          + "</td>"
           + "<td>" + marketplaceListingBadge(row) + "</td>"
           + "<td>" + esc(row.status) + "</td>"
           + (showDate ? (() => {
@@ -6915,7 +6107,7 @@ function marketplaceRuntimeDetails(market, definitions) {
 function renderMarketplaceDevelopment(definitions) {
   const root = $("#marketplace-development");
   if (!root) return;
-  const markets = (definitions?.channels || []).filter(row => row.channel !== "biblio");
+  const markets = (definitions?.channels || []);
   if (!markets.length) {
     root.textContent = "No marketplace audit is available.";
     return;
@@ -6992,38 +6184,6 @@ async function inspectUncertainMarketplaceOperation(operationId, button, itemId 
 }
 
 async function openMarketplaceRecovery(kind, inventoryItemId = null, bookId = null) {
-  if (kind === "biblio_photos" || kind === "biblio_compare") {
-    if (currentConnectorPage() !== "biblio") await selectView("connector-biblio");
-  }
-  if (kind === "biblio_photos") {
-    activateWorkspaceTab("connector", "photos");
-    const panel = $(".biblio-photos-panel");
-    if (!panel) return flash("BIBLIO photo repair is not available. Check connection settings.", true);
-    panel.open = true;
-    state.biblioPhotoExpanded = true;
-    panel.scrollIntoView({behavior:"smooth",block:"center"});
-    const select = $("#biblio-photo-book-select");
-    if (bookId) {
-      state.biblioPhotoTarget = bookId;
-      await loadBiblioPhotoChoices();
-      if (select) select.value = bookId;
-      const field = $("#biblio-photo-book-id");
-      if (field) field.value = bookId;
-      await inspectBiblioPhotoTarget();
-    } else if (select) select.focus();
-    return;
-  }
-  if (kind === "biblio_compare") {
-    activateWorkspaceTab("connector", "compare");
-    const panel = $("#biblio-compare-panel");
-    if (!panel || panel.classList.contains("hidden")) {
-      return flash("Connect BIBLIO before comparing its inventory export.", true);
-    }
-    panel.open = true;
-    panel.scrollIntoView({behavior:"smooth",block:"center"});
-    $("#biblio-import-file")?.focus();
-    return;
-  }
   if (kind === "inspect_item" && inventoryItemId) {
     await selectView("inventory");
     activateWorkspaceTab("inventory", "items");
@@ -7036,7 +6196,7 @@ function renderMarketplaceOperations(data, rootSelector = "#marketplace-operatio
   if (!root) return;
   const scoped = rootSelector === "#connector-operations-list";
   const filterKey = scoped ? "connectorActivityFilter" : "marketplaceActivityFilter";
-  const operations = (data?.operations || []).filter(op => op.channel !== "biblio");
+  const operations = data?.operations || [];
   const needsReview = op => ["failed", "attention", "needs_verification"].includes(op.status);
   const openCount = operations.filter(needsReview).length;
   const workingCount = operations.filter(op => ["queued", "running"].includes(op.status)).length;
@@ -7051,12 +6211,11 @@ function renderMarketplaceOperations(data, rootSelector = "#marketplace-operatio
     || String(b.created_at || "").localeCompare(String(a.created_at || "")))
     .filter(op => selectedFilter === "all" || needsReview(op));
   const actionLabel = op => op.type === "sync"
-    ? op.channel === "biblio" ? "Listing update" : "Import"
+    ? "Import"
     : ({publish:"Publish listing",update:"Update listing",photos:"Photos",
       close:"Close sold listing",verify:"Check listing"}[op.type] || op.type);
   const cards = visible.map(op => {
     const nextStep = op.next_step || null;
-    const photoJob = op.channel === "biblio" && op.type === "photos";
     const failed = op.status === "failed";
     const attention = needsReview(op);
     const lastInspection = op.result?.inspection;
@@ -7067,11 +6226,7 @@ function renderMarketplaceOperations(data, rootSelector = "#marketplace-operatio
       : op.target || "One listing");
     // Lead with a single explanation and an action, not several backend states.
     let explanation = "";
-    if (photoJob && attention) {
-      explanation = failed
-        ? "The photo upload failed. Check the connection and which pictures are missing before sending anything again."
-        : "Photos were sent, but we cannot tell whether BIBLIO displays them. Check the book before resending.";
-    } else if (op.status === "needs_verification" || op.status === "attention") {
+    if (op.status === "needs_verification" || op.status === "attention") {
       explanation = op.can_inspect_remote
         ? "We could not confirm the change. Check the marketplace without sending it again."
         : (nextStep?.detail || "Check the result on the marketplace before trying again.");
@@ -7083,17 +6238,12 @@ function renderMarketplaceOperations(data, rootSelector = "#marketplace-operatio
       explanation = op.verification === "no_remote_changes"
         ? "Nothing needed updating."
         : op.verification === "remote_verified" ? "Checked on the marketplace."
-        : op.channel === "biblio"
-          ? "Files sent. Check BIBLIO to confirm the changes appear."
-          : "Finished.";
+        : "Finished.";
     } else {
       explanation = op.status === "queued" ? "Waiting to start." : "Working on it.";
     }
-    const recoveryLabel = nextStep?.kind === "biblio_photos" ? "Check book photos"
-      : nextStep?.kind === "biblio_compare" ? "Compare BIBLIO listings"
-      : nextStep?.kind === "inspect_item" ? "Open listing"
-      : nextStep?.label || "Review";
-    const recovery = nextStep && ["biblio_photos","biblio_compare","inspect_item"].includes(nextStep.kind)
+    const recoveryLabel = nextStep?.kind === "inspect_item" ? "Open listing" : nextStep?.label || "Review";
+    const recovery = nextStep && ["inspect_item"].includes(nextStep.kind)
       ? '<button class="btn primary marketplace-operation-next" type="button" data-kind="'
         + esc(nextStep.kind) + '" data-item="' + esc(op.inventory_item_id || "")
         + '" data-book="' + esc(op.book_id || "") + '">'
@@ -7257,15 +6407,11 @@ function connectorHealth(connector) {
       next:"Test the connection again before relying on a new import.",
     };
     return {
-      state:"verified",label:connector.channel === "biblio" ? "FTP login checked" : "Read access checked",
-      message:connector.channel === "biblio"
-        ? "FTP login and directory access were checked. Book and photo publication were not verified."
-        : connector.channel === "ebay"
+      state:"verified",label:"Read access checked",
+      message:connector.channel === "ebay"
           ? "Active-listing read access passed. Order imports and listing writes were not tested."
           : "Catalog/order read access passed. Publishing and stock writes were not tested.",
-      next:connector.channel === "biblio"
-        ? "Send changed listings, then compare with a BIBLIO export to verify processing."
-        : connector.last_synced_at
+      next:connector.last_synced_at
           ? "Review imported listings in Inventory."
           : "Import marketplace data to populate the dashboard.",
     };
@@ -7282,15 +6428,13 @@ function connectorHealth(connector) {
 }
 
 async function testMarketplaceConnection(channel, button) {
-  if (channel !== "biblio" && !connectorSchemas[channel]?.test) return;
+  if (!connectorSchemas[channel]?.test) return;
   const title = connectorSchemas[channel].title;
   if (button) button.disabled = true;
   try {
     const result = await api("/api/app/connectors/" + encodeURIComponent(channel)
       + "/test-connection", {method:"POST"});
-    const message = channel === "biblio"
-      ? "BIBLIO: FTP login checked. Book and photo publication were not checked."
-      : channel === "ebay"
+    const message = channel === "ebay"
         ? "eBay: seller listing access confirmed. Order import and listing edits were not tested."
         : title + ": read access confirmed. Publishing and stock edits were not tested.";
     if (state.connectorChannel === channel) $("#connector-config-status").textContent = message;
@@ -7307,174 +6451,6 @@ async function testMarketplaceConnection(channel, button) {
     if (button) button.disabled = false;
   }
 }
-
-function renderBiblioDashboardPostings(rows) {
-  const root = $("#biblio-postings-content");
-  if (!root) return;
-  const query = ($("#biblio-postings-search")?.value || "").trim().toLowerCase();
-  const items = (rows || []).filter(item =>
-    [item.title, item.book_id].some(value => String(value || "").toLowerCase().includes(query)));
-  const limit = Math.max(12, Number(state.biblioBookVisibleLimit || 12));
-  const shown = items.slice(0, limit);
-  const selected = items.find(item =>
-    String(item.book_id || "") === String(state.biblioSelectedBookId || ""));
-  const status = item => item.dashboard_removed ? "Removed here"
-    : item.remote_missing ? "Missing on BIBLIO" : "Prepared";
-  const bookRows = shown.map(item => {
-    const chosen = selected && String(selected.book_id) === String(item.book_id);
-    return '<button class="biblio-book-pick' + (chosen ? ' selected' : '')
-      + '" type="button" data-book="' + esc(item.book_id)
-      + '" aria-pressed="' + Boolean(chosen) + '">'
-      + '<span class="biblio-book-name">' + esc(item.title || "Untitled") + '</span>'
-      + (item.dashboard_removed || item.remote_missing
-        ? '<span class="biblio-book-status' + (item.remote_missing ? ' needs-check' : '')
-          + '">' + esc(status(item)) + '</span>' : '')
-      + '</button>';
-  }).join("");
-  let selectedHtml = "";
-  if (selected) {
-    const removed = Boolean(selected.dashboard_removed);
-    const photoIssue = /error|fail|uncertain/i.test(String(selected.photo_state || ""));
-    const explanation = removed
-      ? "This record was removed from the dashboard. The BIBLIO listing was not deleted."
-      : selected.remote_missing
-        ? "This book was missing from the last complete BIBLIO export. Check the seller account before resending."
-        : "Prepared in your dashboard. Check BIBLIO to confirm whether it is published.";
-    selectedHtml = '<section class="biblio-book-detail" aria-label="Selected book">'
-      + '<div class="biblio-book-detail-top"><div>'
-      + '<h3>' + esc(selected.title || "Untitled") + '</h3>'
-      + '<p>Book ID ' + esc(selected.book_id) + '</p></div>'
-      + '<button class="btn biblio-close-book" type="button" aria-label="Close book details">Close</button>'
-      + '</div>'
-      + '<p class="biblio-book-guidance">' + esc(explanation) + '</p>'
-      + (!removed ? '<p class="biblio-book-photo-status">'
-        + Number(selected.photo_count || 0) + ' source photos'
-        + (photoIssue ? ' · Photo upload needs checking' : '')
-        + '</p>' : '')
-      + '<div class="biblio-book-actions">'
-      + (!removed ? '<button class="btn primary biblio-check-book-photos" type="button" data-book="'
-        + esc(selected.book_id) + '" data-item="' + esc(selected.inventory_item_id || "")
-        + '">Check photos</button>' : '')
-      + (!removed && selected.remote_missing
-        ? '<button class="btn biblio-resend-book" type="button" data-book="'
-          + esc(selected.book_id) + '">Resend book details…</button>' : '')
-      + '<button class="btn biblio-posting-action" type="button" data-item="'
-      + esc(selected.inventory_item_id || "") + '" data-book="' + esc(selected.book_id)
-      + '" data-action="' + (removed ? 'readd' : 'remove') + '">'
-      + (removed ? 'Review and re-add…' : 'Remove from dashboard…') + '</button>'
-      + '</div></section>';
-  }
-  root.innerHTML =
-    '<div class="biblio-book-results-head"><span>' + items.length
-    + (items.length === 1 ? ' book' : ' books')
-    + (query ? ' found' : ' prepared in dashboard') + '</span>'
-    + (items.length > shown.length ? '<span>Showing ' + shown.length + '</span>' : '')
-    + '</div>'
-    + selectedHtml
-    + '<div class="biblio-book-list" aria-label="Books">'
-    + (bookRows || '<p class="biblio-book-empty">'
-      + (query ? 'No matching books. Try another title or Book ID.'
-        : 'No BIBLIO books in the dashboard yet.') + '</p>')
-    + '</div>'
-    + (items.length > shown.length
-      ? '<button class="btn biblio-show-more-books" type="button">Show more books</button>' : '')
-    + '<p class="biblio-book-footnote">Prepared books are not necessarily published on BIBLIO.</p>';
-  $$(".biblio-book-pick").forEach(button => {
-    button.onclick = () => {
-      state.biblioSelectedBookId = button.dataset.book;
-      renderBiblioDashboardPostings(rows);
-      root.querySelector(".biblio-book-detail h3")?.scrollIntoView({
-        behavior:"smooth", block:"nearest"
-      });
-    };
-  });
-  $(".biblio-close-book")?.addEventListener("click", () => {
-    const bookId = state.biblioSelectedBookId;
-    state.biblioSelectedBookId = null;
-    renderBiblioDashboardPostings(rows);
-    const pick = Array.from(root.querySelectorAll(".biblio-book-pick"))
-      .find(button => button.dataset.book === bookId);
-    pick?.focus();
-  });
-  $(".biblio-show-more-books")?.addEventListener("click", () => {
-    state.biblioBookVisibleLimit = limit + 12;
-    renderBiblioDashboardPostings(rows);
-    $(".biblio-show-more-books")?.focus();
-  });
-  $$(".biblio-check-book-photos").forEach(button => {
-    button.onclick = () => openMarketplaceRecovery(
-      "biblio_photos", button.dataset.item || null, button.dataset.book || null);
-  });
-  $$(".biblio-resend-book").forEach(button => {
-    button.onclick = async () => {
-      const bookId = button.dataset.book;
-      if (!window.confirm("Resend this book's inventory details to BIBLIO? "
-        + "Photos and other books will not be resent. Check BIBLIO Upload History first.")) return;
-      button.disabled = true;
-      try {
-        const result = await api("/api/app/connectors/biblio/retry-listing-inventory", {
-          method:"POST", body:JSON.stringify({book_id:bookId}),
-        });
-        flash(result.already_queued ? "This book is already queued." :
-          "Book details queued. Check BIBLIO Upload History to confirm processing.");
-        await connections();
-      } catch (error) {
-        flash("Could not resend book details: " + error.message, true);
-        button.disabled = false;
-      }
-    };
-  });
-  $$(".biblio-posting-action").forEach(button => {
-    button.onclick = async () => {
-      if (button.dataset.action === "readd") {
-        await selectView("inventory");
-        await openBiblioPublish(button.dataset.item);
-        return;
-      }
-      const bookId = button.dataset.book;
-      if (!window.confirm("Remove " + bookId + " only from this dashboard? "
-        + "It will remain on BIBLIO. No deletion will be sent.")) return;
-      button.disabled = true;
-      try {
-        await api("/api/app/inventory/" + encodeURIComponent(button.dataset.item)
-          + "/marketplaces/biblio/remove-local", {
-            method:"POST", body:JSON.stringify({book_id:bookId}),
-          });
-        state.biblioBookChoices = null;
-        state.biblioSelectedBookId = null;
-        flash("Removed from dashboard. The BIBLIO listing has not been deleted.");
-        await loadBiblioDashboardPostings();
-      } catch (error) {
-        button.disabled = false;
-        flash("Could not remove dashboard record: " + error.message,true);
-      }
-    };
-  });
-}
-async function loadBiblioDashboardPostings() {
-  if (currentConnectorPage() !== "biblio") return;
-  const data = await api("/api/app/connectors/biblio/dashboard-postings");
-  if (currentConnectorPage() !== "biblio") return;
-  state.biblioDashboardPostings = data.postings || [];
-  renderBiblioDashboardPostings(state.biblioDashboardPostings);
-}
-const biblioPostingsPanel = $("#biblio-dashboard-postings-panel");
-if (biblioPostingsPanel) biblioPostingsPanel.addEventListener("toggle", () => {
-  if (biblioPostingsPanel.open && currentConnectorPage() === "biblio")
-    loadBiblioDashboardPostings().catch(error =>
-      $("#biblio-postings-content").textContent = "Could not load postings: " + error.message);
-});
-const biblioPostingsSearch = $("#biblio-postings-search");
-if (biblioPostingsSearch) biblioPostingsSearch.oninput =
-  () => renderBiblioDashboardPostings(state.biblioDashboardPostings || []);
-const biblioPostingsRefresh = $("#biblio-postings-refresh");
-if (biblioPostingsRefresh) biblioPostingsRefresh.onclick = async () => {
-  biblioPostingsRefresh.disabled = true;
-  try { await loadBiblioDashboardPostings(); }
-  catch (error) { flash("Could not refresh postings: " + error.message,true); }
-  finally { biblioPostingsRefresh.disabled = false; }
-};
-
 
 function bridgeUpdaterRequest(mode, enabled) {
   const id = typeof crypto.randomUUID === "function" ? crypto.randomUUID() : Date.now() + "-" + Math.random();
@@ -7612,18 +6588,12 @@ async function connections() {
   // A connector load may finish after the user has switched pages. Do not
   // render a stale account into the currently selected connector screen.
   const requestedView = state.view;
-  if (state.biblioActivityTimer) {
-    clearTimeout(state.biblioActivityTimer);
-    state.biblioActivityTimer = null;
-  }
   const [data, devices] = await Promise.all([
     api("/api/app/connectors"),
     api("/api/app/extension/devices"),
   ]);
-  const biblioActivity = null;
   if (state.view !== requestedView) return data;
-  state.connectors = (data.connectors || []).filter(row => row.channel !== "biblio");
-  state.biblioActivity = biblioActivity;
+  state.connectors = (data.connectors || []);
   // Activity is requested only when the user opens it, not on every
   // connection refresh. This keeps ordinary pages fast and quiet.
   if ($("#marketplace-operations-panel")?.open || $("#connector-page-activity")?.open) {
@@ -7635,10 +6605,6 @@ async function connections() {
     }
   }
   if (state.view !== requestedView) return data;
-  if (requestedView === "connector-biblio" && $("#biblio-dashboard-postings-panel")?.open) {
-    loadBiblioDashboardPostings().catch(error =>
-      flash("Could not load BIBLIO dashboard postings: " + error.message, true));
-  }
   const featured = state.connectors.filter(connector =>
     connectorPageChannels.includes(connector.channel)
     && (connector.configured || ["vinted","vestiaire"].includes(connector.channel))
@@ -7671,52 +6637,6 @@ async function connections() {
     const configure = connectorSchemas[channel]
       ? '<button class="btn configure" data-c="' + name + '" type="button">'
         + (connector.configured ? 'Connection settings' : 'Set up connection') + '</button>' : '';
-    if (channel === "biblio") {
-      const biblioStats = biblioActivity?.health || {};
-      const pending = Number(biblioStats.inventory_changes_pending || 0)
-        + Number(biblioStats.deletes_pending || 0);
-      const photoAttention = Number(biblioStats.photo_attention || 0);
-      return '<section class="connector connector--biblio" data-connector-channel="biblio" aria-label="BIBLIO">'
-        + '<div class="connector-header connector-status-only">'
-        + '<span class="connection-state ' + esc(health.state) + '">'
-        + esc(ready ? health.label : "Connect your account") + '</span></div>'
-        + '<div class="connector-task-grid" aria-label="BIBLIO tasks">'
-        + '<button class="connector-task-card biblio-go-inventory" type="button">'
-        + '<strong>Publish a book <span aria-hidden="true">→</span></strong>'
-        + '<span>Choose a book in Inventory and review its details.</span></button>'
-        + '<button class="connector-task-card biblio-fix-photos" type="button"' + (ready ? '' : ' disabled') + '>'
-        + '<strong>Check book photos <span aria-hidden="true">→</span></strong>'
-        + '<span>' + (photoAttention ? photoAttention + ' books to review.' : 'Choose a book and check the photos shown on BIBLIO.') + '</span></button>'
-        + '<button class="connector-task-card biblio-verify" type="button"' + (ready ? '' : ' disabled') + '>'
-        + '<strong>Check my BIBLIO listings <span aria-hidden="true">→</span></strong>'
-        + '<span>Compare with a file exported from your seller account.</span></button>'
-        + '</div>'
-        + (ready
-          ? '<div class="connector-action-strip"><div><strong>'
-            + (pending ? pending + ' change' + (pending === 1 ? '' : 's') + ' ready to send'
-              : 'No pending changes') + '</strong>'
-            + '<p>' + (pending ? 'Check BIBLIO after sending to confirm the books appear.'
-              : 'Use Publish a book to prepare another listing.') + '</p></div>'
-            + '<button class="btn primary sync" data-c="biblio" type="button"'
-            + (pending ? '' : ' disabled title="No changes waiting to be sent"')
-            + '>Send ' + (pending ? pending + ' pending change' + (pending === 1 ? '' : 's') : 'changes') + '</button></div>'
-          : '<div class="connector-action-strip"><div><strong>Account setup needed</strong>'
-            + '<p>Connect your BIBLIO seller account before sending books or photos.</p></div>'
-            + '<button class="btn primary configure" data-c="biblio" type="button">Connect BIBLIO</button></div>')
-        + renderBiblioActivity(biblioActivity, ready)
-        + '<details class="connection-technical-help connector-account-help"><summary>Account and photo setup</summary>'
-        + '<p>Before the first upload, check BIBLIOdirect → Inventory → Upload Settings: '
-        + 'the seller-side import filter must match the selected file format. '
-        + 'Successful FTP transfer does not prove the book is live.</p>'
-        + '<p>Photos use the BIBLIO filename pattern BookID.jpg, BookID_1.jpg, BookID_2.jpg. '
-        + 'Your seller account must support this pattern for multiple photos to appear. '
-        + '<a href="https://help.biblio.com/en/support/solutions/articles/70000339419" target="_blank" rel="noopener noreferrer">BIBLIO photo setup guide</a>.</p>'
-        + '<p>' + esc(health.message) + ' ' + esc(health.next) + '</p></details>'
-        + '<div class="connector-settings-row">'
-        + (ready ? '<button class="btn test-marketplace" data-c="biblio" type="button">Check account access</button>' : '')
-        + '</div>'
-        + '</section>';
-    }
     if (channel === "vestiaire") {
       return '<section class="connector"><div class="connector-header"><div><h2>Vestiaire Collective</h2><p>Manual cross-listing; no account credentials or website automation.</p></div><span class="connection-state ready">Manual</span></div>'
         + '<p>Choose an inventory item and use Cross-list to prepare a draft, export photos and confirm its publication or sale.</p>'
@@ -7796,23 +6716,15 @@ async function connections() {
     button.onclick = () => selectView("connector-" + button.dataset.c);
   });
   const selectedChannel = currentConnectorPage();
-  $("#connector-page-biblio").classList.toggle("hidden", selectedChannel !== "biblio");
   $("#connector-page-vinted").classList.toggle("hidden", selectedChannel !== "vinted");
   const current = state.connectors.find(connector => connector.channel === selectedChannel);
   const pageLogo = $("#connector-page-logo");
   if (pageLogo) pageLogo.innerHTML = marketplaceLogo(selectedChannel);
   $("#connector-page-heading").textContent = current?.display_name
     || (selectedChannel === "vinted" ? "Vinted" : connectorSchemas[selectedChannel]?.title || "Marketplace");
-  $("#connector-page-description").textContent = selectedChannel === "biblio"
-    ? "Publish a book, correct photos or check what BIBLIO has listed."
-    : selectedChannel === "vinted"
-      ? "Connect your browser and review your latest Vinted updates."
-      : "Import listings, manage your account or check an issue.";
-  // Preserve panels the user has opened when refreshing, rather than making
-  // expanded instructions unexpectedly disappear on every repaint.
-  const openBiblioPanels = [".biblio-photos-panel", ".biblio-history-panel",
-    ".biblio-recovery-panel", ".biblio-photo-manual-id", ".biblio-photo-advanced"]
-    .filter(selector => $(selector)?.open);
+  $("#connector-page-description").textContent = selectedChannel === "vinted"
+    ? "Connect your browser and review your latest Vinted updates."
+    : "Import listings, manage your account or check an issue.";
   // Remove guidance carried over from a previously selected connector.
   $("#connector-page-settings .connector-account-help")?.remove();
   $("#connector-page-settings .connector-settings-row")?.remove();
@@ -7821,41 +6733,13 @@ async function connections() {
   if (selectedChannel === "vinted") mountBridgeUpdater();
   if (selectedChannel === "vestiaire" && $("#vestiaire-go-inventory")) $("#vestiaire-go-inventory").onclick = () => selectView("inventory");
 
-  // Keep technical recovery and the multi-step wizard out of the overview.
-  // Moving actual DOM nodes (instead of duplicating them) preserves the same
-  // IDs, inputs, event handlers and single source of truth.
-  ["#connector-page-photos", "#connector-page-biblio-activity"].forEach(selector => {
-    $(selector).replaceChildren();
-  });
-  if (selectedChannel === "biblio") {
-    const photoWizard = $("#connector-page-card .biblio-photos-panel");
-    if (photoWizard) $("#connector-page-photos").appendChild(photoWizard);
-    for (const selector of [".biblio-history-panel", ".biblio-recovery-panel"]) {
-      const panel = $("#connector-page-card " + selector);
-      if (panel) $("#connector-page-biblio-activity").appendChild(panel);
-    }
-  }
-  openBiblioPanels.forEach(selector => {
-    const panel = $(selector);
-    if (panel) panel.open = true;
-  });
-  if (selectedChannel === "biblio" && workspaceTabState.connector === "photos") {
-    const wizard = $("#connector-page-photos .biblio-photos-panel");
-    if (wizard) wizard.open = true;
-  }
-  // Technical FTP guidance belongs to Account, never between Overview tasks.
   const accountHelp = $("#connector-page-card .connector-account-help");
   if (accountHelp) $("#connector-page-settings").appendChild(accountHelp);
   const accountActions = $("#connector-page-card .connector-settings-row");
   if (accountActions) $("#connector-page-settings").appendChild(accountActions);
 
   // Hide irrelevant tabs; these are tasks, not arbitrary account internals.
-  const isBiblio = selectedChannel === "biblio";
   const isVinted = selectedChannel === "vinted";
-  const canRepairPhotos = isBiblio && Boolean($("#connector-page-photos .biblio-photos-panel"));
-  $(".connector-photos-tab").classList.toggle("hidden", !canRepairPhotos);
-  $(".connector-books-tab").classList.toggle("hidden", !isBiblio);
-  $(".connector-compare-tab").classList.toggle("hidden", !isBiblio);
   const accountTab = $(".connector-account-tab");
   accountTab.textContent = isVinted ? "My browsers" : "Account";
   $("#connector-account-title").textContent = isVinted ? "Connected Chrome browsers" : "Account connection";
@@ -7870,41 +6754,8 @@ async function connections() {
     ? "The Chrome extension updates saved data without constant Vinted background scans."
     : accountHealth?.message || "Connect an account to get started.";
   $("#connector-account-configure").classList.toggle("hidden", isVinted || !connectorSchemas[selectedChannel]);
-  if (selectedChannel !== "biblio" && ["photos","books","compare"].includes(workspaceTabState.connector)) {
-    activateWorkspaceTab("connector", "overview");
-  }
   $("#other-marketplaces-count").textContent = String(other.length);
   $("#other-marketplaces").classList.toggle("hidden", other.length === 0);
-  const compareAvailable = state.connectors.some(connector =>
-    connector.channel === "biblio" && connector.operational);
-  $("#biblio-compare-panel").classList.toggle("hidden", !compareAvailable);
-  const compareTab = $('[data-workspace-tabs="connector"] [data-workspace-tab="compare"]');
-  if (compareTab) compareTab.classList.toggle("hidden", !isBiblio || !compareAvailable);
-  if (!compareAvailable && workspaceTabState.connector === "compare") {
-    activateWorkspaceTab("connector", "overview");
-  }
-  const openCompare = $(".biblio-open-compare");
-  if (openCompare) openCompare.onclick = () => {
-    activateWorkspaceTab("connector", "compare");
-    const panel = $("#biblio-compare-panel");
-    panel.open = true;
-    panel.scrollIntoView({behavior:"smooth", block:"start"});
-  };
-  const trackedPanels = [
-    [".biblio-photos-panel", "biblioPhotoExpanded"],
-    [".biblio-history-panel", "biblioActivityExpanded"],
-    [".biblio-recovery-panel", "biblioRecoveryExpanded"],
-  ];
-  trackedPanels.forEach(([selector, key]) => {
-    const panel = $(selector);
-    if (!panel) return;
-    panel.addEventListener("toggle", () => {
-      state[key] = panel.open;
-      if (key === "biblioPhotoExpanded" && panel.open) loadBiblioPhotoChoices();
-    });
-  });
-  if (state.biblioPhotoExpanded) loadBiblioPhotoChoices();
-
   document.querySelectorAll(".pair").forEach((button) => { button.onclick = () => pair(button); });
   $$(".configure").forEach((button) => {
     button.onclick = () => openConnectorConfig(button.dataset.c, data.connectors.find((row) => row.channel === button.dataset.c));
@@ -7920,15 +6771,6 @@ async function connections() {
   $$(".test-marketplace").forEach(button => {
     button.onclick = () => testMarketplaceConnection(button.dataset.c, button);
   });
-  $$(".biblio-go-inventory").forEach(button => {
-    button.onclick = () => selectView("inventory");
-  });
-  $$(".biblio-fix-photos").forEach(button => {
-    button.onclick = () => openMarketplaceRecovery("biblio_photos");
-  });
-  $$(".biblio-verify").forEach(button => {
-    button.onclick = () => openMarketplaceRecovery("biblio_compare");
-  });
   $$(".vinted-open-browsers").forEach(button => {
     button.onclick = () => {
       const panel = $("#paired-browsers-panel");
@@ -7943,238 +6785,16 @@ async function connections() {
       const channel = button.dataset.c;
       try {
         const result = await api("/api/app/connectors/" + channel + "/sync", { method: "POST" });
-        flash(channel === "biblio"
-          ? (result.already_queued
-              ? "Your BIBLIO upload is already in the queue. No second upload was started."
-              : "Changes queued for BIBLIO. You can follow the transfer below.")
-          : (result.already_queued ? "This import is already queued." : "Import queued."));
+        flash(result.already_queued ? "This import is already queued." : "Import queued.");
         await connections();
       } catch (error) {
-        flash("Could not start the " + (channel === "biblio" ? "BIBLIO upload" : "import")
+        flash("Could not start the import"
           + ": " + error.message, true);
       } finally {
         button.disabled = false;
       }
     };
   });
-  $$(".biblio-retry-photos").forEach((button) => {
-    button.onclick = async () => {
-      if (!window.confirm("This resends the pictures for EVERY active BIBLIO listing. It is much larger than repairing one book and cannot confirm BIBLIO has displayed them. Do you want to resend all photos?")) return;
-      button.disabled = true;
-      try {
-        await api("/api/app/connectors/biblio/retry-photos", { method: "POST" });
-        flash("All BIBLIO photos queued for re-upload. Unchanged listing details will not be resent.");
-        await connections();
-      } catch (error) {
-        flash(error.message, true);
-        button.disabled = false;
-      }
-    };
-  });
-  $$(".biblio-full-sync").forEach((button) => {
-    button.onclick = async () => {
-      if (!window.confirm("This resends ALL active BIBLIO listings and photos, including unchanged ones. It may take longer and is usually unnecessary. Do you want to continue?")) return;
-      button.disabled = true;
-      try {
-        await api("/api/app/connectors/biblio/full-sync", { method: "POST" });
-        flash("Complete BIBLIO catalogue re-upload queued.");
-        await connections();
-      } catch (error) {
-        flash(error.message, true);
-        button.disabled = false;
-      }
-    };
-  });
-
-  const inspectPhotosButton = $("#biblio-inspect-photos");
-  if (inspectPhotosButton) {
-    inspectPhotosButton.onclick = () => inspectBiblioPhotoTarget();
-    const field = $("#biblio-photo-book-id");
-    field.oninput = () => resetBiblioPhotoInspection(field.value.trim());
-    const chooser = $("#biblio-photo-book-select");
-    if (chooser) chooser.onchange = () => {
-      field.value = chooser.value;
-      resetBiblioPhotoInspection(chooser.value);
-    };
-    field.onkeydown = event => {
-      if (event.key === "Enter") {
-        event.preventDefault();
-        inspectBiblioPhotoTarget();
-      }
-    };
-  }
-  const backToBook = $("#biblio-photo-back-to-book");
-  if (backToBook) backToBook.onclick = () => setBiblioPhotoStep("choose");
-  const backToReview = $("#biblio-photo-back-to-review");
-  if (backToReview) backToReview.onclick = () => setBiblioPhotoStep("review");
-
-  const refreshPhotoSources = $("#biblio-refresh-photo-sources");
-  if (refreshPhotoSources) {
-    refreshPhotoSources.onclick = async () => {
-      const bookId = state.biblioPhotoInspection?.book_id;
-      if (!bookId) return flash("Choose a BIBLIO book first.", true);
-      if (!window.confirm("Replace prepared photos for this book with its last saved Vinted photos? "
-        + "This does not browse Vinted or send anything to BIBLIO.")) return;
-      refreshPhotoSources.disabled = true;
-      try {
-        const result = await api("/api/app/connectors/biblio/refresh-photo-sources", {
-          method: "POST", body: JSON.stringify({book_id:bookId}),
-        });
-        flash(result.changed
-          ? "Updated " + result.staged_count + " prepared photos. Review them before sending."
-          : "Prepared photos already match the saved Vinted listing.");
-        // A source change invalidates all previously selected photo indices.
-        state.biblioPhotoSelection = [];
-        await inspectBiblioPhotoTarget();
-      } catch (error) {
-        flash("Could not update prepared photos: " + error.message, true);
-      } finally {
-        refreshPhotoSources.disabled = false;
-      }
-    };
-  }
-
-  const sendSelectedPhotos = $("#biblio-send-selected-photos");
-  if (sendSelectedPhotos) {
-    sendSelectedPhotos.onclick = () => {
-      const info = state.biblioPhotoInspection;
-      if (!info || state.biblioPhotoTarget !== info.book_id || !info.active) return;
-      state.biblioPhotoSelection = biblioPhotoSelectedIndices();
-      if (!state.biblioPhotoSelection.length) return flash("Choose at least one photo.", true);
-      // This only opens the review stage. No upload occurs until the final button.
-      setBiblioPhotoStep("confirm");
-    };
-  }
-
-  const checkPhotoConnection = $("#biblio-photo-check-connection");
-  if (checkPhotoConnection) checkPhotoConnection.onclick = async () => {
-    checkPhotoConnection.disabled = true;
-    const status = $("#biblio-photo-connection-result");
-    if (status) status.textContent = "Checking BIBLIO access…";
-    try {
-      // Read-only login/directory check, never queues a photo or a Vinted request.
-      await api("/api/app/connectors/biblio/test-connection", {method:"POST"});
-      state.biblioPhotoConnectionChecked = true;
-      if (status) status.textContent = "Connection check passed. Publication is not guaranteed.";
-    } catch (error) {
-      state.biblioPhotoConnectionChecked = false;
-      if (status) status.textContent = "Connection still fails. No photos were sent. "
-        + "Check account settings before retrying.";
-      flash("BIBLIO connection check failed: " + error.message, true);
-    } finally {
-      checkPhotoConnection.disabled = false;
-      setBiblioPhotoStep("confirm");
-    }
-  };
-
-  const confirmSelectedPhotos = $("#biblio-confirm-selected-photos");
-  if (confirmSelectedPhotos) {
-    confirmSelectedPhotos.onclick = async () => {
-      const info = state.biblioPhotoInspection;
-      const indices = state.biblioPhotoSelection;
-      if (!info?.active || info.book_id !== state.biblioPhotoTarget
-          || !indices?.length) return;
-      if (biblioPhotoAccessProblem(info) && !state.biblioPhotoConnectionChecked)
-        return flash("Check your BIBLIO connection before resending photos.", true);
-      confirmSelectedPhotos.disabled = true;
-      try {
-        await api("/api/app/connectors/biblio/retry-listing-photos", {
-          method:"POST", body:JSON.stringify({book_id:info.book_id,photo_indices:indices}),
-        });
-        state.biblioPhotoSelection = [];
-        setBiblioPhotoStep("done");
-        // Avoid tearing down the wizard after queueing. A normal explicit
-        // connection refresh remains available for checking later results.
-      } catch (error) {
-        flash("Could not queue the selected photos: " + error.message, true);
-        setBiblioPhotoStep("confirm");
-      } finally {
-        confirmSelectedPhotos.disabled = false;
-        setBiblioPhotoStep(state.biblioPhotoStep);
-      }
-    };
-  }
-  const checkAnotherBook = $("#biblio-photo-done-another");
-  if (checkAnotherBook) checkAnotherBook.onclick = () => {
-    state.biblioPhotoTarget = "";
-    state.biblioPhotoInspection = null;
-    state.biblioPhotoSelection = [];
-    state.biblioPhotoError = "";
-    const select = $("#biblio-photo-book-select");
-    if (select) select.value = "";
-    const field = $("#biblio-photo-book-id");
-    if (field) field.value = "";
-    setBiblioPhotoStep("choose");
-  };
-  const viewUploadStatus = $("#biblio-photo-done-activity");
-  if (viewUploadStatus) viewUploadStatus.onclick = () => {
-    activateWorkspaceTab("connector", "activity");
-    refreshMarketplaceOperations().catch(error => flash(error.message, true));
-  };
-  // Restore the stage and selection on an ordinary status refresh.
-  $$(".biblio-missing-photo-set input[type=checkbox]").forEach(input => {
-    input.onchange = () => {
-      state.biblioPhotoSelection = biblioPhotoSelectedIndices();
-      setBiblioPhotoStep("review");
-    };
-  });
-  setBiblioPhotoStep(state.biblioPhotoStep);
-
-  const retryPhotosButton = $("#biblio-retry-listing-photos");
-  if (retryPhotosButton) {
-    retryPhotosButton.disabled = !state.biblioPhotoInspection?.active
-      || !(state.biblioPhotoInspection.biblio_source_photos || state.biblioPhotoInspection.vinted_source_photos);
-    retryPhotosButton.onclick = async () => {
-      const info = state.biblioPhotoInspection;
-      if (!info || $("#biblio-photo-book-id").value.trim() !== info.book_id) return;
-      if (!window.confirm("Resend the photos for " + info.title
-        + " (" + info.book_id + ")? The book details will not be reuploaded, and you will still need to check the photos on BIBLIO.")) return;
-      retryPhotosButton.disabled = true;
-      try {
-        const result = await api("/api/app/connectors/biblio/retry-listing-photos", {
-          method: "POST",
-          body: JSON.stringify({ book_id: info.book_id }),
-        });
-        flash("Photos for " + result.book_id + " queued for re-upload. The book details will not be resent.");
-        await inspectBiblioPhotoTarget();
-        await connections();
-      } catch (error) {
-        state.biblioPhotoError = error.message;
-        $("#biblio-photo-inspection").innerHTML = biblioPhotoInspectionHtml();
-        flash(error.message, true);
-      }
-    };
-  }
-
-  const failedPhotosButton = $("#biblio-retry-failed-photos");
-  if (failedPhotosButton) {
-    const info = state.biblioPhotoInspection;
-    failedPhotosButton.disabled = !info?.active || !info?.photo_error
-      || !(info.successful_file_transfers > 0)
-      || !(info.unconfirmed_file_transfers > 0);
-    failedPhotosButton.onclick = async () => {
-      const selected = state.biblioPhotoInspection;
-      if (!selected || $("#biblio-photo-book-id").value.trim() !== selected.book_id) return;
-      if (!window.confirm("Retry only the " + selected.unconfirmed_file_transfers
-        + " photo file(s) without a matching successful FTP receipt? Previously accepted files will be skipped. This does not prove BIBLIO displays any photo.")) return;
-      failedPhotosButton.disabled = true;
-      try {
-        const result = await api("/api/app/connectors/biblio/retry-listing-photos", {
-          method: "POST",
-          body: JSON.stringify({book_id: selected.book_id, failed_only: true}),
-        });
-        flash("Unconfirmed photo files queued for " + result.book_id + ". Other previously transferred files will be skipped.");
-        await inspectBiblioPhotoTarget();
-        await connections();
-      } catch (error) {
-        state.biblioPhotoError = error.message;
-        $("#biblio-photo-inspection").innerHTML = biblioPhotoInspectionHtml();
-        flash(error.message, true);
-        failedPhotosButton.disabled = false;
-      }
-    };
-  }
-
   $("#devices").innerHTML = devices.devices.length
     ? devices.devices.map((device) =>
       '<div class="device-row"><div><strong>' + esc(device.name) + '</strong><div class="sub">Version '
@@ -8246,56 +6866,6 @@ $("#connector-page-activity-refresh").onclick = async () => {
 $("#connections-inventory").onclick = () => selectView("inventory");
 $("#connections-reconcile").onclick = () => selectView("reconcile");
 
-function renderBiblioPauseState(until, configured = true) {
-  if (state.biblioPauseTimer) clearTimeout(state.biblioPauseTimer);
-  state.biblioPauseTimer = null;
-  const expiryMs = until ? Date.parse(until) : NaN;
-  const paused = configured && Number.isFinite(expiryMs) && expiryMs > Date.now();
-  $("#biblio-upload-pause").classList.toggle("hidden", paused);
-  $("#biblio-upload-pause").disabled = !configured;
-  $("#biblio-upload-resume").classList.toggle("hidden", !paused);
-  $("#biblio-upload-pause-status").textContent = !configured
-    ? "Set up BIBLIO before pausing transfers."
-    : paused
-      ? "BIBLIO transfers are paused until " + when(expiryMs) + "."
-      : "BIBLIO transfers are available.";
-  if (paused) {
-    state.biblioPauseTimer = setTimeout(() => {
-      renderBiblioPauseState(null, configured);
-      const row = (state.connectors || []).find((c) => c.channel === "biblio");
-      if (row) row.biblio_upload_paused_until = null;
-    }, Math.max(1000, expiryMs - Date.now() + 1000));
-  }
-}
-
-async function changeBiblioUploadPause(minutes) {
-  const pause = $("#biblio-upload-pause");
-  const resume = $("#biblio-upload-resume");
-  pause.disabled = true;
-  resume.disabled = true;
-  $("#biblio-upload-pause-status").textContent = minutes
-    ? "Pausing BIBLIO transfers..." : "Resuming BIBLIO transfers...";
-  try {
-    const result = await api("/api/app/connectors/biblio/upload-pause", {
-      method: "PUT",
-      body: JSON.stringify({ minutes }),
-    });
-    const current = (state.connectors || []).find((c) => c.channel === "biblio");
-    if (current) current.biblio_upload_paused_until = result.paused_until;
-    renderBiblioPauseState(result.paused_until);
-  } catch (error) {
-    const current = (state.connectors || []).find((c) => c.channel === "biblio");
-    renderBiblioPauseState(current?.biblio_upload_paused_until, Boolean(current?.configured));
-    flash("Could not change the BIBLIO upload pause: " + error.message, true);
-  } finally {
-    resume.disabled = false;
-    pause.disabled = !((state.connectors || []).find((c) => c.channel === "biblio")?.configured);
-  }
-}
-
-$("#biblio-upload-pause").onclick = () => changeBiblioUploadPause(60);
-$("#biblio-upload-resume").onclick = () => changeBiblioUploadPause(0);
-
 function openConnectorConfig(channel, connector) {
   const schema = connectorSchemas[channel];
   if (!schema) return;
@@ -8321,48 +6891,6 @@ function openConnectorConfig(channel, connector) {
     return '<label>' + esc(label) + '<input name="' + esc(name) + '" type="' + esc(type)
       + '" placeholder="' + esc(placeholder) + '" value="' + esc(value) + '"></label>';
   }).join("");
-  if (channel === "biblio") {
-    const toggles = Array.from(
-      $("#connector-fields").querySelectorAll('input[type="checkbox"]')
-    );
-    toggles.forEach((input) => {
-      input.onchange = async () => {
-        const wanted = input.checked;
-        const name = input.name;
-        const caption = name === "auto_sync"
-          ? "Automatic uploads after Vinted updates"
-          : "Unencrypted FTP fallback";
-        toggles.forEach((toggle) => { toggle.disabled = true; });
-        $("#connector-config-status").textContent = caption + ": saving...";
-        try {
-          const response = await api("/api/app/connectors/biblio/preferences", {
-            method: "PATCH",
-            body: JSON.stringify({ [name]: wanted }),
-          });
-          if (response[name] !== wanted) throw new Error("Server did not confirm this setting.");
-          const current = (state.connectors || []).find((row) => row.channel === "biblio");
-          if (current) {
-            current.saved_values = {
-              ...(current.saved_values || {}),
-              [name]: wanted ? "true" : "false",
-            };
-          }
-          $("#connector-config-status").textContent = caption + ": "
-            + (wanted ? "On" : "Off") + " - saved. Other connection fields require Save settings. "
-            + "Previously queued photo follow-ups may still run.";
-        } catch (error) {
-          input.checked = !wanted;
-          $("#connector-config-status").textContent = "Could not save "
-            + caption.toLowerCase() + ": " + error.message;
-          flash(error.message, true);
-        } finally {
-          toggles.forEach((toggle) => { toggle.disabled = false; });
-        }
-      };
-    });
-  }
-  $("#biblio-tools").classList.toggle("hidden", channel !== "biblio");
-  if (channel === "biblio") renderBiblioPauseState(connector?.biblio_upload_paused_until, Boolean(connector?.configured));
   renderEtsyOAuthTools(connector);
   $("#test-connector").classList.toggle("hidden", !schema.test || !connector?.operational);
   $("#remove-connector").classList.toggle("hidden", !connector?.configured);
@@ -8451,125 +6979,6 @@ $("#test-connector").onclick = () => {
   if (!channel) return;
   $("#connector-config-status").textContent = "Checking marketplace read access…";
   return testMarketplaceConnection(channel, $("#test-connector"));
-};
-
-$("#test-biblio").onclick = () => {
-  $("#connector-config-status").textContent = "Checking BIBLIO FTP login and directory access…";
-  return testMarketplaceConnection("biblio", $("#test-biblio"));
-};
-
-function biblioInventoryForm(file, authoritative = false) {
-  const form = new FormData();
-  form.append("file", file);
-  if (authoritative) form.append("authoritative", "true");
-  return form;
-}
-
-function biblioReconciliationText(result) {
-  return (Number(result.matched_clean || 0)) + " the same in both"
-    + " · " + Number(result.mismatched || 0) + " with different details"
-    + " · " + Number(result.remote_only || 0) + " on BIBLIO only"
-    + " · " + Number(result.missing_local || 0) + " in dashboard only";
-}
-
-function biblioComparisonHtml(result) {
-  const different = (result.mismatch_samples || []).slice(0, 12)
-    .map(row => '<li>' + esc(row.book_id) + ': ' + esc((row.fields || []).join(", ")) + '</li>')
-    .join("");
-  const warnings = Number(result.mismatched || 0) + Number(result.remote_only || 0)
-    + Number(result.missing_local || 0);
-  return '<div class="biblio-comparison-results">'
-    + '<strong>Comparison finished · ' + Number(result.remote_active || 0)
-    + ' active books in the BIBLIO file</strong>'
-    + '<p>' + esc(biblioReconciliationText(result)) + '</p>'
-    + (warnings
-      ? '<p>These are differences to review, not automatic errors or proof a photo is missing.</p>'
-      : '<p>Book identifiers and compared details match. Photos still need checking on BIBLIO.</p>')
-    + (different ? '<details><summary>See books with different details</summary><ul>' + different + '</ul></details>' : "")
-    + (result.remote_only_ids?.length
-      ? '<details><summary>Books only in the BIBLIO file</summary><p>'
-        + esc(result.remote_only_ids.join(", ")) + '</p></details>' : '')
-    + (result.missing_local_ids?.length
-      ? '<details><summary>Books only in the dashboard</summary><p>'
-        + esc(result.missing_local_ids.join(", ")) + '</p></details>' : '')
-    + '</div>';
-}
-
-const biblioImportInput = $("#biblio-import-file");
-if (biblioImportInput) biblioImportInput.onchange = () => {
-  state.biblioCompareCheckedFile = null;
-  state.biblioCompareResult = null;
-  $("#import-biblio").disabled = true;
-  $("#biblio-import-advanced").classList.add("hidden");
-  $("#biblio-import-advanced").open = false;
-  $("#biblio-compare-result").classList.add("hidden");
-  $("#biblio-compare-result").textContent = "";
-  $("#verify-biblio").disabled = !biblioImportInput.files?.length;
-};
-
-$("#verify-biblio").onclick = async () => {
-  const file = $("#biblio-import-file").files[0];
-  if (!file) return flash("Choose an inventory file downloaded from BIBLIO first.", true);
-  const button = $("#verify-biblio");
-  const message = $("#biblio-compare-result");
-  button.disabled = true;
-  $("#import-biblio").disabled = true;
-  state.biblioCompareCheckedFile = null;
-  state.biblioCompareResult = null;
-  message.classList.remove("hidden");
-  message.textContent = "Comparing listings…";
-  try {
-    const result = await api("/api/app/connectors/biblio/verify", {
-      method: "POST",
-      body: biblioInventoryForm(file),
-    });
-    state.biblioCompareCheckedFile = file;
-    state.biblioCompareResult = result;
-    $("#import-biblio").disabled = false;
-    $("#biblio-import-advanced").classList.remove("hidden");
-    message.innerHTML = biblioComparisonHtml(result);
-    await connections();
-  } catch (error) {
-    message.textContent = "Comparison failed: " + error.message;
-    flash(error.message, true);
-  } finally {
-    button.disabled = false;
-  }
-};
-
-$("#import-biblio").onclick = async () => {
-  const file = $("#biblio-import-file").files[0];
-  if (!file || state.biblioCompareCheckedFile !== file) {
-    return flash("Compare the selected BIBLIO file before applying it.", true);
-  }
-  const authoritative = Boolean($("#biblio-import-authoritative")?.checked);
-  const message = authoritative
-    ? "This changes dashboard listing records using the BIBLIO file. Because you selected COMPLETE inventory, books missing from that file will also be marked inactive locally. This does NOT edit BIBLIO. Continue?"
-    : "This imports BIBLIO listing information into your dashboard. Books missing from the file remain unchanged. This does NOT edit BIBLIO. Continue?";
-  if (!window.confirm(message)) return;
-  const button = $("#import-biblio");
-  const resultBox = $("#biblio-compare-result");
-  button.disabled = true;
-  resultBox.textContent = "Updating dashboard listing records from the selected BIBLIO file…";
-  try {
-    const result = await api("/api/app/connectors/biblio/import", {
-      method: "POST",
-      body: biblioInventoryForm(file, authoritative),
-    });
-    resultBox.innerHTML = '<strong>BIBLIO file applied to the dashboard.</strong>'
-      + '<p>' + esc(biblioReconciliationText(result)) + '</p>'
-      + '<p>This changed local BIBLIO listing records, not your live BIBLIO account.</p>';
-    state.biblioCompareCheckedFile = null;
-    state.biblioCompareResult = null;
-    $("#biblio-import-advanced").classList.add("hidden");
-    $("#biblio-import-advanced").open = false;
-    flash("Dashboard listing records updated. No files were sent to BIBLIO.");
-    await connections();
-  } catch (error) {
-    resultBox.textContent = "Could not apply file: " + error.message;
-    button.disabled = false;
-    flash(error.message, true);
-  }
 };
 
 async function pair(button) {

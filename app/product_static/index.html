@@ -321,21 +321,6 @@
           </section>
           <div id="cross-list-destinations" class="cross-list-destinations"></div>
         </div>
-        <div id="biblio-publish-panel" class="card form hidden">
-          <div class="card-head inline-head">
-            <div><p class="eyebrow">BIBLIO</p><h2 id="biblio-publish-title">Publish book</h2></div>
-            <button id="close-biblio-publish" class="btn" type="button">Close</button>
-          </div>
-          <p id="biblio-publish-source" class="muted"></p>
-          <div id="biblio-photo-preview" class="biblio-photo-preview hidden"></div>
-          <div id="biblio-publish-fields" class="biblio-preflight"></div>
-          <div id="biblio-publish-warning" class="muted"></div>
-          <div class="actions">
-            <button id="biblio-open-connections" class="btn hidden" type="button">Connect BIBLIO</button>
-            <button id="biblio-edit-stock" class="btn hidden" type="button">Edit stock</button>
-            <button id="biblio-publish-submit" class="btn primary" type="button">Publish to BIBLIO</button>
-          </div>
-        </div>
         <form id="bulk-form" class="card form hidden">
           <div class="card-head inline-head"><div><p class="eyebrow">BULK EDIT</p><h2>Edit selected inventory</h2></div><button id="cancel-bulk" class="btn" type="button">Cancel</button></div>
           <p class="muted">Only non-empty fields below are changed. Existing values in blank fields are left alone.</p>
@@ -874,24 +859,6 @@
           </details>
           </div>
         </div>
-        <details id="biblio-compare-panel" class="card connection-task-panel hidden">
-          <summary><span><strong>Check what is actually on BIBLIO</strong><small>Compare your dashboard with an inventory file downloaded from BIBLIO</small></span></summary>
-          <div class="connection-task-content">
-            <label class="connection-file-label" for="biblio-import-file">BIBLIO inventory export</label>
-            <input id="biblio-import-file" type="file" accept=".txt,.tsv,.csv,text/plain,text/csv">
-            <div class="biblio-compare-actions">
-              <button id="verify-biblio" class="btn primary" type="button" disabled>Compare listings</button>
-              <span>Read-only. Nothing changes on BIBLIO or in the dashboard.</span>
-            </div>
-            <div id="biblio-compare-result" class="connection-task-result hidden" role="status" aria-live="polite"></div>
-            <details id="biblio-import-advanced" class="connection-danger-zone hidden">
-              <summary>Update dashboard from this file (optional)</summary>
-              <p>Updates the dashboard only. Nothing is sent to BIBLIO.</p>
-              <label class="checkline"><input id="biblio-import-authoritative" type="checkbox"> <span>Complete export - mark dashboard listings absent from this file as inactive.</span></label>
-              <button id="import-biblio" class="btn danger" type="button" disabled>Apply to dashboard…</button>
-            </details>
-          </div>
-        </details>
         <form id="connector-config" class="card form hidden">
           <div class="card-head inline-head"><div><p class="eyebrow">CONNECTION</p><h2 id="connector-config-title"></h2></div><button type="button" id="close-connector-config" class="btn">Close</button></div>
           <p id="connector-config-help" class="muted"></p>
@@ -899,19 +866,6 @@
           <div id="etsy-tools" class="hidden">
             <p id="etsy-oauth-help" class="muted"></p>
             <div class="actions"><button id="authorize-etsy" class="btn primary hidden" type="button">Authorize with Etsy</button></div>
-          </div>
-          <div id="biblio-tools" class="hidden">
-            <p class="muted">These are the credentials your dashboard uses to send listing files to BIBLIO. Changing them does not send or edit books.</p>
-            <div class="connection-upload-pause">
-              <p id="biblio-upload-pause-status" class="muted" role="status">BIBLIO transfers are available.</p>
-              <div class="actions">
-                <button id="biblio-upload-pause" class="btn" type="button">Pause BIBLIO uploads for 1 hour</button>
-                <button id="biblio-upload-resume" class="btn hidden" type="button">Resume BIBLIO uploads now</button>
-              </div>
-              <p class="muted">The pause ends automatically. It does not change automatic sync after Vinted updates or interrupt uploads already in progress.</p>
-            </div>
-            <button id="test-biblio" class="btn" type="button">Check BIBLIO connection</button>
-            <details class="connection-technical-help"><summary>About FTP and secure connections</summary><p>The dashboard prefers encrypted FTPS. BIBLIO documents standard FTP; unencrypted FTP needs your explicit permission in the settings above. An FTP connection test does not mean a book is publicly listed.</p></details>
           </div>
           <div class="actions"><button class="btn primary">Save connection</button><button id="test-connector" class="btn hidden" type="button">Test read access</button><button id="remove-connector" class="btn danger hidden" type="button">Remove credentials</button></div>
           <p id="connector-config-status" class="muted"></p>
@@ -944,34 +898,11 @@
         </div>
         <div class="dashboard-tabbar dashboard-section-tabs connector-workflow-tabs" role="tablist" aria-label="Marketplace tasks" data-workspace-tabs="connector">
           <button class="dashboard-tab active" role="tab" type="button" aria-selected="true" aria-controls="connector-overview-panel" data-workspace-tab="overview">Overview</button>
-          <button class="dashboard-tab connector-photos-tab" role="tab" type="button" aria-selected="false" aria-controls="connector-photos-panel" data-workspace-tab="photos">Check photos</button>
-          <button class="dashboard-tab connector-books-tab" role="tab" type="button" aria-selected="false" aria-controls="connector-listings-panel" data-workspace-tab="books">Find a book</button>
-          <button class="dashboard-tab connector-compare-tab" role="tab" type="button" aria-selected="false" aria-controls="biblio-listings-compare-panel" data-workspace-tab="compare">Compare export</button>
           <button class="dashboard-tab connector-account-tab" role="tab" type="button" aria-selected="false" aria-controls="connector-account-panel" data-workspace-tab="account">Account</button>
           <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="connector-activity-panel" data-workspace-tab="activity">Activity</button>
         </div>
         <div id="connector-overview-panel" class="dashboard-tab-panel" role="tabpanel" data-workspace-panel="connector:overview">
         <div id="connector-page-card" class="connector-page-content" role="region" aria-label="Marketplace connection and actions"></div>
-        </div>
-        <div id="connector-photos-panel" class="dashboard-tab-panel hidden connector-task-page" role="tabpanel" data-workspace-panel="connector:photos">
-          <div id="connector-page-photos"></div>
-        </div>
-        <div id="connector-listings-panel" class="dashboard-tab-panel hidden connector-task-page" role="tabpanel" data-workspace-panel="connector:books">
-          <div id="connector-page-biblio" class="connector-page-secondary">
-          <details id="biblio-dashboard-postings-panel" class="card connection-task-panel" open>
-            <summary>Find a prepared book</summary>
-            <div class="connection-task-content">
-              <div class="biblio-postings-toolbar">
-                <label>Search books<input id="biblio-postings-search" type="search" placeholder="Title or Book ID" autocomplete="off"></label>
-                <button id="biblio-postings-refresh" class="btn" type="button">Refresh</button>
-              </div>
-              <div id="biblio-postings-content" role="status" aria-live="polite">Loading your prepared books…</div>
-            </div>
-          </details>
-        </div>
-        </div>
-        <div id="biblio-listings-compare-panel" class="dashboard-tab-panel hidden connector-task-page" role="tabpanel" data-workspace-panel="connector:compare">
-          <div id="connector-page-biblio-compare" class="connector-page-secondary"></div>
         </div>
         <div id="connector-account-panel" class="dashboard-tab-panel hidden connector-task-page" role="tabpanel" data-workspace-panel="connector:account">
           <div class="connector-task-page-heading"><h3 id="connector-account-title">Account connection</h3><p id="connector-account-help">Review your account connection and settings.</p></div>
@@ -990,7 +921,6 @@
             <div id="connector-operations-list" role="status"><p class="muted">Loading marketplace activity…</p></div>
           </div>
         </details>
-        <div id="connector-page-biblio-activity"></div>
         </div>
       </section>
 
