@@ -990,6 +990,8 @@ function activateWorkspaceTab(group, tab) {
   if (!selected) return false;
   workspaceTabState[group] = tab;
   // The cost review has its own tab. Never hide it based on the order filter.
+  if (group === "sales" && tab === "shipping" && state.view === "sales") loadSellerWorkflows().catch(error => flash(error.message,true));
+  if (group === "inventory" && tab === "prep" && state.view === "inventory") loadSellerWorkflows().catch(error => flash(error.message,true));
   if (group === "sales") {
     const card = $("#purchase-cost-card");
     if (card) card.classList.toggle("hidden", tab !== "costs");
@@ -1275,9 +1277,10 @@ function todayWorkControls(row) {
   if (row.view) {
     controls.push(
       '<button class="btn primary today-nav" type="button" data-view="' + esc(row.view)
-      + '" data-kind="' + esc(row.kind || "") + '">' + esc(row.label || "Open") + "</button>"
+      + '" data-kind="' + esc(row.kind || "") + '" data-target="' + esc(row.target_id || row.listing_id || "") + '">' + esc(row.label || "Open") + "</button>"
     );
   }
+  if (row.can_snooze) controls.push('<button class="btn" type="button" data-snooze-task="'+esc(row.id)+'">Tomorrow</button>');
   return controls.join("");
 }
 
@@ -1396,6 +1399,11 @@ function renderTodayWorkQueue(rows, total) {
   $$(".today-nav").forEach((button) => {
     button.onclick = async () => {
       const view = button.dataset.view;
+      if (["shipping","open_sales","prep","listing"].includes(button.dataset.kind)) {
+        const mode = button.dataset.kind === "prep" ? "prep" : button.dataset.kind === "listing" ? "review" : "shipping";
+        await openSellerWorkflow(mode,button.dataset.target);
+        return;
+      }
       await selectView(view);
       if (button.dataset.kind === "purchase_cost" && view === "sales") {
         activateWorkspaceTab("sales", "costs");
@@ -3320,6 +3328,7 @@ $("#store-stock-audit-start").onclick = async () => {
 
 let inventoryRequestSequence = 0;
 async function inventory() {
+  if (workspaceTabState.inventory === "prep") loadSellerWorkflows().catch(error=>flash(error.message,true));
   const sequence = ++inventoryRequestSequence;
   const category = globalThis.CategoryTables?.category("inventory", state.me,
     () => inventory().catch(error => flash(error.message, true))) || "";
@@ -5712,6 +5721,7 @@ $("#favourites-photos").onclick = async () => {
 };
 
 async function sales() {
+  if (workspaceTabState.sales === "shipping") loadSellerWorkflows().catch(error=>flash(error.message,true));
   // Revenue must display even if order rows or optional cost suggestions fail.
   const revenueTask = showRevenueSummary("#sales-lifetime-metrics");
   const [rowsResult, costsResult] = await Promise.allSettled([
@@ -6477,11 +6487,11 @@ document.addEventListener("submit", async e => {
   const form = e.target, values = new FormData(form), button = form.querySelector("button");
   button.disabled = true;
   try {
-    await api("/api/app/listings/"+encodeURIComponent(id)+"/interventions", {method:"POST",body:{
+    await api("/api/app/listings/"+encodeURIComponent(id)+"/interventions", {method:"POST",body:JSON.stringify({
       kind:values.get("kind"), note:values.get("note") || null,
       happened_at:values.get("happened_at") ? new Date(values.get("happened_at")).toISOString() : null,
       price_cents:values.get("price") === "" ? null : Math.round(Number(values.get("price"))*100)
-    }});
+    })});
     if (reviewListingId === id) { form.reset(); await loadListingHistory(id); }
     flash("Change recorded locally.");
   } catch(error) { flash(error.message,true); }
@@ -8603,3 +8613,88 @@ $("#settings-form").onsubmit = async (event) => {
 };
 
 init();
+
+
+// Mobile-friendly local operations. Never change remote order state.
+let sellerWorkflowData = {shipping:[],preparation:[]}, sellerWorkflowSequence = 0;
+async function loadSellerWorkflows() {
+  const request = ++sellerWorkflowSequence;
+  const data = await api("/api/app/workflows");
+  if (request !== sellerWorkflowSequence) return;
+  sellerWorkflowData = data;
+  const channel=$("#shipping-channel");
+  if (channel) {
+    const selected=channel.value;
+    channel.innerHTML='<option value="">All marketplaces</option>'+[...new Set(data.shipping.map(r=>r.channel))].sort().map(v=>'<option value="'+esc(v)+'">'+esc(v)+'</option>').join("");
+    channel.value=selected;
+    if(channel.selectedIndex<0)channel.selectedIndex=0;
+  }
+  renderSellerWorkflows();
+}
+function renderSellerWorkflows() {
+  const ships=$("#shipping-workflows"), prep=$("#prep-workflows");
+  if (!ships || !prep) return;
+  const search=$("#shipping-search").value.toLowerCase(), filter=$("#shipping-filter").value, channel=$("#shipping-channel").value;
+  const rows=sellerWorkflowData.shipping.filter(r=>{
+    const stage=r.remote_sent?"dispatched":r.stage;
+    return (!channel||channel===r.channel)&&(!search||[r.title,r.sku,r.order_id,r.location].join(" ").toLowerCase().includes(search))
+      &&(!filter||(filter==="todo"?stage!=="dispatched":filter===stage));
+  });
+  const opt=(value,label,selected)=>'<option value="'+esc(value)+'"'+(selected===value?' selected':'')+'>'+esc(label)+'</option>';
+  ships.innerHTML=rows.length?rows.map(r=>{
+    const stage=r.remote_sent?"dispatched":r.stage;
+    return '<form class="workflow-card" data-workflow-kind="shipping" data-id="'+esc(r.id)+'"><h3>'+esc(r.title)+'</h3><p class="muted">'+esc([r.channel,r.order_id,r.sku,r.location].filter(Boolean).join(" · "))+'</p><p><strong>Marketplace:</strong> '+esc(r.lifecycle_status||r.status||"Unknown")+'</p>'
+      +(!r.ready&&!r.remote_sent&&stage==="pending"?'<p class="muted">Verify payment and shipping requirements before packing.</p>':'')
+      +'<div class="form-grid"><label>Local stage<select name="stage">'+opt("pending","Pending",stage)+opt("packed","Packed",stage)+opt("dispatched","Dispatched",stage)+'</select></label><label>Ship by<input name="deadline" type="date" value="'+esc(r.deadline||"")+'"></label><label>Carrier<input name="carrier" maxlength="100" value="'+esc(r.carrier||"")+'"></label><label>Tracking<input name="tracking" maxlength="200" value="'+esc(r.tracking||"")+'"></label></div><label>Notes<input name="note" maxlength="1000" value="'+esc(r.note||"")+'"></label><div class="actions"><button type="submit" class="btn primary">Save shipping record</button></div></form>';
+  }).join(""):'<p class="muted">No matching open orders.</p>';
+  const ps=$("#prep-search").value.toLowerCase(),pc=$("#prep-category").value,pf=$("#prep-filter").value;
+  const ready=sellerWorkflowData.preparation.filter(r=>(!pc||r.category===pc)&&(!pf||r.stage===pf)&&(!ps||[r.title,r.sku,r.location].join(" ").toLowerCase().includes(ps)));
+  prep.innerHTML=ready.length?ready.map(r=>'<form class="workflow-card" data-workflow-kind="prep" data-id="'+esc(r.id)+'"><h3>'+esc(r.title)+'</h3><p class="muted">'+esc([r.category,r.sku,r.location,"Qty "+r.quantity].filter(Boolean).join(" · "))+'</p><label>Stage<select name="stage">'+opt("inspect","Inspect / clean",r.stage)+(r.category==="bag"?opt("restore","Restoration",r.stage):"")+opt("photograph","Photograph",r.stage)+opt("ready","Ready to list",r.stage)+'</select></label><label>Notes<input name="note" maxlength="1000" value="'+esc(r.note||"")+'"></label><div class="actions"><button class="btn primary" type="submit">Save stage</button></div></form>').join(""):'<p class="muted">No matching unlisted physical stock.</p>';
+}
+async function openSellerWorkflow(mode,id) {
+  if (mode==="review") {
+    await selectView("analytics"); activateWorkspaceTab("analytics","detail");
+    if (id) await loadListingHistory(id);
+    return;
+  }
+  const group=mode==="shipping"?"sales":"inventory";
+  await selectView(group); activateWorkspaceTab(group,mode);
+  // A second load cancels the tab's background request and provides a focus target.
+  await loadSellerWorkflows();
+  if (id) {
+    const filter=$(mode==="shipping"?"#shipping-filter":"#prep-filter");
+    filter.value=""; $(mode==="shipping"?"#shipping-search":"#prep-search").value="";
+    $(mode==="shipping"?"#shipping-channel":"#prep-category").value="";
+    renderSellerWorkflows();
+    document.querySelector('[data-workflow-kind="'+mode+'"][data-id="'+CSS.escape(id)+'"]')?.scrollIntoView({block:"start",behavior:"smooth"});
+  }
+}
+document.addEventListener("input",e=>{
+  if (["shipping-search","shipping-filter","shipping-channel","prep-search","prep-filter","prep-category"].includes(e.target.id)) renderSellerWorkflows();
+});
+document.addEventListener("click",async e=>{
+  const open=e.target.closest("[data-workflow-open]"), snooze=e.target.closest("[data-snooze-task]");
+  try {
+    if(open)await openSellerWorkflow(open.dataset.workflowOpen);
+    if(snooze) {
+      snooze.disabled=true;
+      await api("/api/app/workflows/snooze/"+encodeURIComponent(snooze.dataset.snoozeTask),{method:"PUT",body:JSON.stringify({days:1})});
+      await today();
+    }
+  } catch(error) {flash(error.message,true); if(snooze)snooze.disabled=false;}
+});
+document.addEventListener("submit",async e=>{
+  const form=e.target,kind=form.dataset?.workflowKind;
+  if(!kind)return;
+  e.preventDefault();
+  const values=Object.fromEntries(new FormData(form)),button=form.querySelector('button[type="submit"]');
+  if(kind==="shipping"&&values.stage==="dispatched"){
+    if(!window.confirm("Confirm that the package was physically dispatched. This is a local record only."))return;
+    values.confirm=true;
+  }
+  button.disabled=true;
+  try {
+    await api("/api/app/workflows/"+kind+"/"+encodeURIComponent(form.dataset.id),{method:"PUT",body:JSON.stringify(values)});
+    await loadSellerWorkflows();flash("Local workflow updated.");
+  } catch(error){flash(error.message,true);button.disabled=false;}
+});

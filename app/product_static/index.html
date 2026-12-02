@@ -103,7 +103,7 @@
           <div class="card today-work">
             <div class="card-head inline-head">
               <div><span id="today-work-count" class="muted"></span></div>
-              <button class="btn primary today-shortcut" type="button" data-view="inventory" data-action="add-stock">Add stock</button>
+              <div class="workflow-shortcuts"><button class="btn primary today-shortcut" type="button" data-view="inventory" data-action="add-stock">Add stock</button><button class="btn" type="button" data-workflow-open="shipping">Shipping</button><button class="btn" type="button" data-workflow-open="prep">Preparation</button><button class="btn" type="button" data-workflow-open="review">Listing review</button></div>
             </div>
             <div id="today-actions"></div>
           </div>
@@ -130,7 +130,9 @@
         <div class="dashboard-tabbar dashboard-section-tabs" role="tablist" aria-label="Inventory" data-workspace-tabs="inventory">
         <button class="dashboard-tab active" role="tab" type="button" aria-selected="true" aria-controls="inventory-items-panel" data-workspace-tab="items">My stock</button>
         <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="inventory-checks-panel" data-workspace-tab="checks">Stock checks</button>
+        <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="inventory-prep-panel" data-workspace-tab="prep">Preparation</button>
         </div>
+        <div id="inventory-prep-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="inventory:prep"><div class="card form"><h2>Stock preparation</h2><p class="muted">Confirmed physical stock with no active listing. Update its preparation stage; publishing remains a separate action.</p><div class="form-grid"><label>Search<input type="search" id="prep-search"></label><label>Category<select id="prep-category"><option value="">All categories</option><option value="bag">Bags</option><option value="book">Books</option></select></label><label>Stage<select id="prep-filter"><option value="">All stages</option><option value="inspect">Inspect</option><option value="restore">Restore</option><option value="photograph">Photograph</option><option value="ready">Ready to list</option></select></label></div><div id="prep-workflows" class="workflow-cards"></div></div></div>
         <div id="inventory-items-panel" class="dashboard-tab-panel" role="tabpanel" data-workspace-panel="inventory:items">
         <div class="toolbar standard-toolbar dashboard-primary-toolbar">
           <input id="inventory-q" class="search" placeholder="Find an item by title or SKU" aria-label="Find inventory">
@@ -630,7 +632,9 @@
         <div class="dashboard-tabbar dashboard-section-tabs" role="tablist" aria-label="Sales" data-workspace-tabs="sales">
         <button class="dashboard-tab active" role="tab" type="button" aria-selected="true" aria-controls="sales-orders-panel" data-workspace-tab="orders">Orders</button>
         <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="sales-costs-panel" data-workspace-tab="costs">Record purchase costs</button>
+        <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="sales-shipping-panel" data-workspace-tab="shipping">Shipping</button>
         </div>
+        <div id="sales-shipping-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="sales:shipping"><div class="card form"><h2>Shipping workspace</h2><p class="muted">Local packing and dispatch records. Verify payment and shipping instructions on the marketplace. Saving here does not notify the buyer or change marketplace status.</p><div class="form-grid"><label>Search order / SKU / location<input id="shipping-search" type="search"></label><label>Stage<select id="shipping-filter"><option value="todo">Needs action</option><option value="">All open orders</option><option value="pending">Pending</option><option value="packed">Packed</option><option value="dispatched">Dispatched / in transit</option></select></label><label>Marketplace<select id="shipping-channel"><option value="">All marketplaces</option></select></label></div><div id="shipping-workflows" class="workflow-cards"></div></div></div>
         <div id="sales-costs-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="sales:costs">
         <div class="card">
           <h2>Automatic purchase cost</h2>

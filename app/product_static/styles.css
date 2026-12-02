@@ -2443,3 +2443,6 @@ main > header .eyebrow{color:#436e65}
 .stock-inline-editor{display:flex;flex-wrap:wrap;gap:4px}
 .stock-inline-editor input{min-width:0;width:100%}
 .stock-inline-editor .btn{padding:4px 6px}
+
+/* Task cards remain usable on touch screens without horizontal table scrolling. */
+.workflow-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:12px;margin-top:12px}.workflow-card{padding:14px;border:1px solid var(--line);border-radius:11px;min-width:0;scroll-margin-top:16px;overflow-wrap:anywhere}.workflow-card h3{margin:0 0 5px}.workflow-card p{margin:5px 0}.workflow-shortcuts{display:flex;flex-wrap:wrap;gap:8px}.workflow-card label{margin:7px 0}.workflow-card .form-grid{grid-template-columns:repeat(2,minmax(0,1fr))}@media(max-width:700px){.workflow-card .form-grid{grid-template-columns:1fr}.workflow-card input,.workflow-card select,.workflow-card button,.workflow-shortcuts .btn,.today-work .btn{min-height:44px;font-size:14px}.workflow-shortcuts{width:100%;display:grid;grid-template-columns:1fr 1fr}.today-work .inline-head{flex-wrap:wrap}.workflow-card input,.workflow-card select{font-size:16px}}

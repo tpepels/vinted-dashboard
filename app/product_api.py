@@ -40,6 +40,8 @@ from app.marketplace_operations import (
 )
 from app.product_models import MarketplaceOperation, CrossChannelAction, ListingIntervention
 from app.listing_performance import change_history
+from app.product_models import SellerWorkflowState
+from app.seller_workflows import states_for, shipping_rows, preparation_rows, operational_tasks, visible_tasks
 
 from app.auth import (
     RequestContext,
@@ -4583,20 +4585,10 @@ def today(context: RequestContext = Depends(require_context)):
         # recurring Today task demanding costs for every new stock item.
         cost_matches = purchase_cost_suggestions(session, context.workspace.id)
 
-        recent_open_sales = session.execute(
-            select(models.Sale)
-            .where(
-                models.Sale.workspace_id == context.workspace.id,
-                models.Sale.direction == "sell",
-                models.Sale.occurred_at >= now - timedelta(days=30),
-            )
-            .order_by(models.Sale.occurred_at.desc())
-            .limit(100)
-        ).scalars().all()
-        open_sales = [
-            row for row in recent_open_sales
-            if sale_counts_as_sold(row) and not row.is_closed
-        ]
+        workflow_states = states_for(session, context.workspace.id)
+        open_sales = shipping_rows(session, context.workspace.id, workflow_states)
+        prep = preparation_rows(session, context.workspace.id, workflow_states)
+        work_queue.extend(operational_tasks(session, context.workspace.id, workflow_states, open_sales, prep, now))
         if open_sales:
             count = len(open_sales)
             work_queue.append(
@@ -4636,6 +4628,7 @@ def today(context: RequestContext = Depends(require_context)):
                 }
             )
 
+        work_queue = visible_tasks(work_queue, workflow_states, now)
         work_queue.sort(key=lambda row: (-int(row["priority"]), str(row["title"]).casefold()))
 
     return {
@@ -4646,9 +4639,95 @@ def today(context: RequestContext = Depends(require_context)):
         "unlinked_sell_count": sale_reconciliation["review_count"],
         "purchase_cost_suggestion_count": cost_matches["count"],
         "open_sell_order_count": len(open_sales),
-        "work_queue": work_queue[:75],
+        "work_queue": work_queue,
         "work_queue_count": len(work_queue),
     }
+
+
+class WorkflowInput(BaseModel):
+    stage: str | None = None
+    note: str | None = Field(default=None, max_length=1000)
+    deadline: str | None = Field(default=None, max_length=10)
+    carrier: str | None = Field(default=None, max_length=100)
+    tracking: str | None = Field(default=None, max_length=200)
+    days: int = Field(default=1, ge=0, le=30)
+    confirm: bool = False
+
+
+@router.get("/api/app/workflows")
+def seller_workflows(context: RequestContext = Depends(require_context)):
+    with db.session_scope() as session:
+        states = states_for(session, context.workspace.id)
+        return {"shipping": shipping_rows(session, context.workspace.id, states),
+                "preparation": preparation_rows(session, context.workspace.id, states)}
+
+
+@router.put("/api/app/workflows/{kind}/{target:path}")
+def update_seller_workflow(kind: str, target: str, payload: WorkflowInput,
+                           context: RequestContext = Depends(require_write_context)):
+    workspace_id = context.workspace.id
+    now = datetime.now(timezone.utc)
+    with db.session_scope() as session:
+        # Serialize writes to this workspace, including concurrent first inserts.
+        session.execute(update(models.Workspace).where(models.Workspace.id == workspace_id)
+                        .values(updated_at=models.Workspace.updated_at))
+        if kind in {"shipping", "prep"}:
+            try:
+                identity = uuid.UUID(target)
+            except ValueError:
+                raise HTTPException(422, "Invalid task identity")
+            states = states_for(session, workspace_id)
+            if kind == "shipping":
+                rows = shipping_rows(session, workspace_id, states)
+                valid = {"pending", "packed", "dispatched"}
+                if payload.stage == "dispatched" and not payload.confirm:
+                    raise HTTPException(422, "Confirm physical dispatch first")
+                if payload.deadline:
+                    try:
+                        parsed = datetime.strptime(payload.deadline, "%Y-%m-%d")
+                        if parsed.strftime("%Y-%m-%d") != payload.deadline:
+                            raise ValueError()
+                    except ValueError:
+                        raise HTTPException(422, "Invalid shipping deadline")
+            else:
+                rows = preparation_rows(session, workspace_id, states)
+                valid = {"inspect", "restore", "photograph", "ready"}
+            row = next((r for r in rows if r["id"] == str(identity)), None)
+            if row is None:
+                raise HTTPException(404, "Task is no longer available")
+            if payload.stage not in valid:
+                raise HTTPException(422, "Invalid workflow stage")
+            if kind == "prep" and payload.stage == "restore" and row["category"] != "bag":
+                raise HTTPException(422, "Restoration stage is for bags")
+            if kind == "shipping" and row["remote_sent"] and payload.stage != "dispatched":
+                raise HTTPException(409, "Marketplace already reports shipment")
+            key = kind + ":" + str(identity)
+            data = {"stage": payload.stage, "note": payload.note}
+            if kind == "shipping":
+                data.update(deadline=payload.deadline or None, carrier=payload.carrier, tracking=payload.tracking)
+        elif kind == "snooze":
+            prefix, _, identity = target.partition(":")
+            if prefix not in {"listing", "prep", "drop"} or len(target) > 190:
+                raise HTTPException(422, "Task cannot be snoozed")
+            try:
+                ident = uuid.UUID(identity.split(":", 1)[0])
+            except ValueError:
+                raise HTTPException(422, "Invalid task identity")
+            model = {"listing":models.ChannelListing, "prep":models.InventoryItem, "drop":models.VintedFavourite}[prefix]
+            obj = session.get(model, ident)
+            if obj is None or obj.workspace_id != workspace_id:
+                raise HTTPException(404, "Task not found")
+            key = "snooze:" + target
+            data = {"until": (now + timedelta(days=payload.days)).isoformat()}
+        else:
+            raise HTTPException(422, "Unknown workflow")
+        record = session.get(SellerWorkflowState, (workspace_id, key))
+        if record is None:
+            record = SellerWorkflowState(workspace_id=workspace_id, task_key=key)
+            session.add(record)
+        record.data = data
+        record.updated_at = now
+        return {"saved": True, "data": data}
 
 
 @router.get("/api/app/cross-channel-actions")

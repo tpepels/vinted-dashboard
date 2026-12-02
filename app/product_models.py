@@ -291,3 +291,12 @@ class ListingIntervention(Base):
     happened_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=_utcnow)
     note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     price_cents: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+
+
+class SellerWorkflowState(Base):
+    """Seller-entered task state, never overwritten by marketplace ingestion."""
+    __tablename__ = "seller_workflow_states"
+    workspace_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True)
+    task_key: Mapped[str] = mapped_column(String(200), primary_key=True)
+    data: Mapped[dict[str, Any]] = mapped_column(JSONVariant, nullable=False, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=_utcnow)

@@ -19,6 +19,7 @@ from sqlalchemy import select, update
 from app import db, models
 from app.category_fields import BAG_TAXONOMY_SEGMENTS
 from app.listing_performance import content_fingerprints
+from app.seller_workflows import favourite_price_change
 from app.vinted_favourites import merge_favourite_details
 from app.connectors.workspace_sync import recompute_inventory_item
 from app.stock_relations import create_provisional_item, is_physical
@@ -595,6 +596,7 @@ def _record_favourites(session, workspace, account, snapshot, captured_at):
         favourite.workspace_id = workspace.id
         favourite.title = (str(row.get("title") or favourite.title or "Untitled").strip() or "Untitled")[:500]
         favourite.seller = str(row.get("seller") or "").strip()[:200] or favourite.seller
+        old_price, old_currency = favourite.price_cents, favourite.currency
         if row.get("price_cents") is not None:
             favourite.price_cents = _int(row.get("price_cents"))
         favourite.currency = currency[:3] if len(currency) == 3 else favourite.currency
@@ -602,7 +604,13 @@ def _record_favourites(session, workspace, account, snapshot, captured_at):
         favourite.url = str(row.get("vinted_url") or row.get("url") or "").strip()[:1000] or favourite.url
         if row.get("favourites") is not None:
             favourite.favourites = _int(row.get("favourites"))
+        price_change = favourite_price_change(old_price, old_currency, favourite.price_cents, favourite.currency,
+                                             observed, favourite.metadata_json)
         favourite.metadata_json = merge_favourite_details(favourite.metadata_json, metadata, row, observed, favourite.image_url)
+        if price_change:
+            favourite.metadata_json = {**favourite.metadata_json, "_price_change": price_change}
+        elif "_price_change" in favourite.metadata_json:
+            favourite.metadata_json = {key: value for key, value in favourite.metadata_json.items() if key != "_price_change"}
         photos = favourite.metadata_json.get("_listing", {}).get("image_urls", [])
         favourite.image_url = photos[0] if photos else favourite.image_url
         favourite.last_seen_at = observed

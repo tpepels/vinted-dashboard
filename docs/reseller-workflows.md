@@ -20,3 +20,6 @@ Category and custom stock fields can also be updated or cleared on selected item
 
 ## Listing review
 Analytics → Listings: local recommendations use actual observed counters, posting age and recent coverage. Optional review price is 5% lower, never below recorded acquisition cost in the same currency; check other costs and comparables independently. No automatic marketplace edits. Listing history records detected price/content changes and seller-confirmed interventions; before/after rates require at least three observed days on each side and flag overlapping edits. Legacy content coverage is incomplete.
+
+## Operational workflows
+Sales → Shipping lists all open seller orders, with local stage, deadline, carrier, tracking, notes, SKU and location. Dispatch requires explicit confirmation and never mutates marketplace status. Inventory → Preparation tracks confirmed physical stock not actively listed; bags can enter restoration, then photography and ready-to-list. Today derives per-order, preparation, listing review and recent favourite-price-drop tasks from local observations, with 24-hour snooze for non-critical opportunities. These tasks and mobile-friendly cards reuse the current browser interface and database. Camera scanning still requires a secure browser context; no native companion app or marketplace shipping-label API is added.
