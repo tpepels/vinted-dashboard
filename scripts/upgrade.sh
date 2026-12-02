@@ -17,8 +17,8 @@ Upgrades a self-hosted installation safely:
   5. start web + worker (database migrations run on web startup)
   6. run explicit legacy-backfill + worker smoke checks
 
---live-connectors additionally tests BIBLIO FTP login and reads current eBay
-inventory. It does not upload to BIBLIO or modify eBay listings.
+--live-connectors additionally reads current eBay inventory.
+It does not modify eBay listings.
 EOF
 }
 
