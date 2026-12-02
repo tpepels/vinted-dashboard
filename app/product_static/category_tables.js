@@ -201,6 +201,12 @@ globalThis.CategoryTables = (() => {
     const summary = details.querySelector("summary") || node("summary","Columns and saved views");
     const layout = currentLayout(runtime);
     const views = object(runtime.preferences.views);
+    // Keep the reusable controls mounted while data or filters change. This
+    // also preserves an unfinished saved-view name during table refreshes.
+    const signature = JSON.stringify([currentCategory(runtime), layout, views,
+      runtime.preferences.activeView, runtime.definitions]);
+    if (runtime.controlsSignature === signature) return;
+    runtime.controlsSignature = signature;
     const toolbar = node("div",undefined,"actions category-view-toolbar");
     const select = node("select"); select.setAttribute("aria-label","Saved table view");
     const placeholder = node("option","Saved views…"); placeholder.value=""; select.append(placeholder);
@@ -311,6 +317,20 @@ globalThis.CategoryTables = (() => {
       editor.append(input,saveButton,cancelButton); parent.replaceChildren(editor); input.focus(); input.select();
     });
   }
+  const numericColumns = new Set(["base:Qty","base:Cost","base:Ask","base:Margin",
+    "base:Price","base:Favourites","base:Views","base:Amount","attr:pages"]);
+  const controlColumns = new Set(["base:Select","base:Actions","base:Books","base:Total acquisition cost"]);
+  function columnAlignment(key) {
+    if (controlColumns.has(key)) return "controls";
+    if (numericColumns.has(key) || key.endsWith("_cents")) return "end";
+    return "start";
+  }
+  function decorateColumn(cell, definition) {
+    cell.dataset.columnKey = definition.key;
+    cell.dataset.columnAlign = columnAlignment(definition.key);
+    if (cell.tagName === "TH") cell.scope = "col";
+    return cell;
+  }
   function markup(kind,html,rows,callbacks={}) {
     const runtime=sessions.get(kind);
     if(!runtime)return html;
@@ -323,14 +343,13 @@ globalThis.CategoryTables = (() => {
     const category=currentCategory(runtime);
     const bodyRows=Array.from(table.tBodies[0]?.rows || []);
     if(bodyRows.length!==rows.length)return html;
-    const base=Array.from(header.cells).map((cell,i)=>{
+    const baseCells=Array.from(header.cells);
+    const hiddenDefaults=kind==="inventory"&&category?new Set(category==="bag"?["Category","Qty","Cost","Margin"]:["Category"]):new Set();
+    const base=baseCells.map((cell,i)=>{
       const label=cell.textContent.trim() || "Select";
-      const hiddenDefaults=kind==="inventory"&&category?new Set(category==="bag"?["Category","Qty","Cost","Margin"]:["Category"]):new Set();
       const d={key:"base:"+label,label,defaultVisible:!hiddenDefaults.has(label),pinned:i<config[kind].pinned,
         required:i<config[kind].pinned || label==="Actions"};
-      cell.dataset.columnKey=d.key; cell.dataset.baseIndex=String(i);
-      if(kind==="inventory" && callbacks.edit && label==="Location")
-        bodyRows.forEach((tr,j)=>editableCell(tr.cells[i],rows[j],"location",valueOf(rows[j],"location")));
+      cell.dataset.baseIndex=String(i);
       return d;
     });
     const extraFields=[...(fields[category]||[])];
@@ -338,35 +357,43 @@ globalThis.CategoryTables = (() => {
     const computed = new Set(["restoration_stage","repair_cost_cents","target_price_cents","expected_profit_cents","actual_investment_cents","acquisition_cents"]);
     if(category==="bag" && kind==="inventory") extraFields.push(...computed);
     const custom=kind==="favourite" ? [] : customFields(rows,[...new Set(Object.values(object(runtime.preferences.layouts)).flatMap(l=>l.customNames||[]))]);
-    const extras=[...new Set([...extraFields,...custom.map(name=>"custom:"+name)])].map(key=>{
-      const label=labels[key] || key.replace(/^custom:/,"");
-      const d={key:"attr:"+key,label,defaultVisible:(initialVisible[category]||[]).includes(key) || (kind==="inventory" && ["restoration_stage","expected_profit_cents","actual_investment_cents","acquisition_cents"].includes(key)),
-        pinned:false,required:false};
-      const th=node("th",label);th.dataset.columnKey=d.key;header.append(th);
-      bodyRows.forEach((tr,i)=>{
-        const td=node("td");const value=valueOf(rows[i],key);
-        if(kind==="inventory" && callbacks.edit && !computed.has(key))editableCell(td,rows[i],key,value);
-        else td.textContent=value===""?"—":String(value);
-        tr.append(td);
-      });
-      return d;
-    });
+    const extras=[...new Set([...extraFields,...custom.map(name=>"custom:"+name)])].map(key=>({
+      key:"attr:"+key,label:labels[key] || key.replace(/^custom:/,""),
+      defaultVisible:(initialVisible[category]||[]).includes(key) || (kind==="inventory" && ["restoration_stage","expected_profit_cents","actual_investment_cents","acquisition_cents"].includes(key)),
+      pinned:false,required:false
+    }));
     const definitions=[...base,...extras];
-    // Order amount and sale cost controls remain available by default; bag
-    // views omit the book-count editor unless explicitly restored.
     if(kind==="sales" && category && category!=="book") {
       const books=definitions.find(d=>d.key==="base:Books");
       if(books)books.defaultVisible=false;
     }
     runtime.definitions=definitions;
-    const resolved=resolveLayout(definitions,layout);
-    const visible=resolved.filter(d=>d.visible);
-    const indices=new Map(definitions.map((d,i)=>[d.key,i]));
-    for(const tr of [header,...bodyRows]){
+    const visible=resolveLayout(definitions,layout).filter(d=>d.visible);
+    const indices=new Map(base.map((d,i)=>[d.key,i]));
+    header.replaceChildren(...visible.map(d=>decorateColumn(
+      indices.has(d.key)?baseCells[indices.get(d.key)]:node("th",d.label),d)));
+    // Build only visible attribute cells. Hidden custom fields must not create
+    // thousands of temporary DOM nodes on a large listing/inventory refresh.
+    for(const [i,tr] of bodyRows.entries()){
       const cells=Array.from(tr.cells);
-      tr.replaceChildren(...visible.map(d=>cells[indices.get(d.key)]));
+      tr.replaceChildren(...visible.map(d=>{
+        let td;
+        if(indices.has(d.key)){
+          td=cells[indices.get(d.key)];
+          if(kind==="inventory" && callbacks.edit && d.key==="base:Location")
+            editableCell(td,rows[i],"location",valueOf(rows[i],"location"));
+        }else{
+          const key=d.key.slice(5);
+          td=node("td");
+          const value=valueOf(rows[i],key);
+          if(kind==="inventory" && callbacks.edit && !computed.has(key))editableCell(td,rows[i],key,value);
+          else td.textContent=value===""?"—":String(value);
+        }
+        return decorateColumn(td,d);
+      }));
     }
     const view=runtime.preferences.activeView || "";
+    table.dataset.categoryTable=kind;
     table.dataset.layoutKey=encodeURIComponent([runtime.key,category,view,visible.map(d=>d.key).join("|")].join(":"));
     if(layout.widths)table.dataset.viewWidths=JSON.stringify(layout.widths);
     renderControls(runtime);
@@ -378,5 +405,5 @@ globalThis.CategoryTables = (() => {
     return runtime.definitions.filter(d=>d.key.startsWith("attr:") && !["attr:condition","attr:restoration_stage","attr:repair_cost_cents","attr:target_price_cents","attr:expected_profit_cents","attr:actual_investment_cents","attr:acquisition_cents"].includes(d.key))
       .map(d=>({key:d.key.slice(5),label:d.label}));
   }
-  return {category,resetCategory,markup,resolveLayout,customFields,valueOf,preferencesKey,bulkFields};
+  return {category,resetCategory,markup,resolveLayout,customFields,valueOf,preferencesKey,bulkFields,columnAlignment};
 })();
