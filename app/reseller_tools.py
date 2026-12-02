@@ -13,7 +13,7 @@ from datetime import date as Date, datetime, timedelta, timezone
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from pydantic import BaseModel, Field, StrictInt, model_validator
 from sqlalchemy import select, update
 from PIL import Image, ImageOps
@@ -22,6 +22,8 @@ from app import db, models
 from app.auth import RequestContext, require_context, require_write_context
 from app.book_costs import effective_item_cost
 from app.constants import KNOWN_ITEM_CATEGORIES
+from app.category_fields import CATEGORY_FIELDS
+from app.vinted_favourites import serialize_favourite
 from app.product_models import SellerWorkflowState
 from app.reseller_models import RestorationPhoto, SourcingAssessment, ExpenseRecord, SaleFinancialReview
 from app.reseller_repository import MODELS, records as domain_records, get_record, find_key, write_payload
@@ -72,6 +74,9 @@ class SourceInput(BaseModel):
     category: str = "bag"
     brand: Annotated[str, Field(max_length=200)] = ""
     model: Annotated[str, Field(max_length=200)] = ""
+    isbn: Annotated[str, Field(max_length=100)] = ""
+    item_fields: dict[str, Text] = Field(default_factory=dict)
+    condition: Text = ""
     seller: Text = ""
     url: Annotated[str, Field(max_length=1000)] = ""
     status: Literal["watch", "review", "pass", "bought"] = "watch"
@@ -106,6 +111,7 @@ class CatalogInput(BaseModel):
 
 
 class RepairTask(BaseModel):
+    id: uuid.UUID = Field(default_factory=uuid.uuid4)
     defect: Annotated[str, Field(min_length=1, max_length=200)]
     technique: Text = ""
     products: Text = ""
@@ -275,6 +281,38 @@ def deal_calculator(payload: Deal, context: RequestContext = Depends(require_con
     return calculate_deal(payload.model_dump())
 
 
+def _source_details(session, ws, row, favourite=None):
+    data = _serialize(row)
+    data["calculation"] = calculate_deal(data["deal"])
+    if favourite is None and row.subject_id:
+        favourite = _owned(session, models.VintedFavourite, row.subject_id, ws)
+    if favourite:
+        data["favourite"] = {**serialize_favourite(favourite), "removed": favourite.removed_at is not None}
+        if favourite.currency == data["deal"]["currency"] and favourite.price_cents is not None:
+            data["current_calculation"] = calculate_deal({**data["deal"], "purchase_cents": favourite.price_cents})
+    if data.get("brand") and data.get("model"):
+        catalog_row = find_key(session, ws, "catalog", _catalog_key(data["brand"], data["model"]))
+        if catalog_row:
+            data["catalog"] = _serialize(catalog_row)
+    return data
+
+
+@router.get("/sourcing/favourite/{favourite_id}")
+def source_for_favourite(favourite_id: uuid.UUID, context: RequestContext = Depends(require_context)):
+    with db.session_scope() as session:
+        ws = context.workspace.id
+        favourite = _owned(session, models.VintedFavourite, favourite_id, ws)
+        row = find_key(session, ws, "source", str(favourite_id))
+        return {"source": _source_details(session, ws, row, favourite) if row else None}
+
+
+@router.get("/sourcing/{record_id}")
+def source_details(record_id: uuid.UUID, context: RequestContext = Depends(require_context)):
+    with db.session_scope() as session:
+        ws = context.workspace.id
+        return _source_details(session, ws, _owned_record(session, ws, record_id, ["source"]))
+
+
 @router.get("/sourcing")
 def source_list(context: RequestContext = Depends(require_context)):
     with db.session_scope() as session:
@@ -282,21 +320,7 @@ def source_list(context: RequestContext = Depends(require_context)):
         fav_ids={row.subject_id for row in sources if row.subject_id}
         favs={r.id:r for r in session.execute(select(models.VintedFavourite).where(
             models.VintedFavourite.workspace_id==context.workspace.id,models.VintedFavourite.id.in_(fav_ids))).scalars()} if fav_ids else {}
-        result=[]
-        for row in sources:
-            data=_serialize(row)
-            data["calculation"]=calculate_deal(data["deal"])
-            fav=favs.get(row.subject_id)
-            if fav:
-                meta=fav.metadata_json or {}
-                data["favourite"]={"id":str(fav.id),"price_cents":fav.price_cents,"currency":fav.currency,
-                    "status":fav.status,"removed":fav.removed_at is not None,"price_change":meta.get("_price_change"),
-                    "price_history":meta.get("_price_history",[]),"listed_at":(meta.get("_listing") or {}).get("listed_at"),
-                    "listed_age_seconds":(meta.get("_listing") or {}).get("listed_age_seconds"),
-                    "age_observed_at":(meta.get("_listing") or {}).get("age_observed_at"),
-                    "image_url":fav.image_url}
-            result.append(data)
-        return {"sources":result}
+        return {"sources": [_source_details(session, context.workspace.id, row, favs.get(row.subject_id)) for row in sources]}
 
 
 @router.post("/sourcing")
@@ -304,6 +328,9 @@ def source_list(context: RequestContext = Depends(require_context)):
 def save_source(payload: SourceInput, record_id: uuid.UUID | None = None, context: RequestContext = Depends(require_write_context)):
     if payload.category not in KNOWN_ITEM_CATEGORIES:
         raise HTTPException(422,"Unknown category")
+    allowed = set(CATEGORY_FIELDS.get(payload.category, ()))
+    if set(payload.item_fields) - allowed:
+        raise HTTPException(422, "Invalid category-specific fields")
     _safe_url(payload.url)
     for comp in payload.comparables: _safe_url(comp.url)
     with db.session_scope() as session:
@@ -344,11 +371,26 @@ def convert_source(record_id: uuid.UUID,payload: PurchaseInput,context: RequestC
                "default_price_cents":data["deal"]["sale_cents"] or None,"category_user_selected":True}
         if row.subject_id:
             favourite=_owned(session,models.VintedFavourite,row.subject_id,ws)
+            metadata=favourite.metadata_json or {}
+            for field in CATEGORY_FIELDS.get(data["category"], ()):
+                if metadata.get(field) not in (None, ""):
+                    attrs[field]=metadata[field]
             attrs["source_url"]=favourite.url
+        attrs.update({k:v for k,v in data.get("item_fields",{}).items() if v})
+        for field in ("brand","model","isbn"):
+            if data.get(field):
+                attrs[field]=data[field]
         item=models.InventoryItem(workspace_id=ws,sku=sku,title=data["title"],category=data["category"],quantity=1,
             cost_cents=cost,currency=data["deal"]["currency"],location=payload.location or None,status="active",attributes=attrs)
         session.add(item);session.flush()
         record_physical_quantity(session,item,1)
+        if data.get("condition"):
+            item.attributes={**item.attributes,"condition":data["condition"]}
+        if item.category=="bag":
+            plan=RestorationInput(inspection=data.get("note",""),authenticity=data.get("authenticity","unknown"),
+                                  planned_cost_cents=data["deal"].get("restoration_cents"),
+                                  target_price_cents=data["deal"].get("sale_cents") or None)
+            _save(session,ws,"restoration",plan.model_dump(mode="json",exclude={"stage"}),subject=item.id,key=str(item.id))
         if payload.record_cash:
             expense=ExpenseInput(scope="acquisition",subject_id=item.id,category="acquisition",amount_cents=cost,
                                  currency=item.currency,date=payload.date,note="Sourcing purchase")
@@ -381,13 +423,25 @@ def catalog(context: RequestContext = Depends(require_context)):
         return {"catalog":result,"observed":[v for v in observed.values()]}
 
 
+@router.get("/catalog/lookup")
+def catalog_lookup(brand: str, model: str, context: RequestContext = Depends(require_context)):
+    with db.session_scope() as session:
+        row=find_key(session,context.workspace.id,"catalog",_catalog_key(brand,model))
+        return {"record":_serialize(row) if row else None}
+
+
 @router.post("/catalog")
-def save_catalog(payload: CatalogInput,context: RequestContext = Depends(require_write_context)):
+@router.put("/catalog/{record_id}")
+def save_catalog(payload: CatalogInput,record_id: uuid.UUID | None = None,context: RequestContext = Depends(require_write_context)):
     _safe_url(payload.reference_url)
     if not payload.brand.strip() or not payload.model.strip(): raise HTTPException(422,"Brand and model are required")
     with db.session_scope() as session:
         _lock(session,context.workspace.id)
-        row=_save(session,context.workspace.id,"catalog",payload.model_dump(mode="json"),key=_catalog_key(payload.brand,payload.model))
+        key=_catalog_key(payload.brand,payload.model)
+        existing=find_key(session,context.workspace.id,"catalog",key)
+        if record_id and existing and existing.id!=record_id:
+            raise HTTPException(409,"This brand and model already exists")
+        row=_save(session,context.workspace.id,"catalog",payload.model_dump(mode="json"),record_id=record_id,key=key)
         return _serialize(row)
 
 
@@ -422,6 +476,12 @@ def save_restoration(item_id:uuid.UUID,payload:RestorationInput,context:RequestC
             validate_preparation_stage(payload.stage,[t.model_dump() for t in payload.tasks])
         except ValueError as exc:
             raise HTTPException(422,str(exc)) from exc
+        task_ids=[str(task.id) for task in payload.tasks]
+        if len(set(task_ids))!=len(task_ids):
+            raise HTTPException(422,"Duplicate repair task")
+        linked=set(session.execute(select(RestorationPhoto.task_id).where(RestorationPhoto.item_id==item.id,RestorationPhoto.workspace_id==ws,RestorationPhoto.task_id.is_not(None))).scalars())
+        if linked-set(task_ids):
+            raise HTTPException(409,"Remove linked photos before deleting a repair task")
         row=_save(session,ws,"restoration",payload.model_dump(mode="json",exclude={"stage"}),subject=item.id,key=str(item.id))
         state=session.get(SellerWorkflowState,(ws,"prep:"+str(item.id)))
         if state is None:
@@ -433,7 +493,7 @@ def save_restoration(item_id:uuid.UUID,payload:RestorationInput,context:RequestC
 
 
 @router.post("/items/{item_id}/photos")
-async def add_photo(item_id:uuid.UUID,photo:UploadFile=File(...),context:RequestContext=Depends(require_write_context)):
+async def add_photo(item_id:uuid.UUID,photo:UploadFile=File(...),label: str=Form("",max_length=200),phase: Literal["before","during","after"]=Form("before"),task_id: str=Form(""),context:RequestContext=Depends(require_write_context)):
     blob=await photo.read(8*1024*1024+1)
     if not blob or len(blob)>8*1024*1024: raise HTTPException(413,"Photo limit is 8 MB")
     try:
@@ -451,7 +511,11 @@ async def add_photo(item_id:uuid.UUID,photo:UploadFile=File(...),context:Request
         if item.category!="bag": raise HTTPException(422,"Defect photos are available for bags")
         count=len(session.execute(select(RestorationPhoto.id).where(RestorationPhoto.workspace_id==ws,RestorationPhoto.item_id==item.id)).all())
         if count>=20: raise HTTPException(422,"Maximum 20 defect photos per bag")
-        row=_save(session,ws,"photo",{"jpeg":base64.b64encode(out.getvalue()).decode()},subject=item.id)
+        if task_id:
+            restoration=find_key(session,ws,"restoration",str(item.id))
+            if not restoration or task_id not in {str(t.get("id")) for t in restoration.data.get("tasks",[])}:
+                raise HTTPException(422,"Select a saved repair task")
+        row=_save(session,ws,"photo",{"jpeg":base64.b64encode(out.getvalue()).decode(),"label":label,"phase":phase,"task_id":task_id or None},subject=item.id)
         return {"id":str(row.id)}
 
 
