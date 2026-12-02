@@ -32,6 +32,7 @@ from app.reseller_economics import calculate_deal, bundle_totals, cost_allocatio
 from app.seller_workflows import states_for, preparation_stage, validate_preparation_stage
 from app.sale_costs import sale_acquisition_cost, sale_book_quantity
 from app.stock_policy import sale_counts_as_sold
+from app.reseller_purchases import reconcile_existing_purchases
 from app.stock_relations import record_physical_quantity, is_physical
 from app.vinted_analytics import listing_started_at, sale_time
 
@@ -427,6 +428,7 @@ def convert_source(record_id: uuid.UUID,payload: PurchaseInput,context: RequestC
         session.add(item);session.flush()
         record_physical_quantity(session,item,1)
         if data.get("condition"):
+            item.condition=data["condition"][:100]
             item.attributes={**item.attributes,"condition":data["condition"]}
         if item.category=="bag":
             plan=RestorationInput(inspection=data.get("note",""),authenticity=data.get("authenticity","unknown"),
@@ -439,6 +441,8 @@ def convert_source(record_id: uuid.UUID,payload: PurchaseInput,context: RequestC
             _save(session,ws,"expense",expense.model_dump(mode="json"),subject=item.id,key="source:"+str(row.id))
         row.data={**data,"status":"bought","inventory_id":str(item.id),"actual_purchase":payload.model_dump(mode="json")}
         row.updated_at=_now()
+        session.flush()
+        reconcile_existing_purchases(session,row)
         return {"inventory_id":str(item.id),"already_recorded":False}
 
 
@@ -853,7 +857,7 @@ def duplicate_groups(items, sources=()):
         if data.get("brand") and data.get("model"):keys.append(("Brand / model",_norm(data["brand"])+" / "+_norm(data["model"])))
         for key in keys:
             if key[1]:index[key].append({"id":str(source.id),"title":data["title"],"sku":None,"category":data["category"],"status":"candidate","quantity":None})
-    return [{"reason":key[0],"match":key[1] if key[0]!="Shared photo" else "Same image URL","items":rows}
+    return [{"reason":key[0],"type":"physical_review" if key[0] in {"Serial code","Shared photo"} else "product_match","match":key[1] if key[0]!="Shared photo" else "Same image URL","items":rows}
             for key,rows in sorted(index.items()) if len(rows)>1 and any(r["status"] in {"active","candidate"} for r in rows)]
 
 

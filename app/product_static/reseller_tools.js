@@ -93,9 +93,9 @@ globalThis.ResellerTools = (() => {
     const rows=data.sources||[];
     if(t!==sourceSeq||epoch!==resellerSessionEpoch)return;
     host.innerHTML=actions(btn("New candidate","new-source","",true))
-      +table(["Candidate","Status","Asking / expected sale","Estimated profit","Maximum purchase",""],rows.map(r=>{
+      +table(["Candidate","Status","Asking / expected sale","Estimated profit","Maximum purchase","Restoration",""],rows.map(r=>{
         const c=r.deal.currency;return [esc(r.title)+'<div class="sub">'+esc([r.brand,r.model].filter(Boolean).join(" · "))+'</div>',esc(r.status),
-          esc(showMoney(r.favourite?.price_cents??r.deal.purchase_cents,r.favourite?.currency||c)+" / "+showMoney(r.deal.sale_cents,c)),esc(showMoney((r.current_calculation||r.calculation).profit_cents,c)),esc(showMoney(r.calculation.max_purchase_cents,c)),
+          esc(showMoney(r.favourite?.price_cents??r.deal.purchase_cents,r.favourite?.currency||c)+" / "+showMoney(r.deal.sale_cents,c)),esc(showMoney((r.current_calculation||r.calculation).profit_cents,c)),esc(showMoney(r.calculation.max_purchase_cents,c)),esc(r.category==="bag"?(r.difficulty||"Unknown"):"—"),
           btn("Open","source",r.id)];
       }));
   }
@@ -255,7 +255,9 @@ globalThis.ResellerTools = (() => {
   async function scanDuplicates(){
     const node=document.getElementById("reseller-duplicate-results");node.textContent="Scanning…";
     const data=await api(prefix+"/duplicates");const groups=data.groups||[];
-    node.innerHTML='<p class="muted">'+groups.length+' matching groups. Check separate copies before merging.</p>'+table(["Evidence","Match","Stock / candidates"],groups.map(g=>[esc(g.reason),esc(g.match),g.items.map(i=>'<div class="duplicate-member">'+esc(i.title+" · "+(i.sku||i.status))+' '+btn("Open",i.status==="candidate"?"source":"item",i.id)+'</div>').join("")]));
+    const render=rows=>table(["Evidence","Match","Stock / candidates"],rows.map(g=>[esc(g.reason),esc(g.match),g.items.map(i=>'<div class="duplicate-member">'+esc(i.title+" · "+(i.sku||i.status))+' '+btn("Open",i.status==="candidate"?"source":"item",i.id)+'</div>').join("")]));
+    const physical=groups.filter(g=>g.type==="physical_review"),products=groups.filter(g=>g.type!=="physical_review");
+    node.innerHTML=title("Possible duplicate stock ("+physical.length+")")+render(physical)+disclosure("Matching editions and models ("+products.length+")",render(products));
   }
   function financeParams(){
     const start=document.getElementById("finance-start"),end=document.getElementById("finance-end");

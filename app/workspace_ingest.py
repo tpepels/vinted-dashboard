@@ -20,6 +20,7 @@ from app import db, models
 from app.category_fields import BAG_TAXONOMY_SEGMENTS
 from app.listing_performance import content_fingerprints
 from app.seller_workflows import favourite_price_change
+from app.reseller_purchases import reconcile_sourcing_purchase
 from app.vinted_favourites import merge_favourite_details
 from app.connectors.workspace_sync import recompute_inventory_item
 from app.stock_relations import create_provisional_item, is_physical
@@ -854,6 +855,9 @@ def record_workspace_snapshot(
                 sale,
                 external_item_id=item_external_id,
             )
+
+            if sale.direction == "buy":
+                reconcile_sourcing_purchase(session, sale)
 
         auto_link_result = auto_link_unlinked_sales(session, workspace.id)
 
