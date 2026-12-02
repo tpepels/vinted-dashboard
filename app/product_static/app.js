@@ -381,10 +381,6 @@ function compareSortableValues(left, right, direction) {
   return direction === "asc" ? result : -result;
 }
 
-function tableColumnSortable(header) {
-  return header.dataset?.columnAlign !== "controls" && !["Actions","Details","Books","Total acquisition cost"].includes(header.textContent.trim());
-}
-
 function sortTableByHeader(header) {
   const table = header.closest("table");
   const body = table?.tBodies?.[0];
@@ -423,6 +419,10 @@ const tableResizeSeen = new WeakSet();
 const tableResizeWidths = new WeakMap();
 const TABLE_MIN_COLUMN_WIDTH = 48;
 const TABLE_MAX_COLUMN_WIDTH = 640;
+
+function tableColumnSortable(header) {
+  return header.dataset?.columnAlign !== "controls" && !["Actions","Details","Books","Total acquisition cost"].includes(header.textContent.trim());
+}
 
 function tableResizeKey(table) {
   const host = table.closest(".table-wrap");
@@ -518,7 +518,8 @@ function stableTableWidths(table, labels, {ignoreViewWidths = false} = {}) {
   }
   // Old tables without category metadata still use the same schema, but
   // an unrelated table with a different set of headers must not inherit it.
-  if (!labels.length || labels.some(label => !Object.hasOwn(widths,label || "Select"))) return null;
+  if (!labels.length || (root?.id !== "listings-table" && labels.length !== Object.keys(widths).length)
+      || labels.some(label => !Object.hasOwn(widths,label || "Select"))) return null;
   return labels.map(label => widths[label || "Select"]);
 }
 
@@ -736,6 +737,7 @@ function replaceStableTable(selector, html, {preserveSelection = false} = {}) {
     ? Array.from(sortHeader.parentElement.cells).indexOf(sortHeader) : -1;
   const sortDirection = sortHeader?.dataset.sortDirection || null;
   const sortKey = sortHeader?.dataset.columnKey || null;
+  const oldLayoutKey = oldTable?.dataset.layoutKey;
   const selected = preserveSelection
     ? new Set(Array.from(host.querySelectorAll(".inventory-select:checked"))
       .map(input => input.dataset.id)) : null;
@@ -760,7 +762,7 @@ function replaceStableTable(selector, html, {preserveSelection = false} = {}) {
   const nextHeader = sortKey
     ? Array.from(nextTable?.tHead?.rows?.[0]?.cells || []).find(cell => cell.dataset.columnKey === sortKey)
     : nextTable?.tHead?.rows?.[0]?.cells?.[sortIndex];
-  if (sortDirection && nextHeader) {
+  if (sortDirection && nextHeader && oldLayoutKey === nextTable?.dataset.layoutKey) {
     // sortTableByHeader toggles the header direction before sorting.
     nextHeader.dataset.sortDirection = sortDirection === "asc" ? "desc" : "asc";
     sortTableByHeader(nextHeader);
@@ -5201,7 +5203,7 @@ function listingShownDate(row) {
 
 function listingComparator(sort) {
   const number = (value, fallback = -1) => {
-    const parsed = Number(value);
+    const parsed = value == null || value === "" ? NaN : Number(value);
     return Number.isFinite(parsed) ? parsed : fallback;
   };
   if (sort === "oldest") {
@@ -5404,7 +5406,7 @@ function renderListingStats(rows, duplicates) {
 
   $("#listing-stat-age-known").textContent = agedVinted.length + "/" + vinted.length;
   $("#listing-stat-age-unknown").textContent = unknownVinted
-    ? unknownVinted + " pending Vinted Uploaded scan"
+    ? unknownVinted + " without a known posting age"
     : (vinted.length ? "Exact or Vinted Uploaded age" : "No Vinted rows in this view");
 
   const renderEdge = (entry, ageSelector, detailSelector) => {
@@ -5510,7 +5512,7 @@ function renderListings() {
 
 function favouriteComparator(sort) {
   const number = (value, fallback = -1) => {
-    const parsed = Number(value);
+    const parsed = value == null || value === "" ? NaN : Number(value);
     return Number.isFinite(parsed) ? parsed : fallback;
   };
   if (sort === "price-asc") {
