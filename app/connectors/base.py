@@ -82,20 +82,6 @@ CONNECTORS: dict[str, ConnectorInfo] = {
             Capability.CLOSE_LISTING,
         }),
     ),
-    Channel.BIBLIO: ConnectorInfo(
-        channel=Channel.BIBLIO,
-        display_name=CHANNEL_DISPLAY_NAMES[Channel.BIBLIO],
-        group="books",
-        description="BIBLIO inventory-file import, FTP publishing/updates and sold-out close; orders require separately enabled Bulk Order Management.",
-        capabilities=frozenset({
-            Capability.IMPORT_INVENTORY,
-            Capability.EXPORT_INVENTORY,
-            Capability.SYNC_INVENTORY,
-            Capability.CREATE_LISTING,
-            Capability.UPDATE_LISTING,
-            Capability.CLOSE_LISTING,
-        }),
-    ),
     Channel.ETSY: ConnectorInfo(
         channel=Channel.ETSY,
         display_name=CHANNEL_DISPLAY_NAMES[Channel.ETSY],

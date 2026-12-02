@@ -1,7 +1,7 @@
 """Backfill the workspace/inventory ORM schema from pre-workspace SQLite data.
 
 This script is purely additive: it reads the legacy tables (``channel_items``,
-``channel_sync_runs``, ``biblio_ftp_runs``, ``sync_runs``,
+``channel_sync_runs``, ``sync_runs``,
 ``listing_observations``, ``profile_observations``, ``favorite_events``,
 ``orders_history``, ``market_research``) and copies their data into the
 ORM-backed workspace schema (``DATABASE_URL``) under a bootstrap "personal"
@@ -211,7 +211,7 @@ def _group_channel_items(
 
 
 def _summarize_group(rows: list[sqlite3.Row]) -> tuple[str, str, dict[str, Any]]:
-    is_book = any(row["source"] == Channel.BIBLIO or row["author"] or row["isbn"] for row in rows)
+    is_book = any(row["author"] or row["isbn"] for row in rows)
     category = ItemCategory.BOOK if is_book else ItemCategory.GENERAL
     title = next((row["title"] for row in rows if row["title"]), "Untitled")
     attributes: dict[str, Any] = {}
@@ -257,6 +257,7 @@ def _backfill_channel_items(
         SELECT source, source_id, sku, isbn, title, author, description, status,
                quantity, price_cents, currency, url, first_seen_at, last_seen_at
         FROM channel_items
+        WHERE lower(source) != 'biblio'
         ORDER BY source, source_id
         """
     ).fetchall()
@@ -386,7 +387,7 @@ def _backfill_channel_items(
 
 
 # --------------------------------------------------------------------------
-# channel_sync_runs / biblio_ftp_runs / sync_runs -> ConnectorSyncRun
+# channel_sync_runs / sync_runs -> ConnectorSyncRun
 # --------------------------------------------------------------------------
 
 
@@ -417,6 +418,8 @@ def _backfill_channel_sync_runs(
     ).fetchall()
     for row in rows:
         channel = row["source"]
+        if channel.lower() == "biblio":
+            continue
         started_at = _epoch_to_dt(row["synced_at"])
         if started_at is None:
             continue
@@ -438,60 +441,6 @@ def _backfill_channel_sync_runs(
                 item_count=row["item_count"],
                 active_count=row["active_count"],
                 detail={"note": row["note"]} if row["note"] else {},
-            )
-        )
-        existing_keys.add(key)
-        summary.connector_sync_runs += 1
-
-
-def _backfill_biblio_ftp_runs(
-    session: Session,
-    legacy_conn: sqlite3.Connection,
-    workspace: models.Workspace,
-    account_cache: dict[str, models.ChannelAccount],
-    existing_keys: set[tuple[str, str, datetime]],
-    summary: BackfillSummary,
-) -> None:
-    if not _table_exists(legacy_conn, "biblio_ftp_runs"):
-        return
-    rows = legacy_conn.execute(
-        """
-        SELECT attempted_at, action, status, inventory_filename, deletes_filename,
-               active_count, delete_count, detail
-        FROM biblio_ftp_runs
-        ORDER BY attempted_at
-        """
-    ).fetchall()
-    if not rows:
-        return
-    account, created = get_or_create_channel_account(session, workspace, Channel.BIBLIO, account_cache)
-    if created:
-        summary.channel_accounts += 1
-    for row in rows:
-        run_type = f"ftp_{row['action']}"
-        started_at = _epoch_to_dt(row["attempted_at"])
-        if started_at is None:
-            continue
-        key = (Channel.BIBLIO, run_type, started_at)
-        if key in existing_keys:
-            continue
-        status = SyncRunStatus.SUCCESS if row["status"] == "success" else SyncRunStatus.ERROR
-        session.add(
-            models.ConnectorSyncRun(
-                workspace_id=workspace.id,
-                channel_account_id=account.id,
-                channel=Channel.BIBLIO,
-                run_type=run_type,
-                status=status,
-                started_at=started_at,
-                completed_at=started_at,
-                active_count=row["active_count"],
-                delete_count=row["delete_count"],
-                detail={
-                    "inventory_filename": row["inventory_filename"],
-                    "deletes_filename": row["deletes_filename"],
-                },
-                error=row["detail"] if status == SyncRunStatus.ERROR else None,
             )
         )
         existing_keys.add(key)
@@ -850,7 +799,6 @@ def run_legacy_backfill(
         listing_index = _backfill_channel_items(session, legacy_conn, workspace, account_cache, summary)
         session.flush()
         _backfill_channel_sync_runs(session, legacy_conn, workspace, account_cache, existing_run_keys, summary)
-        _backfill_biblio_ftp_runs(session, legacy_conn, workspace, account_cache, existing_run_keys, summary)
         _backfill_vinted_observations(
             session, legacy_conn, workspace, account_cache, listing_index, existing_run_keys, summary
         )

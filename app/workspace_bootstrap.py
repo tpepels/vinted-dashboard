@@ -28,7 +28,6 @@ BOOTSTRAP_OWNER_EMAIL = os.getenv("BOOTSTRAP_OWNER_EMAIL", "owner@example.com")
 CHANNEL_DISPLAY_NAMES = {
     Channel.VINTED: "Vinted",
     Channel.EBAY: "eBay",
-    Channel.BIBLIO: "BIBLIO",
     Channel.ETSY: "Etsy",
     Channel.WOOCOMMERCE: "WooCommerce",
     Channel.SHOPIFY: "Shopify",

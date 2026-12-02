@@ -46,8 +46,7 @@ def _effective_sku(channel: str, external_id: str, raw_sku: Any) -> str:
 
 def _is_book(listings: list[models.ChannelListing], attributes: dict[str, Any]) -> bool:
     return (
-        any(listing.channel == Channel.BIBLIO for listing in listings)
-        or bool(attributes.get("author"))
+        bool(attributes.get("author"))
         or bool(attributes.get("isbn"))
     )
 

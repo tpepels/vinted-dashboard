@@ -356,7 +356,6 @@ def extension_browser_sync(
         extension_version=version,
     )
 
-    # BIBLIO has been retired. Vinted updates must never create FTP jobs.
 
     if context.extension is not None and version:
         with db.session_scope() as session:

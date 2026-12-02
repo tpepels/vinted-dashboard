@@ -33,7 +33,6 @@ class Channel:
 KNOWN_CHANNELS = (
     Channel.VINTED,
     Channel.EBAY,
-    Channel.BIBLIO,
     Channel.ETSY,
     Channel.WOOCOMMERCE,
     Channel.SHOPIFY,
