@@ -184,6 +184,31 @@ globalThis.CategoryTables = (() => {
     return Object.fromEntries(headers.map((h,i) => [h.dataset.columnKey,
       Math.round(parseFloat(cols[i]?.style.width) || h.getBoundingClientRect().width)]).filter(([k,v])=>k && v>=48 && v<=1200));
   }
+  function resetSession() {
+    for (const runtime of sessions.values()) {
+      clearTimeout(runtime.saveTimer);
+      runtime.controls?.remove();
+      runtime.select.onchange = null;
+    }
+    sessions.clear();
+  }
+  function clearWidthOverrides(runtime) {
+    const table=runtime.host.querySelector("table");
+    if(table && typeof tableResizeKey === "function" && typeof resetTableColumnWidths === "function") {
+      const key=tableResizeKey(table);
+      delete table.dataset.viewWidths;
+      if(key)resetTableColumnWidths(table,key);
+    }
+    // Reset every cached width variant for this user's category, not another
+    // workspace's views, including a layout with the default visible columns.
+    const prefix=encodeURIComponent([runtime.key,currentCategory(runtime)].join(":"));
+    try {
+      for(let i=localStorage.length-1;i>=0;i--){
+        const key=localStorage.key(i);
+        if(key?.startsWith("reseller:table-widths:")&&key.includes(":"+prefix+"%3A"))localStorage.removeItem(key);
+      }
+    } catch (_) {}
+  }
   function mountControls(runtime) {
     let details = byId(runtime.kind + "-table-settings");
     if (!details) {
@@ -235,17 +260,18 @@ globalThis.CategoryTables = (() => {
       runtime.preferences.views={...views,[title]:{category:currentCategory(runtime),
         filters:filters(runtime),layout:{...currentLayout(runtime)},widths:widths(runtime)}};
       runtime.preferences.activeView=title;
-      write(runtime); renderControls(runtime);
+      write(runtime); runtime.rerender();
     }),button("Delete view",() => {
       const title=select.value;
       if (!title || !Object.hasOwn(views,title)) return;
       const next={...views}; delete next[title];
       runtime.preferences.views=next; runtime.preferences.activeView="";
-      write(runtime); renderControls(runtime);
-    },!select.value),button("Reset columns",() => {
-      setLayout(runtime,{customNames:layout.customNames || []});
-      runtime.preferences.activeView="";
       write(runtime); runtime.rerender();
+    },!select.value),button("Reset columns",() => {
+      clearWidthOverrides(runtime);
+      runtime.preferences.activeView="";
+      setLayout(runtime,{customNames:layout.customNames || []});
+      runtime.rerender();
     }));
     const cols=node("div",undefined,"category-column-list");
     const resolved=resolveLayout(runtime.definitions,layout);
@@ -405,5 +431,5 @@ globalThis.CategoryTables = (() => {
     return runtime.definitions.filter(d=>d.key.startsWith("attr:") && !["attr:condition","attr:restoration_stage","attr:repair_cost_cents","attr:target_price_cents","attr:expected_profit_cents","attr:actual_investment_cents","attr:acquisition_cents"].includes(d.key))
       .map(d=>({key:d.key.slice(5),label:d.label}));
   }
-  return {category,resetCategory,markup,resolveLayout,customFields,valueOf,preferencesKey,bulkFields,columnAlignment};
+  return {category,resetCategory,resetSession,markup,resolveLayout,customFields,valueOf,preferencesKey,bulkFields,columnAlignment};
 })();
