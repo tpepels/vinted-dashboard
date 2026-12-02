@@ -1,0 +1,879 @@
+"""Reseller tools: workspace-scoped records and calculations."""
+from __future__ import annotations
+
+import base64
+import csv
+import hashlib
+import io
+import json
+import re
+import unicodedata
+import uuid
+from collections import defaultdict
+from datetime import date as Date, datetime, timedelta, timezone
+from typing import Annotated, Literal
+from urllib.parse import urlsplit
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
+from pydantic import BaseModel, Field, StrictInt, model_validator
+from sqlalchemy import select, update
+from PIL import Image, ImageOps
+
+from app import db, models
+from app.auth import RequestContext, require_context, require_write_context
+from app.book_costs import effective_item_cost
+from app.constants import KNOWN_ITEM_CATEGORIES
+from app.category_fields import CATEGORY_FIELDS
+from app.vinted_favourites import serialize_favourite
+from app.product_models import SellerWorkflowState
+from app.reseller_models import RestorationPhoto, SourcingAssessment, ExpenseRecord, SaleFinancialReview
+from app.reseller_repository import MODELS, records as domain_records, get_record, find_key, write_payload
+from app.reseller_economics import calculate_deal, bundle_totals, cost_allocation, group_finance, sale_financial_inputs, review_matches, stock_economics, effective_ask
+from app.seller_workflows import states_for, preparation_stage, validate_preparation_stage
+from app.sale_costs import sale_acquisition_cost, sale_book_quantity
+from app.stock_policy import sale_counts_as_sold
+from app.reseller_purchases import acquisition_cash_match, reconcile_existing_purchases, usable_purchase
+from app.stock_relations import record_physical_quantity, is_physical
+from app.vinted_analytics import listing_started_at, sale_time
+
+router = APIRouter(prefix="/api/app/reseller")
+Money = Annotated[StrictInt, Field(ge=0, le=100_000_000)]
+Text = Annotated[str, Field(max_length=1000)]
+Currency = Annotated[str, Field(pattern=r"^[A-Z]{3}$")]
+Units = Annotated[StrictInt, Field(ge=1, le=10000)]
+Percent = Annotated[StrictInt, Field(ge=0, le=9900)]
+
+
+class Deal(BaseModel):
+    currency: Currency = "EUR"
+    purchase_cents: Money = 0
+    purchase_shipping_cents: Money = 0
+    buyer_protection_cents: Money = 0
+    restoration_cents: Money = 0
+    authentication_cents: Money = 0
+    packaging_cents: Money = 0
+    seller_shipping_cents: Money = 0
+    fixed_fee_cents: Money = 0
+    sale_cents: Money = 0
+    fee_bps: Percent = 0
+    target_profit_cents: Money = 0
+    target_roi_bps: Annotated[StrictInt, Field(ge=0, le=100000)] = 0
+    labour_minutes: Annotated[StrictInt, Field(ge=0, le=100000)] = 0
+
+
+class Comparable(BaseModel):
+    kind: Literal["sold", "asking"]
+    price_cents: Money
+    currency: Currency = "EUR"
+    url: Annotated[str, Field(max_length=1000)] = ""
+    date: Date | None = None
+    note: Text = ""
+
+
+class SourceInput(BaseModel):
+    favourite_id: uuid.UUID | None = None
+    title: Annotated[str, Field(min_length=1, max_length=500)]
+    category: str = "bag"
+    brand: Annotated[str, Field(max_length=200)] = ""
+    model: Annotated[str, Field(max_length=200)] = ""
+    isbn: Annotated[str, Field(max_length=100)] = ""
+    item_fields: dict[str, Text] = Field(default_factory=dict)
+    condition: Text = ""
+    seller: Text = ""
+    url: Annotated[str, Field(max_length=1000)] = ""
+    status: Literal["watch", "review", "pass", "bought"] = "watch"
+    difficulty: Literal["unknown", "easy", "moderate", "difficult", "specialist"] = "unknown"
+    authenticity: Literal["unknown", "review", "verified", "suspect"] = "unknown"
+    expected_days: Annotated[StrictInt, Field(ge=0, le=3650)] | None = None
+    note: Text = ""
+    deal: Deal = Field(default_factory=Deal)
+    comparables: list[Comparable] = Field(default_factory=list, max_length=30)
+
+
+class CatalogInput(BaseModel):
+    brand: Annotated[str, Field(min_length=1, max_length=200)]
+    model: Annotated[str, Field(min_length=1, max_length=200)]
+    material: Text = ""
+    wishlist: bool = False
+    currency: Currency = "EUR"
+    max_buy_cents: Money | None = None
+    resale_low_cents: Money | None = None
+    resale_high_cents: Money | None = None
+    difficulty: Literal["unknown", "easy", "moderate", "difficult", "specialist"] = "unknown"
+    authentication: Text = ""
+    techniques: Text = ""
+    notes: Text = ""
+    reference_url: Annotated[str, Field(max_length=1000)] = ""
+
+    @model_validator(mode="after")
+    def check_range(self):
+        if self.resale_low_cents is not None and self.resale_high_cents is not None and self.resale_low_cents > self.resale_high_cents:
+            raise ValueError("Resale range is reversed")
+        return self
+
+
+class RepairTask(BaseModel):
+    id: uuid.UUID = Field(default_factory=uuid.uuid4)
+    defect: Annotated[str, Field(min_length=1, max_length=200)]
+    technique: Text = ""
+    products: Text = ""
+    done: bool = False
+    result: Text = ""
+
+
+class RestorationInput(BaseModel):
+    stage: Literal["inspect", "restore", "photograph", "ready"] = "inspect"
+    inspection: Text = ""
+    authenticity: Literal["unknown", "review", "verified", "suspect"] = "unknown"
+    authentication_notes: Text = ""
+    target_price_cents: Money | None = None
+    planned_cost_cents: Money | None = None
+    tasks: list[RepairTask] = Field(default_factory=list, max_length=40)
+
+
+class ExpenseInput(BaseModel):
+    scope: Literal["item", "sale", "overhead", "acquisition"]
+    subject_id: uuid.UUID | None = None
+    category: Literal["restoration", "authentication", "purchase_shipping", "packaging", "seller_shipping", "platform_fee", "supplies", "other", "acquisition"]
+    amount_cents: Money
+    currency: Currency = "EUR"
+    units: Units = 1
+    minutes: Annotated[StrictInt, Field(ge=0, le=100000)] = 0
+    date: Date
+    note: Text = ""
+
+
+class BudgetInput(BaseModel):
+    month: Annotated[str, Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")]
+    currency: Currency = "EUR"
+    amount_cents: Money
+
+
+class ReviewInput(BaseModel):
+    complete: bool
+    revenue_cents: Money | None = None
+    settlement_date: Date | None = None
+
+
+class BundleItem(BaseModel):
+    id: uuid.UUID
+    quantity: Units = 1
+
+
+class BundleInput(BaseModel):
+    items: list[BundleItem] = Field(min_length=1, max_length=100)
+    discount_bps: Annotated[StrictInt, Field(ge=0, le=10000)] = 0
+    offer_cents: Money | None = None
+    fee_bps: Percent = 0
+    fixed_cents: Money = 0
+    target_profit_cents: Money = 0
+
+
+class PurchaseInput(BaseModel):
+    sku: Annotated[str, Field(min_length=1, max_length=100)]
+    purchase_cents: Money
+    purchase_shipping_cents: Money = 0
+    buyer_protection_cents: Money = 0
+    date: Date
+    location: Annotated[str, Field(max_length=200)] = ""
+    record_cash: bool = False
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def _lock(session, workspace_id):
+    session.execute(update(models.Workspace).where(models.Workspace.id == workspace_id)
+                    .values(updated_at=models.Workspace.updated_at))
+
+
+def _owned(session, model, identity, workspace_id):
+    obj = session.get(model, identity)
+    if obj is None or obj.workspace_id != workspace_id:
+        raise HTTPException(404, "Record not found")
+    return obj
+
+
+def _records(session, workspace_id, kinds, subject=None):
+    return domain_records(session,workspace_id,kinds,[subject] if subject is not None else None)
+
+
+def _owned_record(session,workspace_id,identity,kinds=None):
+    row=get_record(session,workspace_id,identity,kinds)
+    if row is None:raise HTTPException(404,"Record not found")
+    return row
+
+
+def _serialize(row):
+    return {"id":str(row.id),"kind":row.kind,"subject_id":str(row.subject_id) if row.subject_id else None,
+            "created_at":row.created_at.isoformat(),"updated_at":row.updated_at.isoformat(),**row.data}
+
+
+def _save(session, workspace_id, kind, data, *, record_id=None, subject=None, key=None):
+    if record_id:
+        row = _owned_record(session,workspace_id,record_id,[kind])
+    elif key:
+        row = find_key(session,workspace_id,kind,key)
+    else:
+        row = None
+    if row is None:
+        row = MODELS[kind](workspace_id=workspace_id)
+        session.add(row)
+    write_payload(row,kind,data,subject,key)
+    row.updated_at = _now()
+    session.flush()
+    return row
+
+
+def inventory_financial_fields(session,workspace_id,items,serialized):
+    """Attach shared stock economics to every category, not just bags."""
+    records=_records(session,workspace_id,["expense","restoration","source"])
+    by_item,_=_expense_map([r for r in records if r.kind=="expense"])
+    restorations={r.subject_id:r.data for r in records if r.kind=="restoration"}
+    sources={str(r.inventory_id):r.data for r in records if r.kind=="source" and r.inventory_id}
+    stages=states_for(session,workspace_id)
+    for item,row in zip(items,serialized):
+        restoration=restorations.get(item.id,{})
+        target=restoration.get("target_price_cents")
+        if target is None:target=row.get("effective_ask_cents")
+        economics=stock_economics(item,by_item[item.id],restoration,sources.get(str(item.id)),price=target)
+        row["reseller_fields"]={**economics,"restoration_stage":preparation_stage(stages,item.id),
+            "repair_cost_cents":economics["repair_cents"],"target_price_cents":target}
+        row["potential_margin_cents"]=economics["expected_profit_cents"]
+
+
+def _safe_url(value):
+    if value:
+        try:
+            u=urlsplit(value)
+            if u.scheme not in {"https","http"} or not u.hostname or u.username or u.password:
+                raise ValueError()
+        except ValueError:
+            raise HTTPException(422,"Enter a valid website URL")
+    return value
+
+
+def _norm(value):
+    return " ".join(re.sub(r"[^\w]+"," ",unicodedata.normalize("NFKC",str(value or "")).casefold()).split())
+
+
+def _catalog_key(brand, model):
+    return hashlib.sha256((_norm(brand)+"\0"+_norm(model)).encode()).hexdigest()
+
+
+def _expense_map(records):
+    by_item=defaultdict(list)
+    by_sale=defaultdict(list)
+    for record in records:
+        if record.data["scope"]=="item": by_item[record.subject_id].append(record.data)
+        if record.data["scope"]=="sale": by_sale[record.subject_id].append(record.data)
+    return by_item,by_sale
+
+
+def _unit_extras(item, expenses):
+    relevant=[e for e in expenses if e["currency"]==(item.currency or "EUR")]
+    if len(relevant)!=len(expenses):
+        return None,None
+    return cost_allocation(relevant,1)
+
+
+class TableLayout(BaseModel):
+    order: list[str] = Field(default_factory=list,max_length=150)
+    hidden: list[str] = Field(default_factory=list,max_length=150)
+    shown: list[str] = Field(default_factory=list,max_length=150)
+    customNames: list[Annotated[str,Field(min_length=1,max_length=48)]] = Field(default_factory=list,max_length=50)
+    widths: dict[str, Annotated[StrictInt,Field(ge=48,le=1200)]] = Field(default_factory=dict)
+
+
+class SavedTableView(BaseModel):
+    category: str = ""
+    filters: dict[str,str] = Field(default_factory=dict)
+    layout: TableLayout = Field(default_factory=TableLayout)
+    widths: dict[str,Annotated[StrictInt,Field(ge=48,le=1200)]] = Field(default_factory=dict)
+
+
+class TablePreferences(BaseModel):
+    category: str = ""
+    activeView: str = ""
+    layouts: dict[str,TableLayout] = Field(default_factory=dict)
+    views: dict[str,SavedTableView] = Field(default_factory=dict)
+
+
+@router.put("/table-preferences/{kind}")
+def save_table_preferences(kind: Literal["inventory","listing","favourite","sales"], payload: TablePreferences, context: RequestContext = Depends(require_write_context)):
+    value=payload.model_dump(mode="json")
+    if len(payload.views)>50 or len(payload.layouts)>30 or len(json.dumps(value))>150000:
+        raise HTTPException(422,"Table preferences exceed storage limits")
+    with db.session_scope() as session:
+        ws=context.workspace.id
+        _lock(session,ws)
+        workspace=session.get(models.Workspace,ws)
+        settings=dict(workspace.settings or {})
+        all_views=dict(settings.get("reseller_table_preferences") or {})
+        personal=dict(all_views.get(str(context.user.id)) or {})
+        personal[kind]=value
+        all_views[str(context.user.id)]=personal
+        settings["reseller_table_preferences"]=all_views
+        workspace.settings=settings
+        return {"saved":True}
+
+
+@router.post("/calculate")
+def deal_calculator(payload: Deal, context: RequestContext = Depends(require_context)):
+    return calculate_deal(payload.model_dump())
+
+
+def _source_details(session, ws, row, favourite=None):
+    data = _serialize(row)
+    data["calculation"] = calculate_deal(data["deal"])
+    if favourite is None and row.subject_id:
+        favourite = _owned(session, models.VintedFavourite, row.subject_id, ws)
+    if favourite:
+        data["favourite"] = {**serialize_favourite(favourite), "removed": favourite.removed_at is not None}
+        if favourite.currency == data["deal"]["currency"] and favourite.price_cents is not None:
+            data["current_calculation"] = calculate_deal({**data["deal"], "purchase_cents": favourite.price_cents})
+    if data.get("brand") and data.get("model"):
+        catalog_row = find_key(session, ws, "catalog", _catalog_key(data["brand"], data["model"]))
+        if catalog_row:
+            data["catalog"] = _serialize(catalog_row)
+    return data
+
+
+@router.get("/sourcing/favourite/{favourite_id}")
+def source_for_favourite(favourite_id: uuid.UUID, context: RequestContext = Depends(require_context)):
+    with db.session_scope() as session:
+        ws = context.workspace.id
+        favourite = _owned(session, models.VintedFavourite, favourite_id, ws)
+        row = find_key(session, ws, "source", str(favourite_id))
+        return {"source": _source_details(session, ws, row, favourite) if row else None}
+
+
+@router.get("/sourcing/{record_id}")
+def source_details(record_id: uuid.UUID, context: RequestContext = Depends(require_context)):
+    with db.session_scope() as session:
+        ws = context.workspace.id
+        return _source_details(session, ws, _owned_record(session, ws, record_id, ["source"]))
+
+
+@router.get("/sourcing")
+def source_list(context: RequestContext = Depends(require_context)):
+    with db.session_scope() as session:
+        sources=_records(session,context.workspace.id,["source"])
+        fav_ids={row.subject_id for row in sources if row.subject_id}
+        favs={r.id:r for r in session.execute(select(models.VintedFavourite).where(
+            models.VintedFavourite.workspace_id==context.workspace.id,models.VintedFavourite.id.in_(fav_ids))).scalars()} if fav_ids else {}
+        return {"sources": [_source_details(session, context.workspace.id, row, favs.get(row.subject_id)) for row in sources]}
+
+
+@router.post("/sourcing")
+@router.put("/sourcing/{record_id}")
+def save_source(payload: SourceInput, record_id: uuid.UUID | None = None, context: RequestContext = Depends(require_write_context)):
+    if payload.category not in KNOWN_ITEM_CATEGORIES:
+        raise HTTPException(422,"Unknown category")
+    allowed = set(CATEGORY_FIELDS.get(payload.category, ()))
+    if set(payload.item_fields) - allowed:
+        raise HTTPException(422, "Invalid category-specific fields")
+    _safe_url(payload.url)
+    for comp in payload.comparables: _safe_url(comp.url)
+    with db.session_scope() as session:
+        _lock(session,context.workspace.id)
+        previous=_owned_record(session,context.workspace.id,record_id,["source"]) if record_id else None
+        if previous and previous.kind!="source": raise HTTPException(404,"Record not found")
+        if previous and previous.data.get("inventory_id"):
+            raise HTTPException(409,"This candidate has already been purchased")
+        if payload.status=="bought":
+            raise HTTPException(422,"Use Record purchase to create stock")
+        if payload.favourite_id:
+            _owned(session,models.VintedFavourite,payload.favourite_id,context.workspace.id)
+            if previous is None:
+                existing=find_key(session,context.workspace.id,"source",str(payload.favourite_id))
+                if existing and existing.data.get("inventory_id"):
+                    raise HTTPException(409,"This favourite was already purchased")
+        if previous and previous.subject_id!=payload.favourite_id: raise HTTPException(422,"The linked favourite cannot change")
+        key=str(payload.favourite_id) if payload.favourite_id else None
+        record=_save(session,context.workspace.id,"source",payload.model_dump(mode="json"),record_id=record_id,subject=payload.favourite_id,key=key)
+        return _serialize(record)
+
+
+@router.post("/sourcing/{record_id}/purchase")
+def convert_source(record_id: uuid.UUID,payload: PurchaseInput,context: RequestContext = Depends(require_write_context)):
+    with db.session_scope() as session:
+        ws=context.workspace.id
+        _lock(session,ws)
+        row=_owned_record(session,ws,record_id,["source"])
+        if row.kind!="source": raise HTTPException(404,"Candidate not found")
+        if row.data.get("inventory_id"): return {"inventory_id":row.data["inventory_id"],"already_recorded":True}
+        if payload.date>_now().date():raise HTTPException(422,"Purchase date cannot be in the future")
+        sku=payload.sku.strip()
+        if not sku or session.execute(select(models.InventoryItem.id).where(models.InventoryItem.workspace_id==ws,models.InventoryItem.sku==sku)).scalar_one_or_none():
+            raise HTTPException(409,"Enter a unique SKU")
+        data=row.data
+        cost=payload.purchase_cents+payload.purchase_shipping_cents+payload.buyer_protection_cents
+        attrs={"brand":data["brand"],"model":data["model"],"source_record_id":str(row.id),"purchase_date":payload.date.isoformat(),
+               "default_price_cents":data["deal"]["sale_cents"] or None,"category_user_selected":True}
+        if row.subject_id:
+            favourite=_owned(session,models.VintedFavourite,row.subject_id,ws)
+            metadata=favourite.metadata_json or {}
+            for field in CATEGORY_FIELDS.get(data["category"], ()):
+                if metadata.get(field) not in (None, ""):
+                    attrs[field]=metadata[field]
+            attrs["source_url"]=favourite.url
+        attrs.update({k:v for k,v in data.get("item_fields",{}).items() if v})
+        for field in ("brand","model","isbn"):
+            if data.get(field):
+                attrs[field]=data[field]
+        item=models.InventoryItem(workspace_id=ws,sku=sku,title=data["title"],category=data["category"],quantity=1,
+            cost_cents=cost,currency=data["deal"]["currency"],location=payload.location or None,status="active",attributes=attrs)
+        session.add(item);session.flush()
+        record_physical_quantity(session,item,1)
+        if data.get("condition"):
+            item.condition=data["condition"][:100]
+            item.attributes={**item.attributes,"condition":data["condition"]}
+        if item.category=="bag":
+            plan=RestorationInput(inspection=data.get("note",""),authenticity=data.get("authenticity","unknown"),
+                                  planned_cost_cents=data["deal"].get("restoration_cents"),
+                                  target_price_cents=data["deal"].get("sale_cents") or None)
+            _save(session,ws,"restoration",plan.model_dump(mode="json",exclude={"stage"}),subject=item.id,key=str(item.id))
+        if payload.record_cash:
+            expense=ExpenseInput(scope="acquisition",subject_id=item.id,category="acquisition",amount_cents=cost,
+                                 currency=item.currency,date=payload.date,note="Sourcing purchase")
+            _save(session,ws,"expense",expense.model_dump(mode="json"),subject=item.id,key="source:"+str(row.id))
+        row.data={**data,"status":"bought","inventory_id":str(item.id),"actual_purchase":payload.model_dump(mode="json")}
+        row.updated_at=_now()
+        session.flush()
+        reconcile_existing_purchases(session,row)
+        return {"inventory_id":str(item.id),"already_recorded":False}
+
+
+@router.get("/catalog")
+def catalog(context: RequestContext = Depends(require_context)):
+    with db.session_scope() as session:
+        rows=_records(session,context.workspace.id,["catalog"])
+        items=session.execute(select(models.InventoryItem).where(models.InventoryItem.workspace_id==context.workspace.id,models.InventoryItem.category=="bag")).scalars().all()
+        observed=defaultdict(lambda:{"stock":0,"sold":0,"asks":[]})
+        for item in items:
+            attrs=item.attributes or {}
+            brand,model=attrs.get("brand"),attrs.get("model")
+            if brand and model:
+                key=_catalog_key(brand,model)
+                entry=observed[key]
+                entry["brand"],entry["model"]=brand,model
+                entry["stock"]+=max(0,item.quantity) if item.status=="active" else 0
+                entry["sold"]+=int(item.status=="sold")
+        result=[]
+        for row in rows:
+            data=_serialize(row)
+            data["observed"]=observed.pop(row.record_key,{"stock":0,"sold":0})
+            result.append(data)
+        return {"catalog":result,"observed":[v for v in observed.values()]}
+
+
+@router.get("/catalog/lookup")
+def catalog_lookup(brand: str, model: str, context: RequestContext = Depends(require_context)):
+    with db.session_scope() as session:
+        row=find_key(session,context.workspace.id,"catalog",_catalog_key(brand,model))
+        return {"record":_serialize(row) if row else None}
+
+
+@router.post("/catalog")
+@router.put("/catalog/{record_id}")
+def save_catalog(payload: CatalogInput,record_id: uuid.UUID | None = None,context: RequestContext = Depends(require_write_context)):
+    _safe_url(payload.reference_url)
+    if not payload.brand.strip() or not payload.model.strip(): raise HTTPException(422,"Brand and model are required")
+    with db.session_scope() as session:
+        _lock(session,context.workspace.id)
+        key=_catalog_key(payload.brand,payload.model)
+        existing=find_key(session,context.workspace.id,"catalog",key)
+        if record_id and existing and existing.id!=record_id:
+            raise HTTPException(409,"This brand and model already exists")
+        row=_save(session,context.workspace.id,"catalog",payload.model_dump(mode="json"),record_id=record_id,key=key)
+        return _serialize(row)
+
+
+@router.get("/items/{item_id}")
+def item_tools(item_id: uuid.UUID,context: RequestContext = Depends(require_context)):
+    with db.session_scope() as session:
+        item=_owned(session,models.InventoryItem,item_id,context.workspace.id)
+        rows=_records(session,context.workspace.id,["restoration","expense"],item.id)
+        photos=session.execute(select(RestorationPhoto.id,RestorationPhoto.created_at,RestorationPhoto.label,RestorationPhoto.phase,RestorationPhoto.task_id).where(
+            RestorationPhoto.workspace_id==context.workspace.id,RestorationPhoto.item_id==item.id)).all()
+        expenses=[_serialize(row) for row in rows if row.kind=="expense" and row.data["scope"] in {"item","acquisition"}]
+        item_expenses=[e for e in expenses if e["scope"]=="item"]
+        extras,minutes=_unit_extras(item,item_expenses)
+        restore=next((_serialize(row) for row in rows if row.kind=="restoration"),None)
+        if item.category=="bag":
+            restore={**(restore or {}),"stage":preparation_stage(states_for(session,context.workspace.id),item.id)}
+        cost,_=effective_item_cost(item,item.workspace.settings)
+        return {"item":{"id":str(item.id),"title":item.title,"sku":item.sku,"category":item.category,
+            "currency":item.currency or "EUR","cost_cents":cost,"quantity":item.quantity,"attributes":item.attributes},
+            "restoration":restore,"expenses":expenses,"extra_unit_cents":extras,"minutes_per_unit":minutes,
+            "photos":[{"id":str(p.id),"date":p.created_at.isoformat(),"label":p.label,"phase":p.phase,"task_id":p.task_id} for p in photos]}
+
+
+@router.put("/items/{item_id}/restoration")
+def save_restoration(item_id:uuid.UUID,payload:RestorationInput,context:RequestContext=Depends(require_write_context)):
+    with db.session_scope() as session:
+        ws=context.workspace.id
+        _lock(session,ws)
+        item=_owned(session,models.InventoryItem,item_id,ws)
+        if item.category!="bag": raise HTTPException(422,"Restoration is available for bags")
+        try:
+            validate_preparation_stage(payload.stage,[t.model_dump() for t in payload.tasks])
+        except ValueError as exc:
+            raise HTTPException(422,str(exc)) from exc
+        task_ids=[str(task.id) for task in payload.tasks]
+        if len(set(task_ids))!=len(task_ids):
+            raise HTTPException(422,"Duplicate repair task")
+        linked=set(session.execute(select(RestorationPhoto.task_id).where(RestorationPhoto.item_id==item.id,RestorationPhoto.workspace_id==ws,RestorationPhoto.task_id.is_not(None))).scalars())
+        if linked-set(task_ids):
+            raise HTTPException(409,"Remove linked photos before deleting a repair task")
+        row=_save(session,ws,"restoration",payload.model_dump(mode="json",exclude={"stage"}),subject=item.id,key=str(item.id))
+        state=session.get(SellerWorkflowState,(ws,"prep:"+str(item.id)))
+        if state is None:
+            state=SellerWorkflowState(workspace_id=ws,task_key="prep:"+str(item.id),data={})
+            session.add(state)
+        state.data={**(state.data or {}),"stage":payload.stage}
+        state.updated_at=_now()
+        return {**_serialize(row),"stage":payload.stage}
+
+
+@router.post("/items/{item_id}/photos")
+async def add_photo(item_id:uuid.UUID,photo:UploadFile=File(...),label: str=Form("",max_length=200),phase: Literal["before","during","after"]=Form("before"),task_id: str=Form(""),context:RequestContext=Depends(require_write_context)):
+    blob=await photo.read(8*1024*1024+1)
+    if not blob or len(blob)>8*1024*1024: raise HTTPException(413,"Photo limit is 8 MB")
+    try:
+        with Image.open(io.BytesIO(blob)) as img:
+            if img.width*img.height>30_000_000: raise ValueError("Image too large")
+            img=ImageOps.exif_transpose(img).convert("RGB")
+            img.thumbnail((1600,1600))
+            out=io.BytesIO();img.save(out,format="JPEG",quality=82)
+    except Exception as exc:
+        raise HTTPException(422,"Use a supported image under 30 megapixels") from exc
+    with db.session_scope() as session:
+        ws=context.workspace.id
+        _lock(session,ws)
+        item=_owned(session,models.InventoryItem,item_id,ws)
+        if item.category!="bag": raise HTTPException(422,"Defect photos are available for bags")
+        count=len(session.execute(select(RestorationPhoto.id).where(RestorationPhoto.workspace_id==ws,RestorationPhoto.item_id==item.id)).all())
+        if count>=20: raise HTTPException(422,"Maximum 20 defect photos per bag")
+        if task_id:
+            restoration=find_key(session,ws,"restoration",str(item.id))
+            if not restoration or task_id not in {str(t.get("id")) for t in restoration.data.get("tasks",[])}:
+                raise HTTPException(422,"Select a saved repair task")
+        row=_save(session,ws,"photo",{"jpeg":base64.b64encode(out.getvalue()).decode(),"label":label,"phase":phase,"task_id":task_id or None},subject=item.id)
+        return {"id":str(row.id)}
+
+
+@router.get("/photos/{record_id}")
+def get_photo(record_id:uuid.UUID,context:RequestContext=Depends(require_context)):
+    with db.session_scope() as session:
+        row=_owned_record(session,context.workspace.id,record_id,["photo"])
+        if row.kind!="photo": raise HTTPException(404,"Photo not found")
+        _owned(session,models.InventoryItem,row.subject_id,context.workspace.id)
+        return Response(row.image,media_type="image/jpeg",headers={"Cache-Control":"private, no-store"})
+
+
+@router.post("/expenses")
+@router.put("/expenses/{record_id}")
+def save_expense(payload:ExpenseInput,record_id:uuid.UUID|None=None,context:RequestContext=Depends(require_write_context)):
+    if payload.date>_now().date(): raise HTTPException(422,"Expense date cannot be in the future")
+    if (payload.scope=="acquisition")!=(payload.category=="acquisition"): raise HTTPException(422,"Acquisition cash entries require the acquisition category")
+    if payload.scope!="item" and payload.units!=1: raise HTTPException(422,"Batch units apply to stock costs")
+    if payload.scope=="overhead" and payload.subject_id: raise HTTPException(422,"Overhead has no item or order")
+    if payload.scope in {"item","sale","acquisition"} and payload.subject_id is None: raise HTTPException(422,"Select an item or order")
+    with db.session_scope() as session:
+        ws=context.workspace.id
+        _lock(session,ws)
+        if payload.subject_id:
+            obj=_owned(session,models.Sale if payload.scope=="sale" else models.InventoryItem,payload.subject_id,ws)
+            if (obj.currency or "EUR")!=payload.currency: raise HTTPException(422,"Currency must match the item or order")
+            if payload.scope=="sale" and obj.direction!="sell": raise HTTPException(422,"Select a seller order")
+            if payload.scope=="acquisition":
+                linked_purchase=session.execute(select(models.Sale.id).where(models.Sale.workspace_id==ws,
+                    models.Sale.inventory_item_id==payload.subject_id,models.Sale.direction=="buy")).first()
+                if linked_purchase:raise HTTPException(409,"A marketplace purchase is already linked to this stock item")
+        if record_id:
+            existing=_owned_record(session,ws,record_id,["expense"])
+            if existing.kind!="expense":raise HTTPException(404,"Expense not found")
+            if existing.record_key:raise HTTPException(409,"Purchase cash entries are linked to their source record")
+            if existing.subject_id!=payload.subject_id or existing.data["scope"]!=payload.scope:raise HTTPException(422,"Expense scope cannot change")
+        row=_save(session,ws,"expense",payload.model_dump(mode="json"),record_id=record_id,subject=payload.subject_id)
+        # Re-review affected sales after editing costs; an old confirmation is no longer sufficient.
+        if payload.scope=="sale":
+            for review in _records(session,ws,["sale_review"],payload.subject_id):review.data={**review.data,"complete":False}
+        elif payload.scope=="item":
+            related=session.execute(select(models.Sale.id).where(models.Sale.workspace_id==ws,models.Sale.inventory_item_id==payload.subject_id)).scalars().all()
+            if related:
+                for review in domain_records(session,ws,["sale_review"],related):review.data={**review.data,"complete":False}
+        return _serialize(row)
+
+
+def _sale_snapshot(session, workspace_id, sale, item, review=None):
+    expenses=_records(session,workspace_id,["expense"])
+    by_item,by_sale=_expense_map(expenses)
+    return sale_financial_inputs(sale,item,by_item[sale.inventory_item_id],by_sale[sale.id],review)
+
+
+@router.get("/sales/{sale_id}")
+def sale_tools(sale_id:uuid.UUID,context:RequestContext=Depends(require_context)):
+    with db.session_scope() as session:
+        sale=_owned(session,models.Sale,sale_id,context.workspace.id)
+        if sale.direction!="sell":raise HTTPException(422,"Select a seller order")
+        item=session.get(models.InventoryItem,sale.inventory_item_id) if sale.inventory_item_id else None
+        if item and item.workspace_id!=context.workspace.id:item=None
+        records=_records(session,context.workspace.id,["expense","sale_review"],sale.id)
+        review=next((r.data for r in records if r.kind=="sale_review"),{})
+        financial=_sale_snapshot(session,context.workspace.id,sale,item,review)
+        cost,source=financial["acquisition_cents"],financial["cost_source"]
+        return {"sale":{"id":str(sale.id),"title":sale.title or sale.external_order_id,"currency":sale.currency or "EUR",
+                        "amount_cents":sale.total_cents,"acquisition_cents":cost,"cost_source":source},
+                "expenses":[_serialize(r) for r in records if r.kind=="expense" and r.data["scope"]=="sale"],
+                "financial":financial,"review":review,"reviewed":review_matches(review,financial)}
+
+
+@router.get("/subjects")
+def expense_subjects(context:RequestContext=Depends(require_context)):
+    with db.session_scope() as session:
+        ws=context.workspace.id
+        items=session.execute(select(models.InventoryItem.id,models.InventoryItem.title,models.InventoryItem.sku,models.InventoryItem.currency).where(models.InventoryItem.workspace_id==ws).order_by(models.InventoryItem.title)).all()
+        sales=session.execute(select(models.Sale.id,models.Sale.title,models.Sale.external_order_id,models.Sale.currency).where(models.Sale.workspace_id==ws,models.Sale.direction=="sell").order_by(models.Sale.occurred_at.desc())).all()
+        return {"items":[{"id":str(i.id),"title":i.title,"sku":i.sku,"currency":i.currency or "EUR"} for i in items],
+                "sales":[{"id":str(s.id),"title":s.title or s.external_order_id,"currency":s.currency or "EUR"} for s in sales]}
+
+
+@router.put("/sales/{sale_id}/review")
+def save_sale_review(sale_id:uuid.UUID,payload:ReviewInput,context:RequestContext=Depends(require_write_context)):
+    with db.session_scope() as session:
+        ws=context.workspace.id;_lock(session,ws)
+        sale=_owned(session,models.Sale,sale_id,ws)
+        if sale.direction!="sell":raise HTTPException(422,"Select a seller order")
+        item=session.get(models.InventoryItem,sale.inventory_item_id) if sale.inventory_item_id else None
+        if item and item.workspace_id!=ws:item=None
+        if payload.settlement_date and payload.settlement_date>_now().date():
+            raise HTTPException(422,"Settlement date cannot be in the future")
+        review=payload.model_dump(mode="json")
+        financial=_sale_snapshot(session,ws,sale,item,review)
+        if payload.complete and not financial["ready"]:
+            raise HTTPException(422,"Confirm order quantity, actual acquisition cost and completed sale before reviewing")
+        data={**review,"fingerprint":financial["fingerprint"] if payload.complete else None}
+        return _serialize(_save(session,ws,"sale_review",data,subject=sale_id,key=str(sale_id)))
+
+
+@router.post("/budgets")
+def save_budget(payload:BudgetInput,context:RequestContext=Depends(require_write_context)):
+    with db.session_scope() as session:
+        ws=context.workspace.id;_lock(session,ws)
+        return _serialize(_save(session,ws,"budget",payload.model_dump(),key=payload.month+":"+payload.currency))
+
+
+@router.delete("/records/{record_id}")
+def delete_record(record_id:uuid.UUID,context:RequestContext=Depends(require_write_context)):
+    with db.session_scope() as session:
+        ws=context.workspace.id;_lock(session,ws)
+        row=_owned_record(session,ws,record_id)
+        if row.kind not in {"expense","source","catalog","photo","budget"}: raise HTTPException(422,"Record cannot be deleted")
+        if row.kind=="source" and row.data.get("inventory_id") or row.kind=="expense" and row.record_key:
+            raise HTTPException(409,"This record belongs to a recorded purchase")
+        if row.kind=="expense":
+            scope=row.data["scope"]
+            related=[row.subject_id] if scope=="sale" else session.execute(select(models.Sale.id).where(
+                models.Sale.workspace_id==ws,models.Sale.inventory_item_id==row.subject_id)).scalars().all() if scope=="item" else []
+            if related:
+                for review in domain_records(session,ws,["sale_review"],related):
+                    review.data={**review.data,"complete":False}
+        session.delete(row)
+        return {"ok":True}
+
+
+def _ask(item,listings):
+    return effective_ask(item,listings)[0]
+
+
+@router.post("/bundle")
+def bundle(payload:BundleInput,context:RequestContext=Depends(require_context)):
+    ids=[row.id for row in payload.items]
+    if len(set(ids))!=len(ids):raise HTTPException(422,"Select each stock item once")
+    with db.session_scope() as session:
+        ws=context.workspace.id
+        items={i.id:i for i in session.execute(select(models.InventoryItem).where(models.InventoryItem.workspace_id==ws,models.InventoryItem.id.in_(ids))).scalars()}
+        if len(items)!=len(ids):raise HTTPException(404,"Stock item not found")
+        currencies={i.currency or "EUR" for i in items.values()}
+        if len(currencies)!=1:raise HTTPException(422,"Select stock in one currency")
+        listings=defaultdict(list)
+        for l in session.execute(select(models.ChannelListing).where(models.ChannelListing.workspace_id==ws,models.ChannelListing.inventory_item_id.in_(ids))).scalars():
+            listings[l.inventory_item_id].append(l)
+        expenses,_=_expense_map(domain_records(session,ws,["expense"],ids))
+        rows=[]
+        for selection in payload.items:
+            i=items[selection.id]
+            if i.status!="active" or selection.quantity>i.quantity:raise HTTPException(422,"Selected quantity is unavailable")
+            if not is_physical(i):raise HTTPException(422,"Confirm physical stock before calculating a bundle")
+            unit=stock_economics(i,expenses[i.id])
+            total=stock_economics(i,expenses[i.id],quantity=selection.quantity)
+            rows.append({"id":str(i.id),"title":i.title,"quantity":selection.quantity,"ask_cents":_ask(i,listings[i.id]),
+                         "cost_cents":unit["actual_investment_cents"],"total_cost_cents":total["actual_investment_cents"],"cost_source":unit["cost_source"]})
+        return {"currency":next(iter(currencies)),"items":rows,**bundle_totals(rows,payload.discount_bps,payload.offer_cents,payload.fee_bps,payload.fixed_cents,payload.target_profit_cents)}
+
+
+def _financial_report(session,ws,start,end):
+    records=_records(session,ws,["expense","sale_review","budget"])
+    expenses=[r for r in records if r.kind=="expense"]
+    by_item,by_sale=_expense_map(expenses)
+    reviewed={r.subject_id:r.data for r in records if r.kind=="sale_review"}
+    items={i.id:i for i in session.execute(select(models.InventoryItem).where(models.InventoryItem.workspace_id==ws)).scalars()}
+    listings=defaultdict(list)
+    for l in session.execute(select(models.ChannelListing).where(models.ChannelListing.workspace_id==ws)).scalars():
+        if l.inventory_item_id:listings[l.inventory_item_id].append(l)
+    sales=session.execute(select(models.Sale).where(models.Sale.workspace_id==ws)).scalars().all()
+    rows=[];cash=[];unknown_date=0
+    purchases_by_item=defaultdict(list)
+    for sale in sales:
+        if sale.inventory_item_id and usable_purchase(sale):
+            purchases_by_item[sale.inventory_item_id].append(sale)
+    overlapping_acquisitions=[]
+    unresolved_acquisitions=[]
+    for sale in sales:
+        if not sale.is_closed or any(token in str((sale.status or "")+" "+(sale.lifecycle_status or "")).casefold() for token in ("cancel","refund","fail")):continue
+        when=sale.occurred_at
+        # Actual cash ledger only uses a recorded order date.
+        if when is None:
+            unknown_date+=1
+            continue
+        curr=sale.currency or "EUR"
+        review=reviewed.get(sale.id,{})
+        cash_date=Date.fromisoformat(review["settlement_date"]) if review.get("settlement_date") else when.date()
+        revenue=review.get("revenue_cents") if review.get("revenue_cents") is not None else sale.total_cents
+        if revenue is not None and start<=cash_date<=end:
+            cash.append({"date":cash_date.isoformat(),"currency":curr,"kind":"sale" if sale.direction=="sell" else "purchase",
+                         "title":sale.title or sale.external_order_id,"amount_cents":revenue if sale.direction=="sell" else -revenue,
+                         "date_source":"settlement" if review.get("settlement_date") else "order"})
+        if not start<=when.date()<=end or not sale_counts_as_sold(sale):continue
+        item=items.get(sale.inventory_item_id);attrs=item.attributes or {} if item else {}
+        financial=sale_financial_inputs(sale,item,by_item[sale.inventory_item_id] if item else [],by_sale[sale.id],review)
+        units=financial["units"]
+        acq,cost_source=financial["acquisition_cents"],financial["cost_source"]
+        extra,minutes=financial["additional_cents"],financial["minutes"]
+        estimated=financial["estimated"]
+        provisional=financial["known_margin_cents"]
+        complete=review_matches(reviewed.get(sale.id,{}),financial)
+        published=[d for l in listings.get(sale.inventory_item_id,[]) if l.channel==sale.channel and (d:=listing_started_at(l)) and d<=when]
+        rows.append({"id":str(sale.id),"date":when.date().isoformat(),"title":sale.title or "Order","currency":curr,
+            "category":item.category if item else "Unknown","brand":attrs.get("brand"),"author":attrs.get("author"),"publisher":attrs.get("publisher"),
+            "marketplace":sale.channel,"units":units,"revenue_cents":financial["revenue_cents"],"acquisition_cents":acq,"cost_source":cost_source,
+            "additional_cents":extra,"minutes":minutes,"complete":complete,"reviewed":complete,"quantity_source":financial["quantity_source"],
+            "estimated":estimated,"known_margin_cents":provisional,"profit_cents":provisional if complete else None,
+            "days_to_sale":round((when-max(published)).total_seconds()/86400,1) if published else None})
+    for expense in expenses:
+        e=expense.data
+        if start.isoformat()<=e["date"]<=end.isoformat():
+            if e["scope"]=="acquisition" and expense.subject_id in purchases_by_item:
+                purchase=acquisition_cash_match(expense,purchases_by_item[expense.subject_id])
+                detail={"id":str(expense.id),"item_id":str(expense.subject_id),"amount_cents":e["amount_cents"],"currency":e["currency"]}
+                if purchase is not None:
+                    overlapping_acquisitions.append({**detail,"purchase_id":str(purchase.id)})
+                    continue
+                if any(s.is_closed for s in purchases_by_item[expense.subject_id]):
+                    unresolved_acquisitions.append(detail)
+            cash.append({"date":e["date"],"currency":e["currency"],"kind":e["scope"],"title":e["note"] or e["category"],"amount_cents":-e["amount_cents"],"date_source":"expense"})
+    capital=defaultdict(lambda:{"known_cents":0,"unknown_items":0,"estimated_cents":0,"items":0})
+    for i in items.values():
+        if i.status!="active" or i.quantity<=0:continue
+        c=capital[i.currency or "EUR"];c["items"]+=1
+        econ=stock_economics(i,by_item[i.id],quantity=i.quantity)
+        amount=econ["actual_investment_cents"]
+        if amount is None:c["unknown_items"]+=1
+        elif econ["estimated"] or not is_physical(i):c["estimated_cents"]+=amount
+        else:c["known_cents"]+=amount
+    months=defaultdict(lambda:{"in_cents":0,"out_cents":0,"sourcing_cents":0})
+    for entry in cash:
+        key=(entry["date"][:7],entry["currency"]);m=months[key];amount=entry["amount_cents"]
+        m["in_cents"]+=max(amount,0);m["out_cents"]+=max(-amount,0)
+        if entry["kind"] in {"purchase","acquisition"}:m["sourcing_cents"]+=max(-amount,0)
+    budgets={(r.data["month"],r.data["currency"]):r.data["amount_cents"] for r in records if r.kind=="budget"}
+    for key in budgets:
+        if start.isoformat()[:7]<=key[0]<=end.isoformat()[:7]:months[key]
+    month_rows=[{"month":m,"currency":c,**v,"net_cents":v["in_cents"]-v["out_cents"],"budget_cents":budgets.get((m,c))} for (m,c),v in sorted(months.items())]
+    totals=group_finance(rows,"currency")
+    currencies={g["currency"] for g in totals}
+    overhead_currencies={r.currency for r in expenses if r.scope=="overhead" and start<=r.incurred_on<=end}
+    for currency in sorted(overhead_currencies-currencies):
+        totals.append({"currency":currency,"label":currency,"orders":0,"complete":0,"revenue_cents":0,"profit_cents":0,
+            "profit_per_item_cents":None,"profit_per_hour_cents":None,"median_days_to_sale":None})
+    for group in totals:
+        overhead=sum(r.data["amount_cents"] for r in expenses if r.data["scope"]=="overhead" and r.data["currency"]==group["currency"] and start.isoformat()<=r.data["date"]<=end.isoformat())
+        group["overhead_cents"]=overhead
+        group["net_after_overhead_cents"]=group["profit_cents"]-overhead if group["profit_cents"] is not None and group["complete"]==group["orders"] else None
+    return {"start":start.isoformat(),"end":end.isoformat(),"sales":sorted(rows,key=lambda r:r["date"],reverse=True),
+        "totals":totals,"groups":{key:group_finance(rows,key) for key in ("category","brand","author","publisher","marketplace")},
+        "capital":[{"currency":c,**v} for c,v in sorted(capital.items())],"cash":sorted(cash,key=lambda r:r["date"],reverse=True),
+        "months":month_rows,"expenses":[_serialize(r) for r in expenses if start.isoformat()<=r.data["date"]<=end.isoformat()],
+        "unknown_date_orders":unknown_date,"overlapping_acquisitions":overlapping_acquisitions,
+        "unresolved_acquisitions":unresolved_acquisitions}
+
+
+def _period(start,end):
+    end=end or _now().date();start=start or end-timedelta(days=89)
+    if start>end or (end-start).days>3660:raise HTTPException(422,"Choose a reporting period of up to ten years")
+    return start,end
+
+
+@router.get("/finance")
+def financial_report(start:Date|None=None,end:Date|None=None,context:RequestContext=Depends(require_context)):
+    start,end=_period(start,end)
+    with db.session_scope() as session:return _financial_report(session,context.workspace.id,start,end)
+
+
+@router.get("/finance.csv")
+def financial_csv(start:Date|None=None,end:Date|None=None,context:RequestContext=Depends(require_context)):
+    start,end=_period(start,end)
+    with db.session_scope() as session:report=_financial_report(session,context.workspace.id,start,end)
+    out=io.StringIO();writer=csv.writer(out)
+    def clean(value):
+        if isinstance(value,str) and value.startswith(("=","+","-","@","\t","\r")):return "'"+value
+        return value
+    writer.writerow(["type","date","currency","title","category","marketplace","revenue_cents","acquisition_cents","additional_cents","net_profit_cents","cash_movement_cents","minutes","complete"])
+    for row in report["sales"]:
+        writer.writerow([clean(x) for x in ["sale_economics",row["date"],row["currency"],row["title"],row["category"],row["marketplace"],row["revenue_cents"],row["acquisition_cents"],row["additional_cents"],row["profit_cents"],"",row["minutes"],row["complete"]]])
+    for row in report["cash"]:
+        writer.writerow([clean(x) for x in [row["kind"],row["date"],row["currency"],row["title"],"","","","","","",row["amount_cents"],"",""]])
+    return Response(out.getvalue(),media_type="text/csv",headers={"Content-Disposition":"attachment; filename=reseller-finance.csv"})
+
+
+def duplicate_groups(items, sources=()):
+    """Matching evidence only. Repeated editions/models may be distinct units."""
+    index=defaultdict(list)
+    for item in items:
+        attrs=item.attributes or {}
+        title=_norm(item.title)
+        isbn=re.sub(r"[^0-9Xx]","",str(attrs.get("isbn") or ""))
+        brand,model=_norm(attrs.get("brand")),_norm(attrs.get("model"))
+        serial=_norm(attrs.get("serial_number"))
+        keys=[]
+        if isbn and len(isbn) in {10,13}:keys.append(("ISBN",isbn))
+        if brand and model:keys.append(("Brand / model",brand+" / "+model))
+        if brand and serial:keys.append(("Serial code",brand+" / "+serial))
+        if title:keys.append(("Title",title))
+        for url in (attrs.get("image_urls") or [])[:5]:
+            if isinstance(url,str) and url.startswith("https://"):
+                parsed=urlsplit(url)
+                if len(parsed.path)>12:keys.append(("Shared photo",parsed.netloc+parsed.path))
+        row={"id":str(item.id),"title":item.title,"sku":item.sku,"category":item.category,"status":item.status,"quantity":item.quantity}
+        for key in set(keys):index[key].append(row)
+    for source in sources:
+        data=source.data
+        if data.get("status") in {"pass","bought"}:continue
+        keys=[("Title",_norm(data.get("title")))]
+        if data.get("brand") and data.get("model"):keys.append(("Brand / model",_norm(data["brand"])+" / "+_norm(data["model"])))
+        for key in keys:
+            if key[1]:index[key].append({"id":str(source.id),"title":data["title"],"sku":None,"category":data["category"],"status":"candidate","quantity":None})
+    return [{"reason":key[0],"type":"physical_review" if key[0] in {"Serial code","Shared photo"} else "product_match","match":key[1] if key[0]!="Shared photo" else "Same image URL","items":rows}
+            for key,rows in sorted(index.items()) if len(rows)>1 and any(r["status"] in {"active","candidate"} for r in rows)]
+
+
+@router.get("/duplicates")
+def duplicate_report(context:RequestContext=Depends(require_context)):
+    with db.session_scope() as session:
+        ws=context.workspace.id
+        items=session.execute(select(models.InventoryItem).where(models.InventoryItem.workspace_id==ws)).scalars().all()
+        return {"groups":duplicate_groups(items,_records(session,ws,["source"]))}

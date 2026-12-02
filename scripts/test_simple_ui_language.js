@@ -7,7 +7,9 @@ const fs = require("node:fs");
 const html = fs.readFileSync("app/product_static/index.html", "utf8");
 const app = fs.readFileSync("app/product_static/app.js", "utf8");
 
-assert.match(html, /data-view="reconcile">Match stock<\/button>/);
+assert.match(html, /data-workspace-tab="match">Match stock<\/button>/);
+assert.match(html, /data-view="sourcing">Sourcing<\/button>/);
+assert.match(html, /data-view="finance">Finances<\/button>/);
 assert.match(html, /data-view="connections">Marketplaces<\/button>/);
 assert.match(html, /data-workspace-tab="tasks">To do<\/button>/);
 assert.match(html, /data-workspace-tab="suggestions">Possible matches<\/button>/);

@@ -231,7 +231,7 @@ def test_general_marketplace_integrations_are_exposed_in_product_ui():
     assert "Product write and Inventory write" in APP_JS
     assert "Private Depop Selling API" in APP_JS
     assert '<span class="nav-label">Work</span>' in html
-    assert '<span class="nav-label">Operations</span>' in html
+    assert '<span class="nav-label">Management</span>' in html
     assert 'id="today-work-count"' in html
     assert 'id="today-source-status"' in html
     assert 'id="inventory-reset"' in html
@@ -987,9 +987,9 @@ def test_connections_shows_tasks_and_keeps_verbose_help_collapsed():
 
 def test_connector_pages_have_accessible_navigation_and_one_shared_configuration_form():
     html = (Path(__file__).resolve().parents[1] / "app" / "product_static" / "index.html").read_text()
-    for channel in ("vinted", "ebay", "etsy", "woocommerce", "shopify",
-                    "bigcommerce", "squarespace", "wix", "depop"):
-        assert f'data-view="connector-{channel}"' in html
+    assert 'data-view="connections"' in html
+    assert 'class="nav nav-connector"' not in html
+    assert 'connectorPageChannels' in APP_JS
     assert html.count('id="connector-config"') == 1
     assert html.count('id="biblio-compare-panel"') == 1
     assert html.count('id="paired-browsers-panel"') == 1
@@ -1025,3 +1025,18 @@ def test_listing_content_comparison_editor_uses_master_description():
     assert '$$(".item-content-check").forEach' in APP_JS
     assert '$$(".item-content-tools").forEach' in APP_JS
     assert 'body:JSON.stringify({fields})' in APP_JS
+
+
+def test_reseller_navigation_contains_nine_workspaces_and_unique_controls():
+    import re
+    html = (Path(__file__).resolve().parents[1] / "app" / "product_static" / "index.html").read_text()
+    navigation = html.split('<nav id="workspace-navigation"',1)[1].split("</nav>",1)[0]
+    assert re.findall(r'data-view="([^"]+)"',navigation)==["today","inventory","sourcing","listings","sales","finance","analytics","connections","settings"]
+    assert 'data-workspace-panel="inventory:match"' in html
+    assert 'data-workspace-panel="settings:files"' in html
+    assert 'data-workspace-panel="listings:review"' in html
+    assert 'data-workspace-panel="finance:costs"' in html
+    assert 'data-workspace-panel="sourcing:favourites"' in html
+    ids=re.findall(r'\bid="([^"]+)"',html)
+    assert len(ids)==len(set(ids))
+    assert "const navIcons" in APP_JS

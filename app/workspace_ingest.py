@@ -17,6 +17,10 @@ from typing import Any
 from sqlalchemy import select, update
 
 from app import db, models
+from app.category_fields import BAG_TAXONOMY_SEGMENTS
+from app.listing_performance import content_fingerprints
+from app.seller_workflows import favourite_price_change
+from app.reseller_purchases import reconcile_sourcing_purchase
 from app.vinted_favourites import merge_favourite_details
 from app.connectors.workspace_sync import recompute_inventory_item
 from app.stock_relations import create_provisional_item, is_physical
@@ -277,8 +281,12 @@ def classify_vinted_category(value: str | None) -> str | None:
     # most-specific phrase anywhere in the path.
     if len(segments) > 1:
         top = _best_vinted_category_match(segments[0], [segments[0]])
-        if top is not None:
+        if top is not None and top != ItemCategory.CLOTHING:
             return top
+        if top == ItemCategory.CLOTHING:
+            return ItemCategory.BAG if any(s in BAG_TAXONOMY_SEGMENTS for s in segments[1:]) else top
+    if any(s in BAG_TAXONOMY_SEGMENTS for s in segments):
+        return ItemCategory.BAG
     return _best_vinted_category_match(text, segments)
 
 
@@ -295,12 +303,17 @@ def _apply_vinted_metadata(
         return
     if not item.condition and metadata.get("condition"):
         item.condition = metadata["condition"]
-    if item.category == ItemCategory.GENERAL:
-        inferred_category = classify_vinted_category(metadata.get("category"))
+    inferred_category = classify_vinted_category(metadata.get("category"))
+    selected = bool((item.attributes or {}).get("category_user_selected"))
+    if item.category == ItemCategory.GENERAL and not selected:
         if inferred_category:
             item.category = inferred_category
         elif metadata.get("isbn") or metadata.get("author"):
             item.category = ItemCategory.BOOK
+    elif (item.category == ItemCategory.CLOTHING and inferred_category == ItemCategory.BAG
+          and not selected and not is_physical(item)):
+        # Upgrade older provisional Vinted imports only with explicit bag taxonomy.
+        item.category = ItemCategory.BAG
 
     attributes = dict(item.attributes or {})
     generic_keys = ("brand", "size", "color", "material", "description", "isbn", "author", "publisher", "language")
@@ -499,6 +512,7 @@ def _listing_item(
                     "listed_age_text": listed_age_text,
                     "url": row.get("vinted_url") or row.get("url"),
                     "metadata": metadata,
+                    "content_fingerprints": content_fingerprints(row, incoming_metadata),
                 },
             )
         )
@@ -583,6 +597,7 @@ def _record_favourites(session, workspace, account, snapshot, captured_at):
         favourite.workspace_id = workspace.id
         favourite.title = (str(row.get("title") or favourite.title or "Untitled").strip() or "Untitled")[:500]
         favourite.seller = str(row.get("seller") or "").strip()[:200] or favourite.seller
+        old_price, old_currency = favourite.price_cents, favourite.currency
         if row.get("price_cents") is not None:
             favourite.price_cents = _int(row.get("price_cents"))
         favourite.currency = currency[:3] if len(currency) == 3 else favourite.currency
@@ -590,7 +605,16 @@ def _record_favourites(session, workspace, account, snapshot, captured_at):
         favourite.url = str(row.get("vinted_url") or row.get("url") or "").strip()[:1000] or favourite.url
         if row.get("favourites") is not None:
             favourite.favourites = _int(row.get("favourites"))
+        price_change = favourite_price_change(old_price, old_currency, favourite.price_cents, favourite.currency,
+                                             observed, favourite.metadata_json)
         favourite.metadata_json = merge_favourite_details(favourite.metadata_json, metadata, row, observed, favourite.image_url)
+        if price_change:
+            history = list(favourite.metadata_json.get("_price_history") or [])
+            if not history or history[-1] != price_change:
+                history.append(price_change)
+            favourite.metadata_json = {**favourite.metadata_json, "_price_change": price_change, "_price_history": history[-100:]}
+        elif "_price_change" in favourite.metadata_json:
+            favourite.metadata_json = {key: value for key, value in favourite.metadata_json.items() if key != "_price_change"}
         photos = favourite.metadata_json.get("_listing", {}).get("image_urls", [])
         favourite.image_url = photos[0] if photos else favourite.image_url
         favourite.last_seen_at = observed
@@ -831,6 +855,9 @@ def record_workspace_snapshot(
                 sale,
                 external_item_id=item_external_id,
             )
+
+            if sale.direction == "buy":
+                reconcile_sourcing_purchase(session, sale)
 
         auto_link_result = auto_link_unlinked_sales(session, workspace.id)
 

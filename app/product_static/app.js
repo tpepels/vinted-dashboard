@@ -424,7 +424,8 @@ function tableResizeKey(table) {
   if (index < 0) return null;
   // Discard the old equal-width favourites layout, including saved overrides.
   const schema = scope.id === "favourites-table" ? "v3" : "v1";
-  return "reseller:table-widths:" + schema + ":" + scope.id + ":" + index;
+  return "reseller:table-widths:" + schema + ":" + scope.id + ":" + index
+    + (table.dataset?.layoutKey ? ":" + table.dataset.layoutKey : "");
 }
 
 function tableStoredWidths(key, labels) {
@@ -490,6 +491,17 @@ const STABLE_TABLE_WIDTHS = {
 function stableTableWidths(table, labels) {
   const root = table.closest(".table-wrap");
   const widths = STABLE_TABLE_WIDTHS[root?.id];
+  if (table.dataset?.layoutKey && widths) {
+    const headers = Array.from(table.tHead?.rows[0]?.cells || []);
+    let saved = null;
+    try { saved = JSON.parse(table.dataset.viewWidths || "null"); } catch (_) {}
+    return headers.map((header, i) => {
+      const explicit = saved?.[header.dataset.columnKey];
+      if (Number.isInteger(explicit) && explicit >= TABLE_MIN_COLUMN_WIDTH && explicit <= TABLE_MAX_COLUMN_WIDTH) return explicit;
+      const base = header.dataset.baseIndex;
+      return base !== undefined && widths[Number(base)] ? widths[Number(base)] : 145;
+    });
+  }
   return widths?.length === labels.length ? widths.slice() : null;
 }
 
@@ -497,7 +509,7 @@ function activateResizableTable(table) {
   if (tableResizeSeen.has(table)) return;
   const row = table.tHead?.rows?.[0];
   const key = tableResizeKey(table);
-  if (!row || !key || row.cells.length < 3 || row.cells.length > 25
+  if (!row || !key || row.cells.length < 3 || (row.cells.length > 25 && !table.dataset?.layoutKey)
       || Array.from(row.cells).some(cell => cell.colSpan !== 1)
       || table.classList.contains("stock-scan-table")
       || table.classList.contains("editable-table")
@@ -700,6 +712,7 @@ function replaceStableTable(selector, html, {preserveSelection = false} = {}) {
   const sortIndex = sortHeader
     ? Array.from(sortHeader.parentElement.cells).indexOf(sortHeader) : -1;
   const sortDirection = sortHeader?.dataset.sortDirection || null;
+  const sortKey = sortHeader?.dataset.columnKey || null;
   const selected = preserveSelection
     ? new Set(Array.from(host.querySelectorAll(".inventory-select:checked"))
       .map(input => input.dataset.id)) : null;
@@ -721,7 +734,9 @@ function replaceStableTable(selector, html, {preserveSelection = false} = {}) {
     activateResizableTable(nextTable);
     activateMobileCardTable(nextTable);
   }
-  const nextHeader = nextTable?.tHead?.rows?.[0]?.cells?.[sortIndex];
+  const nextHeader = sortKey
+    ? Array.from(nextTable?.tHead?.rows?.[0]?.cells || []).find(cell => cell.dataset.columnKey === sortKey)
+    : nextTable?.tHead?.rows?.[0]?.cells?.[sortIndex];
   if (sortDirection && nextHeader) {
     // sortTableByHeader toggles the header direction before sorting.
     nextHeader.dataset.sortDirection = sortDirection === "asc" ? "desc" : "asc";
@@ -803,7 +818,9 @@ function flash(message, error = false) {
   if (message) setTimeout(() => { $("#flash").innerHTML = ""; }, 4500);
 }
 
+let resellerSessionEpoch = 0;
 async function api(url, options = {}) {
+  const epoch = resellerSessionEpoch;
   const headers = Object.assign({}, options.headers || {});
   const method = String(options.method || "GET").toUpperCase();
   const path = (() => {
@@ -828,8 +845,10 @@ async function api(url, options = {}) {
     diagnosticLog("error", "api.network_error", method + " " + path + " · " + (error?.message || error));
     throw error;
   }
+  if (epoch !== resellerSessionEpoch) throw new Error("Session changed");
   const type = response.headers.get("content-type") || "";
   const body = type.includes("application/json") ? await response.json() : await response.text();
+  if (epoch !== resellerSessionEpoch) throw new Error("Session changed");
   const duration = Math.round(performance.now() - started);
   if (!path.startsWith("/api/app/diagnostics/logs")) {
     diagnosticLog(response.ok ? "info" : "error", "api.response", method + " " + path + " · HTTP " + response.status + " · " + duration + "ms");
@@ -837,7 +856,7 @@ async function api(url, options = {}) {
   if (!response.ok) {
     throw new Error(body?.detail || body || ("HTTP " + response.status));
   }
-  if (!["GET", "HEAD"].includes(method) && path.startsWith("/api/app/")) invalidateListingFeeds();
+  if (!["GET", "HEAD"].includes(method) && path.startsWith("/api/app/") && !["/api/app/reseller/calculate","/api/app/reseller/bundle"].includes(path) && !path.startsWith("/api/app/reseller/table-preferences/")) invalidateListingFeeds();
   return body;
 }
 
@@ -884,7 +903,17 @@ async function init() {
   try {
     const previousIdentity = state.me?.user?.id + ":" + state.me?.workspace?.id;
     state.me = await api("/api/auth/me");
-    if (previousIdentity !== state.me?.user?.id + ":" + state.me?.workspace?.id) clearListingFeeds();
+    if (previousIdentity !== state.me?.user?.id + ":" + state.me?.workspace?.id) {
+      resellerSessionEpoch++;
+      globalThis.ResellerTools?.resetSession();
+      clearListingFeeds();
+      analyticsLoadSequence++;
+      reviewListingId=null; reviewRows=[]; reviewHistorySequence++;
+      sellerWorkflowSequence++; sellerWorkflowData={shipping:[],preparation:[]};
+      $("#listing-history-card")?.classList.add("hidden");
+      if ($("#listing-intervention-form")) $("#listing-intervention-form").reset();
+      renderSellerWorkflows();
+    }
     const workspaceKey = state.me?.workspace?.id || state.me?.workspace?.slug || "default";
     if (state.stockWorkspaceKey !== workspaceKey) {
       resetStockIntakeRuntime();
@@ -906,6 +935,8 @@ async function init() {
       await selectView(routeFromHash(), {historyMode:"none"});
     }
   } catch {
+    resellerSessionEpoch++;
+    globalThis.ResellerTools?.resetSession();
     clearListingFeeds();
     state.me = null;
     authScreen("login");
@@ -944,6 +975,8 @@ $("#register").onsubmit = async (event) => {
 };
 
 $("#logout").onclick = async () => {
+  resellerSessionEpoch++;
+  globalThis.ResellerTools?.resetSession();
   try { await api("/api/auth/logout", { method: "POST" }); } catch {}
   resetStockIntakeRuntime();
   state.stockWorkspaceKey = null;
@@ -968,14 +1001,19 @@ relocateConnectorPanels();
 // Small, reusable task navigation. All forms, controls, and charts retain their
 // original DOM nodes; switching sections never rebuilds or resets user input.
 const workspaceTabState = {};
-function activateWorkspaceTab(group, tab) {
+const commonPageViews = new Set(["today","inventory","sourcing","listings","sales","finance","analytics","connections","settings"]);
+const legacyWorkspaceRoutes = {reconcile:["inventory","match"],imports:["settings","files"],"sales/costs":["finance","costs"],"analytics/finance":["finance","overview"],"listings/favourites":["sourcing","favourites"]};
+function activateWorkspaceTab(group, tab, {load: shouldLoad=true, history=true}={}) {
+  if(group==="sales"&&tab==="costs"){group="finance";tab="costs";}
+  if(group==="analytics"&&tab==="finance"){group="finance";tab="overview";}
+  if(group==="listings"&&tab==="favourites"){group="sourcing";tab="favourites";}
   const bar = $('[data-workspace-tabs="' + group + '"]');
   if (!bar) return false;
   const selected = bar.querySelector('[data-workspace-tab="' + tab + '"]');
   if (!selected) return false;
+  const changed=workspaceTabState[group]!==tab;
   workspaceTabState[group] = tab;
-  // The cost review has its own tab. Never hide it based on the order filter.
-  if (group === "sales") {
+  if (group === "finance") {
     const card = $("#purchase-cost-card");
     if (card) card.classList.toggle("hidden", tab !== "costs");
   }
@@ -1021,6 +1059,10 @@ function activateWorkspaceTab(group, tab) {
     if (!panel.dataset.workspacePanel.startsWith(group + ":")) return;
     panel.classList.toggle("hidden", panel.dataset.workspacePanel !== group + ":" + tab);
   });
+  if (changed && state.view===group && commonPageViews.has(group)) {
+    if(history)window.history.pushState({}, "", window.location.pathname+window.location.search+hashForView(group)+"/"+tab);
+    if(shouldLoad)load(group);
+  }
   return true;
 }
 $$("[data-workspace-tabs]").forEach(bar => {
@@ -1041,7 +1083,7 @@ $$("[data-workspace-tabs]").forEach(bar => {
       next.focus();
     };
   });
-  activateWorkspaceTab(group, workspaceTabState[group] || tabs[0]?.dataset.workspaceTab);
+  activateWorkspaceTab(group, workspaceTabState[group] || tabs[0]?.dataset.workspaceTab,{load:false,history:false});
 });
 
 // Advanced filters must advertise when a hidden filter is active; otherwise
@@ -1080,10 +1122,6 @@ optionalFilterGroups.forEach(([selector, fields, , reset]) => {
 });
 updateOptionalFilterSummaries();
 
-const commonPageViews = new Set([
-  "today", "inventory", "listings", "sales", "analytics",
-  "reconcile", "imports", "connections", "settings",
-]);
 function currentConnectorPage(view = state.view) {
   return connectorPageViews.has(view) ? view.slice("connector-".length) : null;
 }
@@ -1094,25 +1132,34 @@ function routeFromHash() {
     const view = "connector-" + path.slice("connectors/".length);
     return connectorPageViews.has(view) ? view : "connections";
   }
-  return commonPageViews.has(path) ? path : "today";
+  const [page,tab]=path.split("/");
+  if (legacyWorkspaceRoutes[page]) return page;
+  if (commonPageViews.has(page)) return tab ? page+"/"+tab : page;
+  return "today";
 }
 function hashForView(view) {
   const connector = currentConnectorPage(view);
   return connector ? "#/connectors/" + connector : "#/" + view;
 }
-const navShortNames = {
-  today:"T", inventory:"I", listings:"L", sales:"S", analytics:"A",
-  reconcile:"R", imports:"↕", connections:"C", settings:"⚙",
+// Local, dependency-free outline icons; accessible names remain on buttons.
+const navIcons = {
+  today:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18m-12 5 2 2 4-4"/>',
+  inventory:'<path d="m3 7 9-4 9 4v10l-9 4-9-4zM3 7l9 4 9-4M12 11v10M7.5 5l9 4"/>',
+  sourcing:'<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',
+  listings:'<path d="M3 3h8l10 10-8 8L3 11z"/><circle cx="8" cy="8" r="1"/>',
+  sales:'<path d="M3 5h12v12H3zm12 5h4l3 4v3h-7"/><circle cx="7" cy="19" r="2"/><circle cx="18" cy="19" r="2"/>',
+  finance:'<rect x="3" y="5" width="18" height="15" rx="2"/><path d="M3 8h18m-6 4h6v5h-6z"/>',
+  analytics:'<path d="M3 3v18h18M7 16v-5m5 5V7m5 9v-8"/>',
+  connections:'<path d="M3 9l2-5h14l2 5M3 9v3a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0V9M5 15v6h14v-6M9 21v-6h6v6"/>',
+  settings:'<circle cx="12" cy="12" r="3"/><path d="M10 3h4l1 3 3 1 3 3v4l-3 3-3 1-1 3h-4l-1-3-3-1-3-3v-4l3-3 3-1z"/>'
 };
 $$(".nav").forEach((button) => {
   const view = button.dataset.view;
   const label = button.textContent.trim();
-  const short = button.dataset.short || navShortNames[view] || label.slice(0,2);
-  button.dataset.short = short;
+  const icon = navIcons[view] || navIcons.settings;
   button.title = label;
   button.setAttribute("aria-label", label);
-  button.innerHTML = '<span class="nav-short" aria-hidden="true">' + esc(short)
-    + '</span><span class="nav-text">' + esc(label) + '</span>';
+  button.innerHTML = '<span class="nav-short" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'+icon+'</svg></span><span class="nav-text">' + esc(label) + '</span>';
   button.onclick = () => selectView(view);
 });
 
@@ -1134,20 +1181,35 @@ function setSidebarCollapsed(collapsed, persist = true) {
 }
 try {
   const remembered = window.localStorage.getItem("reseller-sidebar-collapsed");
-  setSidebarCollapsed(remembered === null
-    ? window.matchMedia("(max-width: 900px)").matches
-    : remembered === "1", false);
+  setSidebarCollapsed(window.matchMedia("(max-width: 900px)").matches || remembered === "1", false);
 } catch {
   setSidebarCollapsed(window.matchMedia("(max-width: 900px)").matches, false);
 }
 $("#sidebar-toggle").onclick = () =>
-  setSidebarCollapsed(!$("#shell").classList.contains("sidebar-collapsed"));
+  setSidebarCollapsed(!$("#shell").classList.contains("sidebar-collapsed"), !window.matchMedia("(max-width: 900px)").matches);
+const compactNavigationMedia = window.matchMedia("(max-width: 900px)");
+compactNavigationMedia.addEventListener?.("change", event => {
+  if (event.matches) setSidebarCollapsed(true, false);
+  else {
+    try { setSidebarCollapsed(window.localStorage.getItem("reseller-sidebar-collapsed") === "1", false); }
+    catch { setSidebarCollapsed(false, false); }
+  }
+});
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && compactNavigationMedia.matches) setSidebarCollapsed(true, false);
+});
+document.addEventListener("click", event => {
+  if (compactNavigationMedia.matches && !event.target.closest("#app-sidebar")) setSidebarCollapsed(true, false);
+});
 window.addEventListener("popstate", () => {
   const view = routeFromHash();
-  if (state.me && state.view !== view) selectView(view, {historyMode:"none"});
+  if (state.me) selectView(view, {historyMode:"none"});
 });
 
-async function selectView(view, {historyMode = "push"} = {}) {
+async function selectView(view, {historyMode = "push", tab = null} = {}) {
+  const alias=legacyWorkspaceRoutes[tab?view+"/"+tab:view];
+  if(alias){[view,tab]=alias;}
+  else if(view.includes("/")){[view,tab]=view.split("/");}
   if (!commonPageViews.has(view) && !connectorPageViews.has(view)) view = "today";
   const channel = currentConnectorPage(view);
   if (state.connectorChannel && state.connectorChannel !== channel) {
@@ -1158,9 +1220,18 @@ async function selectView(view, {historyMode = "push"} = {}) {
       && !$("#shell").classList.contains("sidebar-collapsed")) {
     setSidebarCollapsed(true, false);
   }
-  if (historyMode !== "none" && window.location.hash !== hashForView(view)) {
+  if(commonPageViews.has(view)){
+    const bar=$('[data-workspace-tabs="'+view+'"]');
+    if(bar){
+      const available=Array.from(bar.querySelectorAll("[data-workspace-tab]")).map(b=>b.dataset.workspaceTab);
+      if(!available.includes(tab))tab=historyMode==="none"?available[0]:(workspaceTabState[view]||available[0]);
+      if(!available.includes(tab))tab=available[0];
+    }
+  }
+  const route=hashForView(view)+(tab && commonPageViews.has(view)?"/"+tab:"");
+  if (historyMode !== "none" && window.location.hash !== route) {
     window.history[historyMode === "replace" ? "replaceState" : "pushState"](
-      {}, "", window.location.pathname + window.location.search + hashForView(view));
+      {}, "", window.location.pathname + window.location.search + route);
   }
   if (view !== "inventory" && state.storeStockAuditTimer) {
     clearTimeout(state.storeStockAuditTimer);
@@ -1175,9 +1246,7 @@ async function selectView(view, {historyMode = "push"} = {}) {
   state.view = view;
   $$(".nav").forEach((button) => {
     const exact = button.dataset.view === view;
-    const parentActive = Boolean(channel)
-      && $("#shell").classList.contains("sidebar-collapsed")
-      && button.dataset.view === "connections";
+    const parentActive = Boolean(channel) && button.dataset.view === "connections";
     button.classList.toggle("active", exact || parentActive);
     if (exact) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
@@ -1188,20 +1257,34 @@ async function selectView(view, {historyMode = "push"} = {}) {
   $("#page-title").textContent = channel
     ? (channel === "vinted" ? "Vinted" : connectorSchemas[channel]?.title || channel)
     : $('.nav[data-view="' + view + '"]').getAttribute("aria-label");
+  if(tab) activateWorkspaceTab(view,tab,{load:false,history:false});
   await load(view);
 }
 
 async function load(view) {
   try {
     if (view === "today") await today();
-    else if (view === "inventory") await inventory();
-    else if (view === "reconcile") await reconcile();
-    else if (view === "listings") await listings();
-    else if (view === "sales") await sales();
-    else if (view === "analytics") await analytics();
-    else if (view === "imports") await imports();
+    else if (view === "inventory") {
+      if(workspaceTabState.inventory==="match")await reconcile();
+      else if(workspaceTabState.inventory==="prep")await loadSellerWorkflows();
+      else await inventory();
+    } else if (view === "sourcing") {
+      if(workspaceTabState.sourcing==="favourites")await loadFavouriteFeed();
+      else await globalThis.ResellerTools?.loadSourcing(workspaceTabState.sourcing);
+    } else if (view === "listings") {
+      if(workspaceTabState.listings==="review")await loadListingReview();
+      else await listings();
+    } else if (view === "sales") {
+      if(workspaceTabState.sales==="shipping")await loadSellerWorkflows();
+      else await sales();
+    } else if(view==="finance"){
+      if(workspaceTabState.finance==="costs")await loadAcquisitionCosts();
+      else await globalThis.ResellerTools?.loadFinance();
+    } else if (view === "analytics") await analytics();
     else if (view === "connections" || currentConnectorPage(view)) await connections();
-    else if (view === "settings") await settings();
+    else if (view === "settings") {
+      if(workspaceTabState.settings==="files")await imports();else await settings();
+    }
   } catch (error) {
     flash(error.message, true);
   }
@@ -1260,9 +1343,12 @@ function todayWorkControls(row) {
   if (row.view) {
     controls.push(
       '<button class="btn primary today-nav" type="button" data-view="' + esc(row.view)
-      + '" data-kind="' + esc(row.kind || "") + '">' + esc(row.label || "Open") + "</button>"
+      + '" data-kind="' + esc(row.kind || "") + '" data-target="' + esc(row.target_id || row.listing_id || "") + '">' + esc(row.label || "Open") + "</button>"
     );
   }
+  if(row.next_stage)controls.unshift('<button type="button" class="btn primary" data-quick-workflow="'+esc(row.kind)+'" data-id="'+esc(row.target_id)+'" data-stage="'+esc(row.next_stage)+'">'+esc(row.next_stage==="packed"?"Pack":row.next_stage==="dispatched"?"Dispatch":row.next_stage==="ready"?"Ready to list":"Inspected")+'</button>');
+  if(row.can_dismiss)controls.push('<button type="button" class="btn" data-dismiss-task="'+esc(row.id)+'">Dismiss</button>');
+  if (row.can_snooze) controls.push('<button class="btn" type="button" data-snooze-task="'+esc(row.id)+'">Tomorrow</button>');
   return controls.join("");
 }
 
@@ -1381,9 +1467,22 @@ function renderTodayWorkQueue(rows, total) {
   $$(".today-nav").forEach((button) => {
     button.onclick = async () => {
       const view = button.dataset.view;
+      if (button.dataset.kind === "source" && globalThis.ResellerTools) { await globalThis.ResellerTools.openSource(button.dataset.target); return; }
+      if (button.dataset.kind==="price_drop") { await selectView("sourcing",{tab:"favourites"}); document.querySelector('[data-reseller-action="assess"][data-id="'+CSS.escape(button.dataset.target)+'"]')?.click();return; }
+      if (button.dataset.kind === "duplicates" && globalThis.ResellerTools) { await globalThis.ResellerTools.openDuplicates(); return; }
+      if (["shipping","prep","listing"].includes(button.dataset.kind)) {
+        const mode = button.dataset.kind === "prep" ? "prep" : button.dataset.kind === "listing" ? "review" : "shipping";
+        await openSellerWorkflow(mode,button.dataset.target);
+        return;
+      }
       await selectView(view);
+      if (button.dataset.kind === "open_sales" && view === "sales") {
+        activateWorkspaceTab("sales","shipping");
+        $("#shipping-filter").value="dispatched";
+        await loadSellerWorkflows();
+      }
       if (button.dataset.kind === "purchase_cost" && view === "sales") {
-        activateWorkspaceTab("sales", "costs");
+        await selectView("finance",{tab:"costs"});
         renderPurchaseCostSuggestions();
         $("#purchase-cost-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
       }
@@ -1526,6 +1625,7 @@ function updateInventorySelection() {
   const ids = selectedInventoryIds();
   $("#inventory-selected").textContent = ids.length + " selected";
   $("#bulk-edit").disabled = ids.length === 0;
+  $("#bundle-open")?.classList.toggle("hidden", ids.length === 0);
   const all = $("#inventory-select-all");
   if (all) {
     const boxes = $$(".inventory-select");
@@ -3305,16 +3405,19 @@ $("#store-stock-audit-start").onclick = async () => {
 
 let inventoryRequestSequence = 0;
 async function inventory() {
-  const sequence = ++inventoryRequestSequence;
+   const sequence = ++inventoryRequestSequence;
+  const category = globalThis.CategoryTables?.category("inventory", state.me,
+    () => inventory().catch(error => flash(error.message, true))) || "";
   const q = encodeURIComponent($("#inventory-q").value.trim());
   const status = encodeURIComponent($("#inventory-status").value);
-  const data = await api("/api/app/inventory?q=" + q + "&status=" + status);
+  const data = await api("/api/app/inventory?q=" + q + "&status=" + status + "&category=" + encodeURIComponent(category));
   // Search requests may finish out of order. Never allow an older query to
   // overwrite the rows for the latest input and make the table appear to jump.
   if (sequence !== inventoryRequestSequence) return;
   state.inventoryItems = data.items || [];
   const costFilter = $("#inventory-cost").value;
   const visibleItems = state.inventoryItems.filter((item) => {
+    if (category && item.category !== category) return false;
     if (costFilter === "missing") return item.cost_cents == null;
     if (costFilter === "recorded") return item.cost_cents != null;
     return true;
@@ -3322,7 +3425,7 @@ async function inventory() {
   $("#inventory-count").textContent = visibleItems.length
     + " shown" + (visibleItems.length !== state.inventoryItems.length ? " of " + state.inventoryItems.length : "");
 
-  const inventoryMarkup = visibleItems.length
+  let inventoryMarkup = visibleItems.length
     ? '<table><thead><tr><th><input id="inventory-select-all" type="checkbox" aria-label="Select all"></th><th>Item</th><th>SKU</th><th>Category</th><th>Qty</th><th>Location</th><th>Cost</th><th>Ask</th><th>Margin</th><th>Channels</th><th>Status</th><th>Actions</th></tr></thead><tbody>'
       + visibleItems.map((item) =>
         '<tr><td><input class="inventory-select" type="checkbox" data-id="' + esc(item.id) + '" aria-label="Select ' + esc(item.title) + '"></td>'
@@ -3353,10 +3456,17 @@ async function inventory() {
         ).join(" ") || "—")
         + "</td><td>" + esc(item.status) + '</td><td class="row-actions">'
         + inventoryCrossListAction(item)
-        + '<button class="btn edit-item" data-id="' + item.id + '">Edit</button></td></tr>'
+        + '<button class="btn edit-item" data-id="' + item.id + '">Edit</button>'
+        + '<button class="btn" type="button" data-reseller-action="item" data-id="'+esc(item.id)+'">'+(item.category==="bag"?"Restoration":"Costs")+'</button></td></tr>'
       ).join("")
       + "</tbody></table>"
     : '<div class="empty">No inventory yet. Add an item or import a file.</div>';
+  inventoryMarkup = globalThis.CategoryTables?.markup("inventory", inventoryMarkup, visibleItems,
+    {edit: async (id, field, value) => {
+      await api("/api/app/inventory/" + encodeURIComponent(id) + "/field", {method:"PATCH", body:JSON.stringify({field,value})});
+      invalidateListingFeeds();
+      await inventory();
+    }, error: error => flash(error.message, true)}) || inventoryMarkup;
   replaceStableTable("#inventory-table", inventoryMarkup, {preserveSelection: true});
 
   document.querySelectorAll(".edit-item").forEach((button) => {
@@ -3538,6 +3648,12 @@ $("#inventory-average-cost-form").onsubmit = async (event) => {
 $("#bulk-edit").onclick = () => {
   if (!selectedInventoryIds().length) return;
   $("#bulk-form").reset();
+  const fieldSelector=$("#bulk-attribute-field");
+  if(fieldSelector){
+    fieldSelector.replaceChildren(new Option("Leave unchanged",""));
+    for(const field of globalThis.CategoryTables?.bulkFields() || [])
+      fieldSelector.append(new Option(field.label,field.key));
+  }
   $("#bulk-form").classList.remove("hidden");
   $("#bulk-form").scrollIntoView({ behavior: "smooth", block: "start" });
 };
@@ -3557,6 +3673,10 @@ $("#bulk-form").onsubmit = async (event) => {
   if (raw.status) payload.status = raw.status;
   if (raw.cost !== "") payload.cost_cents = Math.round(Number(raw.cost) * 100);
   if (raw.price !== "") payload.default_price_cents = Math.round(Number(raw.price) * 100);
+  if (raw.attribute_field) {
+    if (!raw.attribute_clear && !String(raw.attribute_value || "").trim()) return flash("Enter a field value or choose Clear.",true);
+    payload.attribute_fields = {[raw.attribute_field]:raw.attribute_clear ? null : raw.attribute_value};
+  }
   if (Object.keys(payload).length === 1) return flash("Choose at least one field to update.", true);
   try {
     const result = await api("/api/app/inventory/bulk", {
@@ -3564,6 +3684,7 @@ $("#bulk-form").onsubmit = async (event) => {
       body: JSON.stringify(payload),
     });
     flash("Updated " + result.updated + " inventory item" + (result.updated === 1 ? "." : "s."));
+    invalidateListingFeeds();
     $("#bulk-form").classList.add("hidden");
     await inventory();
   } catch (error) {
@@ -3584,6 +3705,7 @@ $("#inventory-reset").onclick = () => {
   $("#inventory-q").value = "";
   $("#inventory-status").value = "";
   $("#inventory-cost").value = "";
+  globalThis.CategoryTables?.resetCategory("inventory");
   inventory().catch((error) => flash(error.message, true));
 };
 function resetStockIntakeRuntime() {
@@ -4265,7 +4387,7 @@ function quickRequirements() {
 function updateQuickCategoryFields() {
   const category = $("#quick-category").value;
   $$(".quick-clothing-field").forEach((field) => {
-    field.classList.toggle("hidden", category !== "clothing");
+    field.classList.toggle("hidden", !["clothing", "bag"].includes(category));
   });
   $$(".quick-book-field").forEach((field) => {
     field.classList.toggle("hidden", category !== "book");
@@ -4617,7 +4739,8 @@ $("#cancel-item").onclick = closeItemForm;
 function categoryFields() {
   const category = $("#item-category").value;
   $("#book-fields").classList.toggle("hidden", category !== "book");
-  $("#clothing-fields").classList.toggle("hidden", category !== "clothing");
+  $("#clothing-fields").classList.toggle("hidden", !["clothing", "bag"].includes(category));
+  $("#bag-fields")?.classList.toggle("hidden", category !== "bag");
 }
 
 $("#item-category").onchange = categoryFields;
@@ -4661,8 +4784,9 @@ function openItemForm(item) {
     [
       "barcode", "author", "isbn", "subtitle", "publisher", "edition",
       "binding", "language", "publish_date", "publication_year", "pages",
-      "brand", "size", "colour", "material", "measurements",
-    ].forEach((key) => setFormValue(form, key, item.attributes?.[key]));
+      "brand", "size", "colour", "material", "measurements", "model", "hardware", "serial_number", "authenticity_status",
+    ].forEach((key) => setFormValue(form, key, key === "colour"
+      ? item.attributes?.colour || item.attributes?.color : item.attributes?.[key]));
   } else {
     setFormValue(form, "quantity", 1);
     setFormValue(form, "currency", "EUR");
@@ -4683,7 +4807,7 @@ $("#item-form").onsubmit = async (event) => {
   const attributeKeys = [
     "description", "barcode", "author", "isbn", "subtitle", "publisher", "edition",
     "binding", "language", "publish_date", "publication_year", "pages",
-    "brand", "size", "colour", "material", "measurements",
+    "brand", "size", "colour", "material", "measurements", "model", "hardware", "serial_number", "authenticity_status",
   ];
   attributeKeys.forEach((key) => {
     if (raw[key]) attributes[key] = raw[key];
@@ -5204,6 +5328,7 @@ function renderListingStats(rows, duplicates) {
 }
 
 function renderListings() {
+  const category = globalThis.CategoryTables?.category("listing", state.me, renderListings) || "";
   updateOptionalFilterSummaries();
   const rows = (state.listings || []).filter(row => row.channel !== "biblio").map((row, _index) => ({ ...row, _index }));
   const query = $("#listing-search").value.trim().toLowerCase();
@@ -5218,6 +5343,7 @@ function renderListings() {
   const sort = $("#listing-sort").value;
 
   const baseFiltered = rows
+    .filter(row => !category || row.inventory_category === category)
     .filter((row) => !channel || row.channel === channel)
     .filter((row) => !status || String(row.status || "").toLowerCase() === status)
     .filter((row) => !query || (
@@ -5246,7 +5372,7 @@ function renderListings() {
   const showViews = true;
   const showDate = true;
 
-  const listingsMarkup = filtered.length
+  let listingsMarkup = filtered.length
     ? '<table><thead><tr><th>Listing</th><th>Marketplace</th><th>Status</th>'
       + (showDate ? "<th>Listed</th><th>Age</th>" : "")
       + (showFavourites ? "<th>Favourites</th>" : "")
@@ -5285,6 +5411,7 @@ function renderListings() {
       }).join("")
       + "</tbody></table>"
     : '<div class="empty">No matching listings.</div>';
+  listingsMarkup = globalThis.CategoryTables?.markup("listing", listingsMarkup, filtered) || listingsMarkup;
   replaceStableTable("#listings-table", listingsMarkup);
   bindCrossListButtons();
 }
@@ -5316,10 +5443,12 @@ function favouriteComparator(sort) {
 }
 
 function filteredVintedFavourites() {
+  const category = globalThis.CategoryTables?.category("favourite", state.me, renderVintedFavourites) || "";
   const query = $("#favourite-search").value.trim().toLowerCase();
   const status = $("#favourite-status").value;
   const sort = $("#favourite-sort").value;
   return (state.vintedFavourites || [])
+    .filter(row => !category || row.inventory_category === category)
     .filter((row) => !status || String(row.status || "").toLowerCase() === status)
     .filter((row) => {
       if (!query) return true;
@@ -5386,7 +5515,7 @@ function renderVintedFavourites() {
             + esc(row.external_id || "") + "</div></div></div></td>"
           + '<td class="favourite-number">' + (row.price_cents == null ? "—" : money(row.price_cents, row.currency)) + "</td>"
           + "<td>" + esc(row.seller || "—") + "</td>"
-          + '<td class="favourite-actions"><button class="btn" type="button" data-favourite-action="image">Copy item + photos</button>'
+          + '<td class="favourite-actions"><button class="btn primary" type="button" data-reseller-action="assess" data-id="'+esc(row.id)+'">Assess</button><button class="btn" type="button" data-favourite-action="image">Copy item + photos</button>'
           + '<button class="btn" type="button" data-favourite-action="text">Copy text</button>'
           + '<button class="btn" type="button" data-favourite-action="download">Download image</button></td>'
           + "<td>" + esc(row.status || "—") + "</td>"
@@ -5398,9 +5527,10 @@ function renderVintedFavourites() {
     : '<div class="empty">No matching Vinted favourites. Run a Chrome Bridge sync to import them.</div>';
   const host = $("#favourites-table");
   const openDetails = new Set(Array.from(host.querySelectorAll("details[open]"), node => node.closest("[data-favourite-id]")?.dataset.favouriteId));
-  if (replaceStableTable("#favourites-table", markup)) {
+  const configured = globalThis.CategoryTables?.markup("favourite", markup, rows) || markup;
+  if (replaceStableTable("#favourites-table", configured)) {
     host.querySelectorAll("[data-favourite-id]").forEach(row => {
-      if (openDetails.has(row.dataset.favouriteId)) row.querySelector("details").open = true;
+      if (openDetails.has(row.dataset.favouriteId) && row.querySelector("details")) row.querySelector("details").open = true;
     });
   }
 }
@@ -5572,6 +5702,7 @@ $("#listing-stat-duplicates").onclick = () => {
 $("#listing-stat-youngest").onclick = () => {
   $("#listing-channel").value = "vinted";
   $("#listing-sort").value = "newest";
+  globalThis.CategoryTables?.resetCategory("listing");
   renderListings();
 };
 
@@ -5604,6 +5735,7 @@ $("#listing-reset").onclick = () => {
   $("#listing-price-min").value = "";
   $("#listing-price-max").value = "";
   $("#listing-sort").value = "newest";
+  globalThis.CategoryTables?.resetCategory("listing");
   renderListings();
 };
 
@@ -5615,6 +5747,7 @@ $("#favourite-reset").onclick = () => {
   $("#favourite-search").value = "";
   $("#favourite-status").value = "";
   $("#favourite-sort").value = "recent";
+  globalThis.CategoryTables?.resetCategory("favourite");
   renderVintedFavourites();
 };
 $("#favourites-refresh").onclick = async () => {
@@ -5665,8 +5798,12 @@ $("#favourites-photos").onclick = async () => {
   finally { button.disabled = false; }
 };
 
+async function loadAcquisitionCosts(){
+  // Cost history and suggested purchases share the existing sales data.
+  await sales();
+}
 async function sales() {
-  // Revenue must display even if order rows or optional cost suggestions fail.
+   // Revenue must display even if order rows or optional cost suggestions fail.
   const revenueTask = showRevenueSummary("#sales-lifetime-metrics");
   const [rowsResult, costsResult] = await Promise.allSettled([
     api("/api/app/sales"),
@@ -5687,7 +5824,7 @@ function renderPurchaseCostSuggestions() {
   const data = state.purchaseCostSuggestions || {};
   const rows = data.suggestions || [];
   const card = $("#purchase-cost-card");
-  const visible = workspaceTabState.sales === "costs";
+  const visible = workspaceTabState.finance === "costs";
   card.classList.toggle("hidden", !visible);
 
   const parts = [];
@@ -5946,12 +6083,14 @@ $("#sale-cost-backfill-form").onsubmit=async(event)=>{
 $("#sale-cost-history-filter").onchange=renderSaleCostHistory;
 
 function renderSales() {
+  const category = globalThis.CategoryTables?.category("sales", state.me, renderSales) || "";
   const direction = $("#sales-direction").value;
   const stateFilter = $("#sales-state").value;
   const channel = $("#sales-channel").value;
   const query = $("#sales-search").value.trim().toLowerCase();
 
   const rows = (state.salesRows || []).filter((sale) => {
+    if (category && sale.inventory_category !== category) return false;
     if (direction && sale.direction !== direction) return false;
     if (stateFilter === "open" && sale.is_closed) return false;
     if (stateFilter === "closed" && !sale.is_closed) return false;
@@ -5968,7 +6107,7 @@ function renderSales() {
   $("#sales-count").textContent = rows.length + " of " + state.salesRows.length;
   renderPurchaseCostSuggestions();
   renderSaleCostHistory();
-  const salesMarkup = rows.length
+  let salesMarkup = rows.length
     ? '<table><thead><tr><th>Date</th><th>Channel</th><th>Item</th><th>Person</th><th>Direction</th><th>Status</th><th>Amount</th><th>Books</th><th>Total acquisition cost</th></tr></thead><tbody>'
       + rows.map((sale) =>
         "<tr><td>" + esc(when(sale.occurred_at)) + '</td><td><span class="pill '
@@ -5977,10 +6116,12 @@ function renderSales() {
         + "</td><td>" + esc(sale.direction) + "</td><td>"
         + esc(sale.status || "—") + "</td><td>" + money(sale.total_cents, sale.currency)
         + "</td><td>" + saleQuantityControls(sale)
-        + "</td><td>" + saleCostControls(sale) + "</td></tr>"
+        + "</td><td>" + saleCostControls(sale)
+        + (sale.direction==="sell" ? '<button class="btn" type="button" data-reseller-action="sale" data-id="'+esc(sale.id)+'">Costs</button>' : '') + "</td></tr>"
       ).join("")
       + "</tbody></table>"
     : '<div class="empty">No matching orders.</div>';
+  salesMarkup = globalThis.CategoryTables?.markup("sales", salesMarkup, rows) || salesMarkup;
   replaceStableTable("#sales-table", salesMarkup);
   bindSaleCostEditors("#sales-table");
 }
@@ -5994,10 +6135,11 @@ $("#sales-reset").onclick = () => {
   $("#sales-state").value = "";
   $("#sales-channel").value = "";
   $("#sales-search").value = "";
+  globalThis.CategoryTables?.resetCategory("sales");
   renderSales();
 };
 
-function seriesChart(target, points, valueKey, { moneyValues = false } = {}) {
+function seriesChart(target, points, valueKey, { moneyValues = false, currency = "EUR" } = {}) {
   const element = $(target);
   const clean = (points || [])
     .map((point) => ({ x: point.date || point.captured_at, y: point[valueKey] }))
@@ -6021,7 +6163,7 @@ function seriesChart(target, points, valueKey, { moneyValues = false } = {}) {
   const coords = clean.map((point, index) => x(index).toFixed(1) + "," + y(Number(point.y)).toFixed(1)).join(" ");
   const first = clean[0];
   const last = clean[clean.length - 1];
-  const formatValue = (value) => moneyValues ? money(value, "EUR") : String(Math.round(value));
+  const formatValue = (value) => moneyValues ? money(value, currency) : String(Math.round(value));
   element.innerHTML =
     '<svg viewBox="0 0 ' + width + " " + height + '" role="img">'
     + '<line class="chart-grid" x1="' + left + '" y1="' + y(max) + '" x2="' + (width - right) + '" y2="' + y(max) + '"></line>'
@@ -6050,6 +6192,7 @@ function analyticsBars(target, rows, labelKey, countKey, labelMap = {}) {
 }
 
 function renderVintedBehavior(data) {
+  renderListingRecommendations(data.recommendations || []);
   const summary = data.summary || {};
   const strategy = data.strategy || {};
   const analyticsCurrency = data.currency || "EUR";
@@ -6288,8 +6431,12 @@ function renderSalesTrends(history,summary) {
 }
 
 let analyticsLoadSequence = 0;
+async function loadListingReview(){
+  const data=await api("/api/app/analytics/vinted?period=90");
+  renderListingRecommendations(data.recommendations||[]);
+}
 async function analytics() {
-  const period=$("#analytics-days").value || "90";
+   const period=$("#analytics-days").value || "90";
   const requestId=++analyticsLoadSequence;
   const isCurrent=()=>requestId===analyticsLoadSequence
     && $("#analytics-days").value===period;
@@ -6345,6 +6492,7 @@ async function analytics() {
     $("#vinted-metrics").innerHTML='<div class="empty">Vinted engagement unavailable.</div>';
     $("#vinted-coverage").textContent="";
     $("#vinted-thresholds").textContent="Vinted history unavailable.";
+    renderListingRecommendations([]);
     ["#vinted-categories","#vinted-efficiency","#vinted-sold-stock",
       "#vinted-age-bars","#vinted-segment-bars"].forEach(target=>{
       $(target).innerHTML='<div class="empty">Vinted report unavailable.</div>';
@@ -6363,6 +6511,7 @@ async function analytics() {
   }
   const history=historyResult.value;
   renderSalesTrends(history,summary);
+  globalThis.ResellerTools?.markAnalyticsLoaded();
   seriesChart("#views-chart",history.daily,"views_gained");
   seriesChart("#favourites-chart",history.daily,"favourites_gained");
   seriesChart("#followers-chart",history.followers,"followers");
@@ -6379,20 +6528,80 @@ async function analytics() {
       ).join("")+'</tbody></table>'
     :'<div class="empty">No Vinted listing history yet.</div>';
   $$(".analytics-listing").forEach(row=>{
-    row.onclick=()=>loadListingHistory(row.dataset.id);
+    row.onclick=async()=>{await selectView("listings",{tab:"review"});await loadListingHistory(row.dataset.id);};
   });
 }
 
 $("#analytics-days").onchange = () => analytics().catch((error) => flash(error.message, true));
 $("#analytics-edit-sale-costs").onclick = async () => {
-  await selectView("sales");
-  activateWorkspaceTab("sales","costs");
+  await selectView("finance",{tab:"costs"});
   $("#sale-cost-backfill-card").scrollIntoView({behavior:"smooth",block:"start"});
 };
 
+let reviewRows = [], reviewListingId = null, reviewHistorySequence = 0;
+function renderListingRecommendations(rows) {
+  const target = $("#listing-recommendations");
+  if (!target) return;
+  if (rows) {
+    reviewRows = rows;
+    const category = $("#review-category"), selected = category.value;
+    category.innerHTML = '<option value="">All categories</option>' + [...new Set(rows.map(r => r.category))].sort().map(c => '<option value="'+esc(c)+'">'+esc(c)+'</option>').join("");
+    category.value = selected;
+    if (category.selectedIndex < 0) category.selectedIndex = 0;
+  }
+  const category = $("#review-category").value, signal = $("#review-signal").value;
+  const search = $("#review-search").value.toLowerCase();
+  const filtered = reviewRows.filter(r => (!category || r.category === category)
+    && (!search || r.title.toLowerCase().includes(search))
+    && (!signal || (signal === "action" ? r.recommendation.priority > 0 : r.recommendation.kind === signal)));
+  target.innerHTML = filtered.length ? '<table><thead><tr><th>Listing</th><th>Age</th><th>Views / favourites</th><th>Recommendation</th><th>Asking price</th><th>Review price</th><th>History</th></tr></thead><tbody>'
+    + filtered.map(r => '<tr><td>'+esc(r.title)+'<div class="sub">'+esc(r.category)+'</div></td><td>'+esc(r.age_days ?? "—")+'</td><td>'+esc(r.recommendation.views_known ? r.views : "—")+' / '+esc(r.recommendation.favourites_known ? r.favourites : "—")+'</td><td><strong>'+esc(r.recommendation.label)+'</strong><div class="sub">'+esc(r.recommendation.reason)+'</div></td><td>'+money(r.price_cents,r.currency)+'</td><td>'+money(r.recommendation.suggested_price_cents,r.currency)+(r.recommendation.minimum_price_cents!=null?'<div class="sub">Floor '+money(r.recommendation.minimum_price_cents,r.currency)+'</div>':'')+(r.recommendation.sold_comparables?.count?'<div class="sub">Sold median '+money(r.recommendation.sold_comparables.median_cents,r.currency)+' ('+esc(r.recommendation.sold_comparables.count)+')</div>':'')+'</td><td><button class="btn" type="button" data-review-history="'+esc(r.listing_id)+'">Review</button></td></tr>').join("")
+    + '</tbody></table>' : '<div class="empty">No matching listings.</div>';
+}
+document.addEventListener("input", e => {
+  if (["review-category","review-signal","review-search"].includes(e.target.id)) renderListingRecommendations();
+});
+document.addEventListener("click", e => {
+  const button = e.target.closest("[data-review-history]");
+  if (button) loadListingHistory(button.dataset.reviewHistory);
+});
+document.addEventListener("submit", async e => {
+  if (e.target.id !== "listing-intervention-form") return;
+  e.preventDefault();
+  const id = reviewListingId;
+  if (!id) return;
+  const form = e.target, values = new FormData(form), button = form.querySelector("button");
+  button.disabled = true;
+  try {
+    await api("/api/app/listings/"+encodeURIComponent(id)+"/interventions", {method:"POST",body:JSON.stringify({
+      kind:values.get("kind"), note:values.get("note") || null,
+      happened_at:values.get("happened_at") ? new Date(values.get("happened_at")).toISOString() : null,
+      price_cents:values.get("price") === "" ? null : Math.round(Number(values.get("price"))*100)
+    })});
+    if (reviewListingId === id) { form.reset(); await loadListingHistory(id); }
+    flash("Change recorded locally.");
+  } catch(error) { flash(error.message,true); }
+  finally {button.disabled=false;}
+});
+function renderListingChanges(data) {
+  const target = $("#listing-change-history");
+  if (!target) return;
+  const rate = value => value == null ? "—" : String(value);
+  target.innerHTML = (data.changes || []).length ? '<table><thead><tr><th>When</th><th>Change</th><th>Source / note</th><th>Views/day before → after</th><th>Net favourites/day before → after</th><th>Evidence</th></tr></thead><tbody>'
+    + data.changes.map(c => {
+      const m=c.comparison || {}, overlap=m.overlapping_changes;
+      return '<tr><td>'+esc(when(c.happened_at))+'</td><td>'+esc(c.kind)
+        +(c.after_price_cents != null ? '<div class="sub">'+(c.before_price_cents != null ? money(c.before_price_cents,data.listing.currency)+' → ' : '')+money(c.after_price_cents,data.listing.currency)+'</div>' : '')
+        +'</td><td>'+esc(c.source)+(c.note?'<div class="sub">'+esc(c.note)+'</div>':'')+'</td><td>'+esc(rate(m.views_before_per_day)+' → '+rate(m.views_after_per_day))+'</td><td>'+esc(rate(m.favourites_before_per_day)+' → '+rate(m.favourites_after_per_day))+'</td><td>'+esc(overlap ? "Overlapping changes" : m.views_before_per_day == null || m.views_after_per_day == null ? "Limited observations" : "Observed association only")+'</td></tr>';
+    }).join("")+'</tbody></table>' : '<div class="empty">No observed or recorded changes yet.</div>';
+}
 async function loadListingHistory(listingId) {
   try {
+    const request = ++reviewHistorySequence, workspace = state.me?.workspace?.id;
     const data = await api("/api/app/listings/" + listingId + "/history?days=365");
+    if (request !== reviewHistorySequence || workspace !== state.me?.workspace?.id) return;
+    reviewListingId = listingId;
+    renderListingChanges(data);
     $("#listing-history-title").textContent = data.listing.title;
     const link = $("#listing-history-link");
     if (data.listing.url) {
@@ -6405,7 +6614,9 @@ async function loadListingHistory(listingId) {
       captured_at: row.captured_at,
       views: row.views,
       favourites: row.favourites,
+      price_cents: row.price_cents,
     }));
+    if ($("#listing-price-chart")) seriesChart("#listing-price-chart", points, "price_cents", {moneyValues:true,currency:data.listing.currency || "EUR"});
     seriesChart("#listing-views-chart", points, "views");
     seriesChart("#listing-favourites-chart", points, "favourites");
     $("#listing-history-card").classList.remove("hidden");
@@ -8388,6 +8599,7 @@ async function settings() {
   $("#settings-name").value = data.workspace.name;
   const bookCost = (data.workspace.settings?.default_listing_cost_cents ?? data.workspace.settings?.default_book_cost_cents);
   $("#settings-listing-cost").value = bookCost == null ? "" : (bookCost / 100).toFixed(2);
+  $("#settings-bundle-discount").value=Number(data.workspace.settings?.bundle_discount_bps||0)/100;
   renderBillingLock(data.billing);
   $("#delete-workspace-slug").textContent = data.workspace.slug;
   $("#delete-workspace-confirm").value = "";
@@ -8477,6 +8689,7 @@ $("#settings-form").onsubmit = async (event) => {
       body: JSON.stringify({
         name: $("#settings-name").value.trim(),
         default_listing_cost_cents: cost === "" ? null : Math.round(Number(cost) * 100),
+        bundle_discount_bps: Math.round(Number($("#settings-bundle-discount").value||0)*100),
       }),
     });
     state.me.workspace = result.workspace;
@@ -8488,3 +8701,99 @@ $("#settings-form").onsubmit = async (event) => {
 };
 
 init();
+
+
+// Mobile-friendly local operations. Never change remote order state.
+let sellerWorkflowData = {shipping:[],preparation:[]}, sellerWorkflowSequence = 0;
+async function loadSellerWorkflows() {
+  const request = ++sellerWorkflowSequence, workspace = state.me?.workspace?.id;
+  const data = await api("/api/app/workflows?include_closed=true");
+  if (request !== sellerWorkflowSequence || workspace !== state.me?.workspace?.id) return;
+  sellerWorkflowData = data;
+  const channel=$("#shipping-channel");
+  if (channel) {
+    const selected=channel.value;
+    channel.innerHTML='<option value="">All marketplaces</option>'+[...new Set(data.shipping.map(r=>r.channel))].sort().map(v=>'<option value="'+esc(v)+'">'+esc(v)+'</option>').join("");
+    channel.value=selected;
+    if(channel.selectedIndex<0)channel.selectedIndex=0;
+  }
+  renderSellerWorkflows();
+}
+function renderSellerWorkflows() {
+  const ships=$("#shipping-workflows"), prep=$("#prep-workflows");
+  if (!ships || !prep) return;
+  const search=$("#shipping-search").value.toLowerCase(), filter=$("#shipping-filter").value, channel=$("#shipping-channel").value;
+  const rows=sellerWorkflowData.shipping.filter(r=>{
+    const stage=r.remote_sent?"dispatched":r.stage;
+    return (!channel||channel===r.channel)&&(!search||[r.title,r.sku,r.order_id,r.location].join(" ").toLowerCase().includes(search))
+      &&(filter==="history"?r.closed:!r.closed&&(!filter||(filter==="todo"?stage!=="dispatched":filter===stage)));
+  });
+  const opt=(value,label,selected)=>'<option value="'+esc(value)+'"'+(selected===value?' selected':'')+'>'+esc(label)+'</option>';
+  ships.innerHTML=rows.length?rows.map(r=>{
+    const stage=r.remote_sent?"dispatched":r.stage;
+    return '<article class="shipping-row"><div class="shipping-row-summary">'+(!r.closed&&!r.remote_sent&&stage!=="dispatched"?'<input type="checkbox" class="shipping-select" value="'+esc(r.id)+'" aria-label="Select '+esc(r.title)+'">':"")+'<div class="shipping-title"><strong>'+esc(r.title)+'</strong><span class="sub">'+esc([r.channel,r.order_id,r.sku,r.quantity!=null?"Qty "+r.quantity+(["manual","marketplace"].includes(r.quantity_source)?"":" (estimated)"):"Quantity unknown"].filter(Boolean).join(" · "))+'</span></div><span>'+esc(r.location||"—")+'</span><span>'+esc(r.deadline||"No deadline")+'</span><span class="pill">'+esc(r.closed?"Closed":stage==="packed"?"Packed":stage==="dispatched"?"Dispatched":"Pending")+'</span>'+(!r.closed&&stage!=="dispatched"?'<button type="button" class="btn primary" data-quick-workflow="shipping" data-id="'+esc(r.id)+'" data-stage="'+(stage==="packed"?"dispatched":"packed")+'">'+(stage==="packed"?"Dispatch":r.ready?"Pack":"Verify & pack")+'</button>':"")+'</div><details><summary>Order details</summary><form class="workflow-card" data-workflow-kind="shipping" data-id="'+esc(r.id)+'"><p><strong>Marketplace:</strong> '+esc(r.lifecycle_status||r.status||"Unknown")+'</p>'
+      +(!r.ready&&!r.remote_sent&&stage==="pending"?'<p class="muted">Verify payment and shipping requirements before packing.</p>':'')
+      +'<div class="form-grid"><label>Local stage<select name="stage">'+opt("pending","Pending",stage)+opt("packed","Packed",stage)+opt("dispatched","Dispatched",stage)+'</select></label><label>Ship by<input name="deadline" type="date" value="'+esc(r.deadline||"")+'"></label><label>Carrier<input name="carrier" maxlength="100" value="'+esc(r.carrier||"")+'"></label><label>Tracking<input name="tracking" maxlength="200" value="'+esc(r.tracking||"")+'"></label></div><label>Notes<input name="note" maxlength="1000" value="'+esc(r.note||"")+'"></label><div class="actions"><button type="submit" class="btn primary">Save shipping record</button><button class="btn" type="button" data-reseller-action="sale" data-id="'+esc(r.id)+'">Order costs</button></div></form></details></article>';
+  }).join(""):'<p class="muted">No matching open orders.</p>';
+  const ps=$("#prep-search").value.toLowerCase(),pc=$("#prep-category").value,pf=$("#prep-filter").value;
+  const ready=sellerWorkflowData.preparation.filter(r=>(!pc||r.category===pc)&&(!pf||r.stage===pf)&&(!ps||[r.title,r.sku,r.location].join(" ").toLowerCase().includes(ps)));
+  prep.innerHTML=ready.length?ready.map(r=>'<form class="workflow-card" data-workflow-kind="prep" data-id="'+esc(r.id)+'"><h3>'+esc(r.title)+'</h3><p class="muted">'+esc([r.category,r.sku,r.location,"Qty "+r.quantity].filter(Boolean).join(" · "))+'</p><label>Stage<select name="stage">'+opt("inspect","Inspect / clean",r.stage)+(r.category==="bag"?opt("restore","Restoration",r.stage):"")+opt("photograph","Photograph",r.stage)+opt("ready","Ready to list",r.stage)+'</select></label><label>Notes<input name="note" maxlength="1000" value="'+esc(r.note||"")+'"></label><div class="actions"><button class="btn primary" type="submit">Save stage</button>'+(r.category==="bag"?'<button class="btn" type="button" data-reseller-action="item" data-id="'+esc(r.id)+'">Restoration details</button>':'')+'</div></form>').join(""):'<p class="muted">No matching unlisted physical stock.</p>';
+}
+async function openSellerWorkflow(mode,id) {
+  if (mode==="review") {
+    await selectView("listings",{tab:"review"});
+    if (id) await loadListingHistory(id);
+    return;
+  }
+  const group=mode==="shipping"?"sales":"inventory";
+  await selectView(group,{tab:mode});
+  if (id) {
+    const filter=$(mode==="shipping"?"#shipping-filter":"#prep-filter");
+    filter.value=""; $(mode==="shipping"?"#shipping-search":"#prep-search").value="";
+    $(mode==="shipping"?"#shipping-channel":"#prep-category").value="";
+    renderSellerWorkflows();
+    const target=document.querySelector('[data-workflow-kind="'+mode+'"][data-id="'+CSS.escape(id)+'"]');
+    if(target?.closest("details"))target.closest("details").open=true;
+    target?.scrollIntoView({block:"start",behavior:"smooth"});
+  }
+}
+document.addEventListener("input",e=>{
+  if (["shipping-search","shipping-filter","shipping-channel","prep-search","prep-filter","prep-category"].includes(e.target.id)) renderSellerWorkflows();
+});
+document.addEventListener("click",async e=>{
+  const open=e.target.closest("[data-workflow-open]"), snooze=e.target.closest("[data-snooze-task]"), quick=e.target.closest("[data-quick-workflow]"), batch=e.target.closest("[data-shipping-batch]"),dismiss=e.target.closest("[data-dismiss-task]");
+  try {
+    if(open)await openSellerWorkflow(open.dataset.workflowOpen);
+    if(dismiss){await api("/api/app/workflows/dismiss/"+encodeURIComponent(dismiss.dataset.dismissTask),{method:"PUT",body:"{}"});await today();}
+    if(quick||batch){
+      const stage=quick?.dataset.stage||batch.dataset.shippingBatch,kind=quick?.dataset.quickWorkflow||"shipping";
+      const ids=quick?[quick.dataset.id]:$(".shipping-select:checked").map(e=>e.value);
+      if(!ids.length)return flash("Select orders first.",true);
+      if(kind==="shipping"&&!window.confirm(stage==="dispatched"?"Confirm physical dispatch of "+ids.length+" order(s).":"Confirm payment and packing of "+ids.length+" order(s)."))return;
+      const button=quick||batch;button.disabled=true;
+      try{await api(batch?"/api/app/workflows/shipping/batch":"/api/app/workflows/"+kind+"/"+encodeURIComponent(ids[0]),{method:batch?"POST":"PUT",body:JSON.stringify({stage,confirm:true,...(batch?{ids}:{} )})});if(state.view==="today")await today();else await loadSellerWorkflows();}finally{button.disabled=false;}
+    }
+    if(snooze) {
+      snooze.disabled=true;
+      await api("/api/app/workflows/snooze/"+encodeURIComponent(snooze.dataset.snoozeTask),{method:"PUT",body:JSON.stringify({days:1})});
+      await today();
+    }
+  } catch(error) {flash(error.message,true); if(snooze)snooze.disabled=false;}
+});
+document.addEventListener("submit",async e=>{
+  const form=e.target,kind=form.dataset?.workflowKind;
+  if(!kind)return;
+  e.preventDefault();
+  const values=Object.fromEntries(new FormData(form)),button=form.querySelector('button[type="submit"]');
+  if(kind==="shipping"&&values.stage==="packed")values.confirm=window.confirm("Confirm payment and packing.");
+  if(kind==="shipping"&&values.stage==="packed"&&!values.confirm)return;
+  if(kind==="shipping"&&values.stage==="dispatched"){
+    if(!window.confirm("Confirm that the package was physically dispatched. This is a local record only."))return;
+    values.confirm=true;
+  }
+  button.disabled=true;
+  try {
+    await api("/api/app/workflows/"+kind+"/"+encodeURIComponent(form.dataset.id),{method:"PUT",body:JSON.stringify(values)});
+    await loadSellerWorkflows();flash("Local workflow updated.");
+  } catch(error){flash(error.message,true);button.disabled=false;}
+});

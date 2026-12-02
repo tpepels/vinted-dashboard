@@ -127,7 +127,7 @@ def _prompt(hints: dict[str, Any]) -> str:
         "Analyze these reseller listing photos. Return only evidence supported "
         "by the images. Never invent a brand, size, material, edition, ISBN, barcode, "
         "condition detail or defect. Use an empty string when a field cannot "
-        "be established. category must be one of: book, clothing, electronics, "
+        "be established. category must be one of: book, clothing, bag, electronics, "
         "home, collectibles, toys_games, media, sports, beauty, art_crafts, general. "
         "item_type should be a short literal noun such as jeans, jacket, book, "
         "shoes, mug. For condition, describe only visible condition in plain "
@@ -329,6 +329,7 @@ def auto_sku(
     current = now or datetime.now(timezone.utc)
     prefix = {
         ItemCategory.CLOTHING: "CL",
+        ItemCategory.BAG: "BG",
         ItemCategory.BOOK: "BK",
         ItemCategory.ELECTRONICS: "EL",
         ItemCategory.HOME: "HM",
@@ -391,7 +392,9 @@ def create_master_item(
         raise ValueError("SKU already exists")
 
     attribute_keys = ["item_type"]
-    if category == ItemCategory.CLOTHING:
+    if category == ItemCategory.BAG:
+        attribute_keys.extend(["brand", "colour", "material", "measurements"])
+    elif category == ItemCategory.CLOTHING:
         attribute_keys.extend(
             [
                 "brand",

@@ -42,29 +42,16 @@
           <span class="nav-label">Work</span>
           <button class="nav active" data-view="today">Today</button>
           <button class="nav" data-view="inventory">Inventory</button>
+          <button class="nav" data-view="sourcing">Sourcing</button>
           <button class="nav" data-view="listings">Listings</button>
-          <button class="nav" data-view="sales">Sales</button>
-          <button class="nav" data-view="analytics">Analytics</button>
+          <button class="nav" data-view="sales">Orders</button>
+          <button class="nav" data-view="finance">Finances</button>
         </div>
         <div class="nav-group">
-          <span class="nav-label">Operations</span>
-          <button class="nav" data-view="reconcile">Match stock</button>
-          <button class="nav" data-view="imports">Import &amp; export</button>
+          <span class="nav-label">Management</span>
+          <button class="nav" data-view="analytics">Analytics</button>
           <button class="nav" data-view="connections">Marketplaces</button>
           <button class="nav" data-view="settings">Settings</button>
-        </div>
-        <div class="nav-group nav-group-connectors">
-          <span class="nav-label">Marketplaces</span>
-          <button class="nav nav-connector" data-view="connector-vinted" data-short="V">Vinted</button>
-          <button class="nav nav-connector" data-view="connector-ebay" data-short="E">eBay</button>
-          <button class="nav nav-connector" data-view="connector-etsy" data-short="Et">Etsy</button>
-          <button class="nav nav-connector" data-view="connector-woocommerce" data-short="W">WooCommerce</button>
-          <button class="nav nav-connector" data-view="connector-shopify" data-short="S">Shopify</button>
-          <button class="nav nav-connector" data-view="connector-bigcommerce" data-short="BC">BigCommerce</button>
-          <button class="nav nav-connector" data-view="connector-squarespace" data-short="Sq">Squarespace</button>
-          <button class="nav nav-connector" data-view="connector-wix" data-short="Wi">Wix</button>
-          <button class="nav nav-connector" data-view="connector-depop" data-short="D">Depop</button>
-          <button class="nav nav-connector" data-view="connector-vestiaire" data-short="VC">Vestiaire Collective</button>
         </div>
       </nav>
       <footer><a href="/privacy">Privacy</a><button id="logout" class="link">Sign out</button></footer>
@@ -82,7 +69,7 @@
           <p class="muted">Choose what you mainly sell, load stock, connect a marketplace, then review any possible duplicate physical items.</p>
           <div class="onboarding-grid">
             <label>Primary inventory
-              <select id="onboarding-category"><option value="">Choose category</option><option value="book">Books</option><option value="clothing">Clothing</option><option value="electronics">Electronics</option><option value="home">Home</option><option value="collectibles">Collectibles</option><option value="toys_games">Toys & games</option><option value="media">Media</option><option value="sports">Sports</option><option value="beauty">Beauty</option><option value="art_crafts">Art & crafts</option><option value="general">General goods</option><option value="mixed">Mixed inventory</option></select>
+              <select id="onboarding-category"><option value="">Choose category</option><option value="book">Books</option><option value="clothing">Clothing</option><option value="bag">Bags</option><option value="electronics">Electronics</option><option value="home">Home</option><option value="collectibles">Collectibles</option><option value="toys_games">Toys & games</option><option value="media">Media</option><option value="sports">Sports</option><option value="beauty">Beauty</option><option value="art_crafts">Art & crafts</option><option value="general">General goods</option><option value="mixed">Mixed inventory</option></select>
             </label>
             <div id="onboarding-steps" class="onboarding-steps"></div>
           </div>
@@ -103,7 +90,7 @@
           <div class="card today-work">
             <div class="card-head inline-head">
               <div><span id="today-work-count" class="muted"></span></div>
-              <button class="btn primary today-shortcut" type="button" data-view="inventory" data-action="add-stock">Add stock</button>
+              <div class="workflow-shortcuts"><button class="btn primary today-shortcut" type="button" data-view="inventory" data-action="add-stock">Add stock</button><button class="btn" type="button" data-workflow-open="shipping">Shipping</button><button class="btn" type="button" data-workflow-open="prep">Preparation</button><button class="btn" type="button" data-workflow-open="review">Listing review</button></div>
             </div>
             <div id="today-actions"></div>
           </div>
@@ -130,14 +117,18 @@
         <div class="dashboard-tabbar dashboard-section-tabs" role="tablist" aria-label="Inventory" data-workspace-tabs="inventory">
         <button class="dashboard-tab active" role="tab" type="button" aria-selected="true" aria-controls="inventory-items-panel" data-workspace-tab="items">My stock</button>
         <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="inventory-checks-panel" data-workspace-tab="checks">Stock checks</button>
+        <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="inventory-prep-panel" data-workspace-tab="prep">Preparation</button>
+        <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="reconcile" data-workspace-tab="match">Match stock</button>
         </div>
+        <div id="inventory-prep-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="inventory:prep"><div class="card form"><h2>Stock preparation</h2><p class="muted">Unlisted physical stock.</p><div class="form-grid"><label>Search<input type="search" id="prep-search"></label><label>Category<select id="prep-category"><option value="">All categories</option><option value="bag">Bags</option><option value="book">Books</option></select></label><label>Stage<select id="prep-filter"><option value="">All stages</option><option value="inspect">Inspect</option><option value="restore">Restore</option><option value="photograph">Photograph</option><option value="ready">Ready to list</option></select></label></div><div id="prep-workflows" class="workflow-cards"></div></div></div>
         <div id="inventory-items-panel" class="dashboard-tab-panel" role="tabpanel" data-workspace-panel="inventory:items">
         <div class="toolbar standard-toolbar dashboard-primary-toolbar">
-          <input id="inventory-q" class="search" placeholder="Find a book by title or SKU" aria-label="Find inventory">
+          <input id="inventory-q" class="search" placeholder="Find an item by title or SKU" aria-label="Find inventory">
+          <select id="inventory-category" aria-label="Item category"><option value="">All categories</option></select>
           <select id="inventory-status" aria-label="Inventory status"><option value="">All statuses</option><option value="active">Active</option><option value="sold">Sold</option><option value="archived">Archived</option></select>
           <span id="inventory-count" class="toolbar-count"></span>
           <span id="inventory-selected" class="toolbar-count">0 selected</span>
-          <button id="bulk-edit" class="btn" type="button" disabled>Bulk edit</button>
+          <button id="bulk-edit" class="btn" type="button" disabled>Bulk edit</button><button id="bundle-open" class="btn hidden" type="button" data-reseller-action="bundle">Bundle / offer</button>
           <button id="inventory-average-cost-open" class="btn" type="button" aria-controls="inventory-average-cost-form" aria-expanded="false">Set average cost</button>
           <button id="inventory-refresh" class="btn" type="button" title="Reload current inventory without resetting filters">Refresh stock</button>
           <button id="add-stock" class="btn primary" type="button">Add stock</button>
@@ -172,6 +163,7 @@
           <div id="inventory-relation-report" class="hidden" role="status"></div>
           </div>
         </details>
+        <details class="dashboard-task-disclosure" id="reseller-duplicates"><summary>Repeated books, bags and photos</summary><div class="form"><div class="actions"><button type="button" class="btn" data-reseller-action="duplicates">Scan stock and shortlist</button><button type="button" class="btn" data-reseller-action="match-stock">Match stock</button></div><div id="reseller-duplicate-results" class="table-wrap"></div></div></details>
         <details id="store-stock-audit-panel" class="card store-stock-audit">
           <summary><strong>Store stock check</strong><span class="muted">WooCommerce, Shopify and Wix · read-only</span></summary>
           <div class="store-stock-audit-body">
@@ -347,13 +339,18 @@
           <div class="card-head inline-head"><div><p class="eyebrow">BULK EDIT</p><h2>Edit selected inventory</h2></div><button id="cancel-bulk" class="btn" type="button">Cancel</button></div>
           <p class="muted">Only non-empty fields below are changed. Existing values in blank fields are left alone.</p>
           <div class="form-grid">
-            <label>Category<select name="category"><option value="">Leave unchanged</option><option value="general">General</option><option value="clothing">Clothing</option><option value="book">Book</option><option value="electronics">Electronics</option><option value="home">Home</option><option value="collectibles">Collectibles</option><option value="toys_games">Toys & games</option><option value="media">Media</option><option value="sports">Sports</option><option value="beauty">Beauty</option><option value="art_crafts">Art & crafts</option></select></label>
+            <label>Category<select name="category"><option value="">Leave unchanged</option><option value="general">General</option><option value="clothing">Clothing</option><option value="bag">Bags</option><option value="book">Book</option><option value="electronics">Electronics</option><option value="home">Home</option><option value="collectibles">Collectibles</option><option value="toys_games">Toys & games</option><option value="media">Media</option><option value="sports">Sports</option><option value="beauty">Beauty</option><option value="art_crafts">Art & crafts</option></select></label>
             <label>Condition<input name="condition" placeholder="Leave unchanged"></label>
             <label>Location<input name="location" placeholder="Leave unchanged"></label>
             <label>Cost price<input name="cost" type="number" min="0" step="0.01" placeholder="Leave unchanged"></label>
             <label>Default selling price<input name="price" type="number" min="0" step="0.01" placeholder="Leave unchanged"></label>
             <label>Currency<input name="currency" maxlength="3" placeholder="Leave unchanged"></label>
             <label>Status<select name="status"><option value="">Leave unchanged</option><option value="active">Active</option><option value="sold">Sold</option><option value="archived">Archived</option></select></label>
+          </div>
+          <div class="form-grid">
+            <label>Category / custom field<select name="attribute_field" id="bulk-attribute-field"><option value="">Leave unchanged</option></select></label>
+            <label>Field value<input name="attribute_value" maxlength="500" placeholder="Enter new value"></label>
+            <label class="check"><input name="attribute_clear" type="checkbox"> Clear selected field instead</label>
           </div>
           <div class="actions"><button class="btn primary" type="submit">Apply to selected</button></div>
         </form>
@@ -368,7 +365,7 @@
               <input id="quick-photos" type="file" accept="image/jpeg,image/png,image/webp" multiple>
             </label>
             <label>Category hint
-              <select id="quick-category-hint"><option value="">Automatic</option><option value="general">General goods</option><option value="clothing">Clothing</option><option value="book">Book</option><option value="electronics">Electronics</option><option value="home">Home</option><option value="collectibles">Collectibles</option><option value="toys_games">Toys & games</option><option value="media">Media</option><option value="sports">Sports</option><option value="beauty">Beauty</option><option value="art_crafts">Art & crafts</option></select>
+              <select id="quick-category-hint"><option value="">Automatic</option><option value="general">General goods</option><option value="clothing">Clothing</option><option value="bag">Bags</option><option value="book">Book</option><option value="electronics">Electronics</option><option value="home">Home</option><option value="collectibles">Collectibles</option><option value="toys_games">Toys & games</option><option value="media">Media</option><option value="sports">Sports</option><option value="beauty">Beauty</option><option value="art_crafts">Art & crafts</option></select>
             </label>
             <div class="quick-analyze-action">
               <button id="quick-analyze" class="btn" type="button">Analyze photos</button>
@@ -380,7 +377,7 @@
           <div class="quick-section">
             <div class="card-head"><div><p class="eyebrow">REVIEW</p><h3>Detected listing facts</h3></div></div>
             <div class="form-grid">
-              <label>Category<select name="quick_category" id="quick-category"><option value="general">General</option><option value="clothing">Clothing</option><option value="book">Book</option><option value="electronics">Electronics</option><option value="home">Home</option><option value="collectibles">Collectibles</option><option value="toys_games">Toys & games</option><option value="media">Media</option><option value="sports">Sports</option><option value="beauty">Beauty</option><option value="art_crafts">Art & crafts</option></select></label>
+              <label>Category<select name="quick_category" id="quick-category"><option value="general">General</option><option value="clothing">Clothing</option><option value="bag">Bags</option><option value="book">Book</option><option value="electronics">Electronics</option><option value="home">Home</option><option value="collectibles">Collectibles</option><option value="toys_games">Toys & games</option><option value="media">Media</option><option value="sports">Sports</option><option value="beauty">Beauty</option><option value="art_crafts">Art & crafts</option></select></label>
               <label>Item type<input name="item_type" id="quick-item-type" placeholder="jeans, jacket, book…"></label>
               <label class="quick-clothing-field">Brand<input name="brand"></label>
               <label class="quick-clothing-field">Size<input name="size"></label>
@@ -438,9 +435,10 @@
         </div>
         <form id="item-form" class="card form hidden">
           <div class="card-head inline-head"><div><p class="eyebrow">MASTER INVENTORY</p><h2 id="item-form-title">Add item</h2></div><span id="item-form-channels" class="muted"></span></div>
-          <div class="form-grid"><label>SKU<input name="sku" required></label><label>Title<input name="title" required></label><label>Category<select name="category" id="item-category"><option value="general">General</option><option value="clothing">Clothing</option><option value="book">Book</option><option value="electronics">Electronics</option><option value="home">Home</option><option value="collectibles">Collectibles</option><option value="toys_games">Toys & games</option><option value="media">Media</option><option value="sports">Sports</option><option value="beauty">Beauty</option><option value="art_crafts">Art & crafts</option></select></label><label>Quantity<input name="quantity" type="number" min="0" value="1"></label><label>Condition<input name="condition"></label><label>Barcode / GTIN<input name="barcode"></label><label>Location<input name="location"></label><label>Cost price<input name="cost" type="number" min="0" step="0.01" placeholder="0.00"></label><label>Default selling price<input name="price" type="number" min="0" step="0.01" placeholder="0.00"></label><label>Currency<input name="currency" maxlength="3" value="EUR"></label></div>
+          <div class="form-grid"><label>SKU<input name="sku" required></label><label>Title<input name="title" required></label><label>Category<select name="category" id="item-category"><option value="general">General</option><option value="clothing">Clothing</option><option value="bag">Bags</option><option value="book">Book</option><option value="electronics">Electronics</option><option value="home">Home</option><option value="collectibles">Collectibles</option><option value="toys_games">Toys & games</option><option value="media">Media</option><option value="sports">Sports</option><option value="beauty">Beauty</option><option value="art_crafts">Art & crafts</option></select></label><label>Quantity<input name="quantity" type="number" min="0" value="1"></label><label>Condition<input name="condition"></label><label>Barcode / GTIN<input name="barcode"></label><label>Location<input name="location"></label><label>Cost price<input name="cost" type="number" min="0" step="0.01" placeholder="0.00"></label><label>Default selling price<input name="price" type="number" min="0" step="0.01" placeholder="0.00"></label><label>Currency<input name="currency" maxlength="3" value="EUR"></label></div>
           <div id="book-fields" class="form-grid category-fields hidden"><label>Author<input name="author"></label><label>ISBN<input name="isbn"></label><details class="dashboard-optional-fields"><summary>More bibliographic details</summary><div class="form-grid"><label>Subtitle<input name="subtitle"></label><label>Publisher<input name="publisher"></label><label>Edition<input name="edition"></label><label>Binding<input name="binding"></label><label>Language<input name="language"></label><label>Publish date<input name="publish_date"></label><label>Publication year<input name="publication_year"></label><label>Pages<input name="pages" type="number" min="0"></label></div></details></div>
           <div id="clothing-fields" class="form-grid category-fields hidden"><label>Brand<input name="brand"></label><label>Size<input name="size"></label><label>Colour<input name="colour"></label><label>Material<input name="material"></label><label>Measurements<input name="measurements"></label></div>
+          <div id="bag-fields" class="form-grid category-fields hidden"><label>Model<input name="model"></label><label>Hardware<input name="hardware"></label><label>Serial / date code<input name="serial_number"></label><label>Authentication notes<input name="authenticity_status"></label></div>
           <label>Master listing description
             <textarea name="description" rows="5" maxlength="10000" placeholder="Description used when preparing or updating marketplace listings"></textarea>
             <small class="field-help">This is the listing text, separate from private inventory notes. Marketplace changes always require review and confirmation.</small>
@@ -449,10 +447,8 @@
           <div class="actions"><button id="save-item" class="btn primary">Save</button><button class="btn" type="button" id="cancel-item">Cancel</button></div>
         </form>
 
-      </section>
-
-      <section id="reconcile" class="view">
-        <p class="dashboard-page-intro">Choose what you need to match. Nothing is merged without confirmation.</p>
+      <section id="reconcile" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="inventory:match">
+        <p class="dashboard-page-intro">Match listings and orders to physical stock.</p>
         <div class="dashboard-tabbar" role="tablist" aria-label="Stock reconciliation tasks" data-workspace-tabs="reconcile">
           <button class="dashboard-tab active" type="button" role="tab" aria-selected="true" aria-controls="reconcile-suggestions-panel" data-workspace-tab="suggestions">Possible matches</button>
           <button class="dashboard-tab" type="button" role="tab" aria-selected="false" aria-controls="reconcile-manual-panel" data-workspace-tab="manual">Match a listing</button>
@@ -504,10 +500,12 @@
         </div>
       </section>
 
+      </section>
+
       <section id="listings" class="view">
         <div class="dashboard-tabbar dashboard-section-tabs" role="tablist" aria-label="Listings" data-workspace-tabs="listings">
         <button class="dashboard-tab active" role="tab" type="button" aria-selected="true" aria-controls="listings-browse-panel" data-workspace-tab="browse">Browse listings</button>
-        <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="listings-favourites-panel" data-workspace-tab="favourites">My favourites</button>
+        <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="listings-review-panel" data-workspace-tab="review">Review &amp; repricing</button>
         <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="listings-insights-panel" data-workspace-tab="insights">Listing insights</button>
         </div>
         <div id="listings-insights-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="listings:insights">
@@ -538,6 +536,7 @@
         <div id="listings-browse-panel" class="dashboard-tab-panel" role="tabpanel" data-workspace-panel="listings:browse">
         <div class="toolbar listing-toolbar dashboard-primary-toolbar">
           <input id="listing-search" class="search" placeholder="Search title or SKU">
+          <select id="listing-category" aria-label="Item category"><option value="">All categories</option></select>
           <select id="listing-channel" aria-label="Marketplace">
             <option value="">All marketplaces</option>
             <option value="vinted">Vinted</option>
@@ -585,9 +584,33 @@
         <div id="listings-table" class="card table-wrap"></div>
         </div>
 
-        <div id="listings-favourites-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="listings:favourites">
+        <div id="listings-review-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="listings:review">
+          <div class="card"><h2>Listing review</h2><p class="muted">Age, engagement, recorded costs and comparable prices.</p>
+            <div class="form-grid"><label>Category<select id="review-category"><option value="">All categories</option></select></label><label>Signal<select id="review-signal"><option value="action">Action recommended</option><option value="">All signals</option><option value="exposure">Low exposure</option><option value="price">Price / offer</option><option value="presentation">Presentation</option><option value="refresh">Refresh</option><option value="momentum">Momentum</option><option value="insufficient">Insufficient evidence</option><option value="steady">Monitor</option></select></label><label>Search<input id="review-search" type="search"></label></div>
+            <div id="listing-recommendations" class="table-wrap"></div></div>
+          <div id="listing-history-card" class="card chart-card hidden">
+            <div class="card-head inline-head"><div><p class="eyebrow">LISTING HISTORY</p><h3 id="listing-history-title"></h3></div>
+              <a id="listing-history-link" class="btn hidden" target="_blank" rel="noreferrer">Open listing</a></div>
+            <div class="two"><div><h3>Views</h3><div id="listing-views-chart" class="chart"></div></div>
+              <div><h3>Favourites</h3><div id="listing-favourites-chart" class="chart"></div></div></div>
+            <h3>Asking price</h3><div id="listing-price-chart" class="chart"></div>
+            <h3>Changes and observed outcomes</h3><p class="muted">Observed edits are dated when first detected. Rates compare observed days within seven days before and after each change. Overlapping changes and missing data limit interpretation.</p>
+            <div id="listing-change-history" class="table-wrap"></div>
+            <form id="listing-intervention-form" class="form-grid"><label>Change made<select name="kind"><option value="price">Price</option><option value="photos">Photos</option><option value="description">Description</option><option value="title">Title</option><option value="offer">Offer</option><option value="relist">Relist</option></select></label><label>Date and time (optional)<input name="happened_at" type="datetime-local"></label><label>New price / offer (optional)<input name="price" type="number" min="0" step="0.01"></label><label>Notes<input name="note" maxlength="1000"></label><div class="actions"><button type="submit" class="btn primary">Record completed change</button></div></form>
+          </div>
+        </div>
+      </section>
+
+      <section id="sourcing" class="view">
+        <div class="dashboard-tabbar dashboard-section-tabs" role="tablist" aria-label="Sourcing" data-workspace-tabs="sourcing">
+          <button class="dashboard-tab active" role="tab" type="button" aria-selected="true" aria-controls="listings-favourites-panel" data-workspace-tab="favourites">Favourites</button>
+          <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="sourcing-shortlist-panel" data-workspace-tab="shortlist">Shortlist</button>
+          <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="sourcing-models-panel" data-workspace-tab="models">Models</button>
+        </div>
+        <div id="listings-favourites-panel" class="dashboard-tab-panel" role="tabpanel" data-workspace-panel="sourcing:favourites">
         <div class="toolbar listing-toolbar dashboard-primary-toolbar">
           <input id="favourite-search" class="search" placeholder="Search favourite, seller or brand" aria-label="Search Vinted favourites">
+          <select id="favourite-category" aria-label="Item category"><option value="">All categories</option></select>
           <select id="favourite-status" aria-label="Favourite item status">
             <option value="">All statuses</option>
             <option value="active">Active</option>
@@ -610,9 +633,12 @@
           <button id="favourites-copy" class="btn" type="button">Copy shown text + links</button>
           <button id="favourites-photos" class="btn" type="button">Copy one / download photo PDF</button>
           <button id="favourites-refresh" class="btn" type="button">Refresh table</button>
+          
         </div>
         <div id="favourites-table" class="card table-wrap"></div>
         </div>
+        <div id="sourcing-shortlist-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="sourcing:shortlist"><div id="sourcing-shortlist-content" class="card form"></div></div>
+        <div id="sourcing-models-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="sourcing:models"><div id="sourcing-models-content" class="card form"></div></div>
       </section>
 
       <section id="sales" class="view">
@@ -620,9 +646,45 @@
         <p class="muted sales-summary-note">Lifetime totals cover all marketplaces and are independent of order-table filters. Cancelled and refunded orders are excluded; missing amounts are reported separately.</p>
         <div class="dashboard-tabbar dashboard-section-tabs" role="tablist" aria-label="Sales" data-workspace-tabs="sales">
         <button class="dashboard-tab active" role="tab" type="button" aria-selected="true" aria-controls="sales-orders-panel" data-workspace-tab="orders">Orders</button>
-        <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="sales-costs-panel" data-workspace-tab="costs">Record purchase costs</button>
+        <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="sales-shipping-panel" data-workspace-tab="shipping">Shipping</button>
         </div>
-        <div id="sales-costs-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="sales:costs">
+        <div id="sales-shipping-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="sales:shipping"><div class="card form"><h2>Shipping workspace</h2><p class="muted">Packing, dispatch and tracking.</p><div class="form-grid"><label>Search order / SKU / location<input id="shipping-search" type="search"></label><label>Stage<select id="shipping-filter"><option value="todo">Needs action</option><option value="">All open orders</option><option value="history">Closed order history</option><option value="pending">Pending</option><option value="packed">Packed</option><option value="dispatched">Dispatched / in transit</option></select></label><label>Marketplace<select id="shipping-channel"><option value="">All marketplaces</option></select></label></div><div id="shipping-batch-controls" class="actions"><button type="button" class="btn" data-shipping-batch="packed">Pack selected</button><button type="button" class="btn" data-shipping-batch="dispatched">Dispatch selected</button></div><div id="shipping-workflows" class="shipping-rows"></div></div></div>
+        <div id="sales-orders-panel" class="dashboard-tab-panel" role="tabpanel" data-workspace-panel="sales:orders">
+        <div class="toolbar standard-toolbar dashboard-primary-toolbar">
+          <select id="sales-direction" aria-label="Order direction">
+            <option value="sell" selected>Sales</option>
+            <option value="buy">Purchases</option>
+            <option value="">Sales + purchases</option>
+          </select>
+          <input id="sales-search" class="search" placeholder="Search order or person">
+          <select id="sales-category" aria-label="Item category"><option value="">All categories</option></select>
+          <span id="sales-count" class="toolbar-count"></span>
+          <button id="sales-reset" class="btn" type="button">Reset</button>
+        </div>
+        <details class="dashboard-filter-details" id="sales-more-filters"><summary>More filters</summary><div class="dashboard-filter-grid"><label>Order status<select id="sales-state" aria-label="Order state">
+            <option value="">All states</option>
+            <option value="open">Open</option>
+            <option value="closed">Closed</option>
+          </select></label><label>Marketplace<select id="sales-channel" aria-label="Marketplace">
+            <option value="">All marketplaces</option>
+            <option value="vinted">Vinted</option>
+            <option value="ebay">eBay</option>
+            <option value="etsy">Etsy</option><option value="woocommerce">WooCommerce</option><option value="shopify">Shopify</option><option value="bigcommerce">BigCommerce</option><option value="squarespace">Squarespace</option><option value="wix">Wix</option><option value="depop">Depop</option><option value="vestiaire">Vestiaire Collective</option>
+          </select></label></div></details>
+        <div id="sales-table" class="card table-wrap"></div>
+        </div>
+      </section>
+
+      <section id="finance" class="view">
+        <div class="dashboard-tabbar dashboard-section-tabs" role="tablist" aria-label="Finances" data-workspace-tabs="finance">
+          <button class="dashboard-tab active" type="button" role="tab" aria-selected="true" aria-controls="analytics-finance-panel" data-workspace-tab="overview">Profit &amp; cash flow</button>
+          <button class="dashboard-tab" type="button" role="tab" aria-selected="false" aria-controls="sales-costs-panel" data-workspace-tab="costs">Acquisition costs</button>
+        </div>
+        <div id="analytics-finance-panel" class="dashboard-tab-panel analytics-dashboard" role="tabpanel" data-workspace-panel="finance:overview">
+          <div class="toolbar standard-toolbar"><label>From <input type="date" id="finance-start"></label><label>To <input type="date" id="finance-end"></label><button class="btn" type="button" data-reseller-action="finance">Refresh</button><a class="btn" id="finance-export" href="/api/app/reseller/finance.csv">CSV</a><button type="button" class="btn primary" data-reseller-action="expense">Record expense</button><button type="button" class="btn" data-reseller-action="budget">Set budget</button></div>
+          <div id="finance-report"></div>
+        </div>
+        <div id="sales-costs-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="finance:costs">
         <div class="card">
           <h2>Automatic purchase cost</h2>
           <p id="sales-default-listing-cost" class="muted">No default purchase cost configured. Set your own amount in Settings → Account.</p>
@@ -668,29 +730,6 @@
           <p class="muted">Unique exact-title purchase matches are suggested only. The order amount is prefilled as a cost candidate, but edit it before applying if Vinted's amount includes shipping, buyer protection or anything else you do not want in stock cost.</p>
           <div id="purchase-cost-suggestions" class="table-wrap" role="region" aria-label="Purchase cost suggestions"></div>
         </div>
-        </div>
-        <div id="sales-orders-panel" class="dashboard-tab-panel" role="tabpanel" data-workspace-panel="sales:orders">
-        <div class="toolbar standard-toolbar dashboard-primary-toolbar">
-          <select id="sales-direction" aria-label="Order direction">
-            <option value="sell" selected>Sales</option>
-            <option value="buy">Purchases</option>
-            <option value="">Sales + purchases</option>
-          </select>
-          <input id="sales-search" class="search" placeholder="Search order or person">
-          <span id="sales-count" class="toolbar-count"></span>
-          <button id="sales-reset" class="btn" type="button">Reset</button>
-        </div>
-        <details class="dashboard-filter-details" id="sales-more-filters"><summary>More filters</summary><div class="dashboard-filter-grid"><label>Order status<select id="sales-state" aria-label="Order state">
-            <option value="">All states</option>
-            <option value="open">Open</option>
-            <option value="closed">Closed</option>
-          </select></label><label>Marketplace<select id="sales-channel" aria-label="Marketplace">
-            <option value="">All marketplaces</option>
-            <option value="vinted">Vinted</option>
-            <option value="ebay">eBay</option>
-            <option value="etsy">Etsy</option><option value="woocommerce">WooCommerce</option><option value="shopify">Shopify</option><option value="bigcommerce">BigCommerce</option><option value="squarespace">Squarespace</option><option value="wix">Wix</option><option value="depop">Depop</option><option value="vestiaire">Vestiaire Collective</option>
-          </select></label></div></details>
-        <div id="sales-table" class="card table-wrap"></div>
         </div>
       </section>
 
@@ -761,13 +800,13 @@
           </details>
           <p class="muted analytics-data-note">Revenue is sales value, not cash profit.
             Gross profit excludes fees, shipping and taxes. Historical cost corrections are managed in
-            <button id="analytics-edit-sale-costs" type="button" class="link">Sales → Record purchase costs</button>.</p>
+            <button id="analytics-edit-sale-costs" type="button" class="link">Finances → Acquisition costs</button>.</p>
         </div>
 
         <div id="analytics-demand-panel" class="dashboard-tab-panel analytics-dashboard hidden"
              role="tabpanel" data-workspace-panel="analytics:demand">
           <div class="analytics-panel-heading"><div><h2>Vinted reach</h2>
-            <p class="muted">Are people finding and saving your books? Snapshot history is needed for these trends.</p></div></div>
+            <p class="muted">Views, favourites and follower history.</p></div></div>
           <div class="card analytics-behavior">
             <div class="card-head inline-head"><h3>Engagement this period</h3><span id="vinted-coverage" class="muted"></span></div>
             <div id="vinted-metrics" class="metrics vinted-metrics"></div>
@@ -807,32 +846,6 @@
           <details class="analytics-report-details">
             <summary>Recently sold listings and time online</summary><div id="vinted-sold-stock" class="table-wrap"></div>
           </details>
-          <div id="listing-history-card" class="card chart-card hidden">
-            <div class="card-head inline-head"><div><p class="eyebrow">LISTING HISTORY</p><h3 id="listing-history-title"></h3></div>
-              <a id="listing-history-link" class="btn hidden" target="_blank" rel="noreferrer">Open listing</a></div>
-            <div class="two"><div><h3>Views</h3><div id="listing-views-chart" class="chart"></div></div>
-              <div><h3>Favourites</h3><div id="listing-favourites-chart" class="chart"></div></div></div>
-          </div>
-        </div>
-      </section>
-
-      <section id="imports" class="view">
-        <p class="dashboard-page-intro">Choose whether you want to bring in inventory or download a copy.</p>
-        <div class="dashboard-tabbar" role="tablist" aria-label="Import or export" data-workspace-tabs="imports">
-          <button class="dashboard-tab active" role="tab" type="button" aria-selected="true" aria-controls="imports-import-panel" data-workspace-tab="import">Import a file</button>
-          <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="imports-export-panel" data-workspace-tab="export">Export inventory</button>
-        </div>
-        <div class="dashboard-import-panels">
-        <div id="imports-import-panel" class="dashboard-tab-panel" role="tabpanel" data-workspace-panel="imports:import">
-        <div class="two">
-          <div class="card form"><h2>Import inventory</h2><p class="muted">CSV, TSV and XLSX. Preview first; nothing is written until you apply it.</p><label>Saved mapping<select id="mapping-preset"><option value="">Automatic mapping</option></select></label><label>Default category<select id="import-default-category"><option value="general">General</option><option value="clothing">Clothing</option><option value="book">Book</option><option value="electronics">Electronics</option><option value="home">Home</option><option value="collectibles">Collectibles</option><option value="toys_games">Toys & games</option><option value="media">Media</option><option value="sports">Sports</option><option value="beauty">Beauty</option><option value="art_crafts">Art & crafts</option></select></label><input id="import-file" type="file" accept=".csv,.tsv,.txt,.xlsx"><label class="check"><input id="full-snapshot" type="checkbox"> Archive active items missing from this file</label><button id="preview-import" class="btn primary" type="button">Preview</button><p id="import-status" class="muted"></p></div>
-        </div>
-        <div id="mapping" class="card form hidden"><h2>Column mapping</h2><div id="mapping-grid"></div><label>Save mapping as<input id="preset-name" placeholder="Optional"></label><button id="apply-import" class="btn primary" type="button">Apply import</button></div>
-        <div id="preview" class="card hidden"></div>
-        </div>
-        <div id="imports-export-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="imports:export">
-          <div class="card form"><h2>Export inventory</h2><p class="muted">Export master inventory or one marketplace view without losing ownership of your data.</p><label>Status<select id="export-status"><option value="">All statuses</option><option value="active">Active</option><option value="sold">Sold</option><option value="archived">Archived</option></select></label><label>Marketplace<select id="export-channel"><option value="">Master inventory</option><option value="vinted">Vinted</option><option value="ebay">eBay</option><option value="etsy">Etsy</option><option value="woocommerce">WooCommerce</option><option value="shopify">Shopify</option><option value="bigcommerce">BigCommerce</option><option value="squarespace">Squarespace</option><option value="wix">Wix</option><option value="depop">Depop</option><option value="vestiaire">Vestiaire Collective</option></select></label><div class="actions"><button id="export-csv" class="btn" type="button">CSV</button><button id="export-xlsx" class="btn" type="button">Excel</button></div></div>
-        </div>
         </div>
       </section>
 
@@ -983,6 +996,7 @@
         <button class="dashboard-tab active" role="tab" type="button" aria-selected="true" aria-controls="settings-account-panel" data-workspace-tab="account">Account</button>
         <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="settings-support-panel" data-workspace-tab="support">Help & diagnostics</button>
         <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="settings-advanced-panel" data-workspace-tab="advanced">Advanced</button>
+        <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="imports" data-workspace-tab="files">Import &amp; export</button>
         </div>
         <div id="settings-account-panel" class="dashboard-tab-panel" role="tabpanel" data-workspace-panel="settings:account">
         <div class="two">
@@ -993,6 +1007,7 @@
               <input id="settings-listing-cost" type="number" min="0" max="100000" step="0.01" inputmode="decimal" placeholder="Enter your amount">
             </label>
             <p class="muted">Choose an estimated acquisition cost for each Vinted listing, not for each book. A listing of several books counts once; an order containing three separate listings counts three times. Leave blank and save to disable the default. Explicit item and sale costs take precedence.</p>
+            <label>Default bundle discount (%)<input id="settings-bundle-discount" type="number" min="0" max="100" step="0.01" value="0"></label>
             <button class="btn primary">Save</button>
           </form>
           <div class="card form"><h2>Billing</h2><div id="billing"></div></div>
@@ -1038,9 +1053,32 @@
         <div class="card form"><h2>Delete workspace</h2><p class="muted">This permanently deletes this workspace and its marketplace data. Download an export first.</p><label>Type <code id="delete-workspace-slug"></code> to confirm<input id="delete-workspace-confirm" autocomplete="off"></label><button id="delete-workspace" class="btn danger" type="button">Delete workspace permanently</button></div>
         </details>
         </div>
+      <section id="imports" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="settings:files">
+        <p class="dashboard-page-intro">Choose whether you want to bring in inventory or download a copy.</p>
+        <div class="dashboard-tabbar" role="tablist" aria-label="Import or export" data-workspace-tabs="imports">
+          <button class="dashboard-tab active" role="tab" type="button" aria-selected="true" aria-controls="imports-import-panel" data-workspace-tab="import">Import a file</button>
+          <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="imports-export-panel" data-workspace-tab="export">Export inventory</button>
+        </div>
+        <div class="dashboard-import-panels">
+        <div id="imports-import-panel" class="dashboard-tab-panel" role="tabpanel" data-workspace-panel="imports:import">
+        <div class="two">
+          <div class="card form"><h2>Import inventory</h2><p class="muted">CSV, TSV and XLSX. Preview first; nothing is written until you apply it.</p><label>Saved mapping<select id="mapping-preset"><option value="">Automatic mapping</option></select></label><label>Default category<select id="import-default-category"><option value="general">General</option><option value="clothing">Clothing</option><option value="bag">Bags</option><option value="book">Book</option><option value="electronics">Electronics</option><option value="home">Home</option><option value="collectibles">Collectibles</option><option value="toys_games">Toys & games</option><option value="media">Media</option><option value="sports">Sports</option><option value="beauty">Beauty</option><option value="art_crafts">Art & crafts</option></select></label><input id="import-file" type="file" accept=".csv,.tsv,.txt,.xlsx"><label class="check"><input id="full-snapshot" type="checkbox"> Archive active items missing from this file</label><button id="preview-import" class="btn primary" type="button">Preview</button><p id="import-status" class="muted"></p></div>
+        </div>
+        <div id="mapping" class="card form hidden"><h2>Column mapping</h2><div id="mapping-grid"></div><label>Save mapping as<input id="preset-name" placeholder="Optional"></label><button id="apply-import" class="btn primary" type="button">Apply import</button></div>
+        <div id="preview" class="card hidden"></div>
+        </div>
+        <div id="imports-export-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="imports:export">
+          <div class="card form"><h2>Export inventory</h2><p class="muted">Export master inventory or one marketplace view without losing ownership of your data.</p><label>Status<select id="export-status"><option value="">All statuses</option><option value="active">Active</option><option value="sold">Sold</option><option value="archived">Archived</option></select></label><label>Marketplace<select id="export-channel"><option value="">Master inventory</option><option value="vinted">Vinted</option><option value="ebay">eBay</option><option value="etsy">Etsy</option><option value="woocommerce">WooCommerce</option><option value="shopify">Shopify</option><option value="bigcommerce">BigCommerce</option><option value="squarespace">Squarespace</option><option value="wix">Wix</option><option value="depop">Depop</option><option value="vestiaire">Vestiaire Collective</option></select></label><div class="actions"><button id="export-csv" class="btn" type="button">CSV</button><button id="export-xlsx" class="btn" type="button">Excel</button></div></div>
+        </div>
+        </div>
+      </section>
+
       </section>
     </main>
   </div>
+  <script src="/app-static/category_tables.js"></script>
+  <dialog id="reseller-dialog" aria-labelledby="reseller-dialog-title"><div class="reseller-dialog-header"><h2 id="reseller-dialog-title">Details</h2><button class="btn" type="button" data-reseller-action="close">Close</button></div><div id="reseller-dialog-body"></div><p id="reseller-dialog-error" role="alert" class="error"></p></dialog>
   <script src="/app-static/app.js"></script>
+  <script src="/app-static/reseller_tools.js"></script>
 </body>
 </html>

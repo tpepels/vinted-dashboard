@@ -12,8 +12,7 @@ const {execFileSync} = require("node:child_process");
 const root=path.join(__dirname,"..");
 const html=fs.readFileSync(path.join(root,"app/product_static/index.html"),"utf8");
 const css=fs.readFileSync(path.join(root,"app/product_static/styles.css"),"utf8");
-const app=fs.readFileSync(path.join(root,"app/product_static/app.js"),"utf8");
-assert(!app.includes("</script>"),"Unsafe inline source for browser test");
+const scripts=["category_tables.js","app.js","reseller_tools.js"];
 const bootstrap=String.raw`
   (()=>{
   window.dashboardTestErrors=[];
@@ -130,6 +129,8 @@ const browserTest=String.raw`
     document.querySelector('.nav[data-view="inventory"]').click();
     await sleep(150);
     result.initialView=document.querySelector("#inventory").classList.contains("active");
+    const navigation=Array.from(document.querySelectorAll(".nav"));
+    result.navigationIcons=navigation.length===9&&navigation.every(button=>button.querySelector("svg")&&button.getAttribute("aria-label"));
     const button=document.querySelector("#inventory-average-cost-open");
     result.clickHandler=typeof button.onclick==="function";
     button.click();
@@ -146,7 +147,9 @@ const browserTest=String.raw`
     document.querySelector('.nav[data-view="sales"]').click();
     await sleep(200);
     result.salesRevenue=document.querySelector("#sales-lifetime-metrics").textContent;
-    document.querySelector('[data-workspace-tabs="sales"] [data-workspace-tab="costs"]').click();
+    document.querySelector('.nav[data-view="finance"]').click();
+    await sleep(80);
+    document.querySelector('[data-workspace-tabs="finance"] [data-workspace-tab="costs"]').click();
     await sleep(80);
     result.backfillFormVisible=!document.querySelector("#sales-costs-panel").classList.contains("hidden");
     // No hard-coded purchase-cost preset; owner supplies the amount explicitly.
@@ -221,10 +224,20 @@ const browserTest=String.raw`
     document.body.append(out);
   });
 `;
-const resultHtml=html.replace('<link rel="stylesheet" href="/app-static/styles.css">',
-  "<style>"+css+"</style>").replace(
-  '<script src="/app-static/app.js"></script>',
-  "<script>"+bootstrap+"</script><script src=\""+pathToFileURL(path.join(root,"app/product_static/app.js")).href+"\"></script><script>"+browserTest+"</script>");
+let resultHtml=html.replace('<link rel="stylesheet" href="/app-static/styles.css">',
+  ()=>"<style>"+css+"</style>");
+for(const [index,name] of scripts.entries()){
+  const source=fs.readFileSync(path.join(root,"app/product_static",name),"utf8");
+  assert(!/<\/script/i.test(source),"Unsafe inline source for browser test: "+name);
+  const tag='<script src="/app-static/'+name+'"></script>';
+  assert(resultHtml.includes(tag),"Missing browser test asset: "+name);
+  resultHtml=resultHtml.replace(tag,()=>(
+    (index===0?"<script>"+bootstrap+"</script>":"")+
+    "<script>"+source+"</script>"+
+    (index===scripts.length-1?"<script>"+browserTest+"</script>":"")
+  ));
+}
+assert(!resultHtml.includes('<script src="/app-static/'),"Uninlined dashboard script in browser fixture");
 const tmp=fs.mkdtempSync(path.join(os.tmpdir(),"dashboard-e2e-"));
 const file=path.join(tmp,"test.html");
 try {
@@ -242,7 +255,7 @@ try {
   console.log("BROWSER_E2E_REPORT "+JSON.stringify(result));
   assert(!result.error,"Browser test failed: "+JSON.stringify(result));
   assert.deepEqual(result.errors,[],"Page had JavaScript errors: "+JSON.stringify(result.errors));
-  for(const key of ["initialView","clickHandler","formOpens","previewWorks","applyEnabled","applied","reportFailureIsolated",
+  for(const key of ["initialView","navigationIcons","clickHandler","formOpens","previewWorks","applyEnabled","applied","reportFailureIsolated",
     "backfillFormVisible","backfillPreview","backfillApplyEnabled","backfillRecorded",
     "bookQuantitySaved","manualHistoricEdit",
     "salesDashboardTabs","costCoverageRemoved","monthlyChart90","vintedDashboardVisible",

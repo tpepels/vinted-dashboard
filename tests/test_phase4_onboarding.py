@@ -352,5 +352,6 @@ def test_today_uses_vinted_behavior_thresholds_for_stale_listing(monkeypatch):
     body = response.json()
     assert body["actions"]
     assert body["actions"][0]["title"] == "Very stale listing"
-    assert body["actions"][0]["action"] == "Refresh listing"
+    # An age-only record cannot establish low engagement.
+    assert body["actions"][0]["action"] == "Review stale listing evidence"
     assert body["actions"][0]["age_days"] >= 99

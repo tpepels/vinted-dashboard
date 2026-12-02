@@ -25,6 +25,7 @@ from sqlalchemy import and_, func, select, update
 from sqlalchemy.orm import aliased, defer
 
 from app import billing, db, jobs, listing_assistant, models, publishing, stock_intake, store_stock_audit
+from app.category_fields import edit_attribute, public_table_attributes
 from app.biblio_pause import biblio_paused_until, set_biblio_pause
 from app.stock_relations import record_physical_quantity, confirm_physical_relation, is_physical, is_provisional
 from app.diagnostics import build_bundle, recent_logs, redact_text
@@ -37,7 +38,11 @@ from app.marketplace_operations import (
     queue_operation, retry_operation, serialize as serialize_marketplace_operation,
     start_inline, complete_operation, fail_operation,
 )
-from app.product_models import MarketplaceOperation, CrossChannelAction
+from app.product_models import MarketplaceOperation, CrossChannelAction, ListingIntervention
+from app.listing_performance import change_history
+from app.product_models import SellerWorkflowState
+from app.reseller_models import RestorationRecord, SourcingAssessment
+from app.seller_workflows import states_for, shipping_rows, preparation_rows, operational_tasks, visible_tasks, validate_preparation_stage
 
 from app.auth import (
     RequestContext,
@@ -150,7 +155,10 @@ from app.workspace_bootstrap import (
 )
 
 
+from app.reseller_tools import router as reseller_router, inventory_financial_fields
+
 router = APIRouter()
+router.include_router(reseller_router)
 APP_NAME = os.getenv("APP_NAME", "Reseller Dashboard").strip() or "Reseller Dashboard"
 
 
@@ -236,12 +244,18 @@ class InventoryPatchRequest(BaseModel):
     attributes: dict[str, Any] | None = None
 
 
+class InventoryFieldRequest(BaseModel):
+    field: str = Field(min_length=1, max_length=64)
+    value: str | None = Field(default=None, max_length=500)
+
+
 class ContentFieldsRequest(BaseModel):
     fields: list[str] = Field(min_length=1, max_length=2)
 
 
 class InventoryBulkRequest(BaseModel):
     item_ids: list[uuid.UUID]
+    attribute_fields: dict[str, str | None] | None = None
     category: str | None = None
     condition: str | None = None
     cost_cents: int | None = None
@@ -450,6 +464,7 @@ class SettingsRequest(BaseModel):
     name: str | None = None
     settings: dict[str, Any] | None = None
     default_listing_cost_cents: int | None = Field(default=None, ge=0, le=10_000_000)
+    bundle_discount_bps: int | None = Field(default=None,ge=0,le=10000)
     # Older clients may still submit the previous field until they refresh.
     default_book_cost_cents: int | None = Field(default=None, ge=0, le=10_000_000)
 
@@ -486,26 +501,9 @@ def _serialize_workspace(workspace: models.Workspace) -> dict[str, Any]:
     }
 
 
-def _effective_item_ask(
-    item: models.InventoryItem,
-    listings: list[models.ChannelListing] | None = None,
-) -> tuple[int | None, str | None]:
-    attributes = dict(item.attributes or {})
-    default_price = attributes.get("default_price_cents")
-    if default_price is not None:
-        return int(default_price), "default"
-
-    active_prices = [
-        int(row.price_cents)
-        for row in (listings or [])
-        if row.status == ListingStatus.ACTIVE and row.price_cents is not None
-    ]
-    if not active_prices:
-        return None, None
-    # One physical item can be listed on several channels.  Use the lowest
-    # live asking price as the conservative single-stock valuation rather than
-    # double-counting the same physical item.
-    return min(active_prices), "marketplace"
+def _effective_item_ask(item: models.InventoryItem, listings: list[models.ChannelListing] | None = None):
+    from app.reseller_economics import effective_ask
+    return effective_ask(item,listings or [])
 
 
 def _serialize_item(item: models.InventoryItem, listings: list[models.ChannelListing] | None = None) -> dict[str, Any]:
@@ -845,10 +843,9 @@ def inventory(
         for listing in listings:
             if listing.inventory_item_id:
                 by_item.setdefault(listing.inventory_item_id, []).append(listing)
-        return {
-            "items": [_serialize_item(item, by_item.get(item.id, [])) for item in items],
-            "count": len(items),
-        }
+        serialized = [_serialize_item(item, by_item.get(item.id, [])) for item in items]
+        inventory_financial_fields(session, context.workspace.id, items, serialized)
+        return {"items": serialized, "count": len(items)}
 
 
 @router.get("/api/app/listings")
@@ -963,6 +960,8 @@ def listings(
                     if listing.inventory_item_id
                     else None
                 ),
+                "table_attributes": public_table_attributes(linked_attrs),
+                "condition": linked_item.condition if linked_item else None,
                 "biblio_publishable": (
                     publishing.is_biblio_book_candidate(
                         item_by_id[listing.inventory_item_id],
@@ -1107,7 +1106,14 @@ def vinted_favourites(context: RequestContext = Depends(require_context)):
             models.ChannelAccount.workspace_id == context.workspace.id,
             models.ChannelAccount.channel == Channel.VINTED,
         ).limit(1)).scalar_one_or_none()
+        from app.workspace_ingest import classify_vinted_category
         result = [favourite_exports.serialize_favourite(row) for row in rows]
+        for row in result:
+            metadata = row.get("metadata") or {}
+            row["inventory_category"] = (
+                classify_vinted_category(metadata.get("category"))
+                or (ItemCategory.BOOK if metadata.get("isbn") or metadata.get("author") else None)
+            )
         sync = dict((account.config or {}).get("favourites_sync") or {}) if account else {}
     return {"favourites": result, "count": len(result), "sync": sync}
 
@@ -1428,6 +1434,8 @@ def create_inventory_item(
         raise HTTPException(status_code=400, detail="SKU and title are required")
     if payload.quantity < 0:
         raise HTTPException(status_code=400, detail="Quantity cannot be negative")
+    if payload.category not in KNOWN_ITEM_CATEGORIES:
+        raise HTTPException(status_code=400, detail="Unknown item category")
     with db.session_scope() as session:
         exists = session.execute(
             select(models.InventoryItem.id).where(
@@ -1449,7 +1457,7 @@ def create_inventory_item(
             location=payload.location,
             notes=payload.notes,
             status=ItemStatus.ACTIVE if payload.quantity > 0 else ItemStatus.ARCHIVED,
-            attributes=payload.attributes,
+            attributes={**payload.attributes, "category_user_selected": True},
         )
         session.add(item)
         session.flush()
@@ -1470,7 +1478,15 @@ def bulk_update_inventory(
         raise HTTPException(status_code=400, detail="Bulk edit is limited to 1000 items")
     values = payload.model_dump(exclude_unset=True)
     values.pop("item_ids", None)
-    if not values:
+    attribute_updates = values.pop("attribute_fields", None) or {}
+    if len(attribute_updates) > 20:
+        raise HTTPException(status_code=400, detail="At most 20 attribute fields per bulk edit")
+    try:
+        for field, value in attribute_updates.items():
+            edit_attribute({}, field, value)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not values and not attribute_updates:
         raise HTTPException(status_code=400, detail="Choose at least one field to update")
     if "category" in values:
         if values["category"] not in KNOWN_ITEM_CATEGORIES:
@@ -1504,10 +1520,18 @@ def bulk_update_inventory(
             for field in ("category", "condition", "cost_cents", "currency", "location", "status"):
                 if field in values:
                     setattr(item, field, values[field])
-            if "default_price_cents" in values:
+            if "default_price_cents" in values or "category" in values:
                 attributes = dict(item.attributes or {})
-                attributes["default_price_cents"] = values["default_price_cents"]
+                if "default_price_cents" in values:
+                    attributes["default_price_cents"] = values["default_price_cents"]
+                if "category" in values:
+                    attributes["category_user_selected"] = True
                 item.attributes = attributes
+            try:
+                for field, value in attribute_updates.items():
+                    item.attributes = edit_attribute(item.attributes, field, value)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         session.flush()
     return {"ok": True, "updated": len(items)}
 
@@ -1576,17 +1600,21 @@ def update_inventory_item(
         values = payload.model_dump(exclude_unset=True)
         if "quantity" in values and values["quantity"] is not None and values["quantity"] < 0:
             raise HTTPException(status_code=400, detail="Quantity cannot be negative")
+        if "category" in values and values["category"] not in KNOWN_ITEM_CATEGORIES:
+            raise HTTPException(status_code=400, detail="Unknown item category")
         if "attributes" in values and values["attributes"] is not None:
             # Internal stock relation provenance is not client-editable.
             protected = {"stock_authority", "stock_base_quantity", "relationship_confirmed_at",
                          "connector_import_placeholder", "connector_import_channel",
-                         "connector_import_external_id", "connector_import_sku"}
+                         "connector_import_external_id", "connector_import_sku", "category_user_selected"}
             values["attributes"] = {
                 **{k: v for k, v in dict(item.attributes or {}).items() if k in protected},
                 **{k: v for k, v in dict(values["attributes"]).items() if k not in protected},
             }
         for key, value in values.items():
             setattr(item, key, value)
+        if "category" in values:
+            item.attributes = {**(item.attributes or {}), "category_user_selected": True}
         if "cost_cents" in values:
             attributes = dict(item.attributes or {})
             # Editing a purchase cost is an explicit exception, never an
@@ -1609,6 +1637,41 @@ def update_inventory_item(
         ).scalars().all()
         result = _serialize_item(item, listings)
     return {"ok": True, "item": result}
+
+
+@router.patch("/api/app/inventory/{item_id}/field")
+def update_inventory_field(
+    item_id: uuid.UUID,
+    payload: InventoryFieldRequest,
+    context: RequestContext = Depends(require_write_context),
+):
+    with db.session_scope() as session:
+        item = session.execute(
+            select(models.InventoryItem).where(
+                models.InventoryItem.id == item_id,
+                models.InventoryItem.workspace_id == context.workspace.id,
+            ).with_for_update()
+        ).scalar_one_or_none()
+        if item is None:
+            raise HTTPException(status_code=404, detail="Inventory item not found")
+        try:
+            if payload.field in {"condition", "location"}:
+                value = (payload.value or "").strip() or None
+                limit = 100 if payload.field == "condition" else 200
+                if value and len(value) > limit:
+                    raise ValueError(f"{payload.field.title()} is limited to {limit} characters")
+                setattr(item, payload.field, value)
+            elif payload.field == "title":
+                title = (payload.value or "").strip()
+                if not title:
+                    raise ValueError("Title cannot be empty")
+                item.title = title
+            else:
+                item.attributes = edit_attribute(item.attributes, payload.field, payload.value)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        session.flush()
+    return {"ok": True}
 
 
 def _cross_list_destination_status(
@@ -4419,18 +4482,17 @@ def today(context: RequestContext = Depends(require_context)):
             now=now,
             listing_limit=None,
         )
-        segment_actions = {
-            "low_interest_stale": ("Refresh listing", 80),
-            "high_interest_stale": ("Review price", 75),
-        }
         actions: list[dict[str, Any]] = []
         work_queue: list[dict[str, Any]] = []
 
         for row in behavior.get("listings") or []:
-            suggestion = segment_actions.get(row.get("segment"))
-            if suggestion is None:
+            recommendation = row.get("recommendation") or {}
+            if recommendation.get("priority", 0):
+                label, priority = recommendation["label"], recommendation["priority"]
+            elif recommendation.get("kind") == "insufficient" and row.get("age_days") is not None and row["age_days"] >= settings["very_stale_days"]:
+                label, priority = "Review stale listing evidence", 50
+            else:
                 continue
-            label, priority = suggestion
             action = {
                 "listing_id": row["listing_id"],
                 "item_id": row.get("item_id"),
@@ -4445,7 +4507,9 @@ def today(context: RequestContext = Depends(require_context)):
                 "url": row.get("url"),
             }
             actions.append(action)
-            detail_parts = [f'{row["age_days"]} days online']
+            detail_parts = [recommendation.get("reason", "Review listing")]
+            if row["age_days"] is not None:
+                detail_parts.append(f'{row["age_days"]} days online')
             if row.get("favourites") is not None:
                 detail_parts.append(f'{row["favourites"]} favourites')
             if row.get("views_gain_7d"):
@@ -4458,12 +4522,13 @@ def today(context: RequestContext = Depends(require_context)):
                     "title": row["title"],
                     "label": label,
                     "detail": " · ".join(detail_parts),
-                    "view": "listings",
+                    "view": "analytics",
+                    "listing_id": row["listing_id"],
                     "url": row.get("url"),
                 }
             )
 
-        actions.sort(key=lambda row: (-row["priority"], -row["age_days"]))
+        actions.sort(key=lambda row: (-row["priority"], -(row["age_days"] or 0)))
 
         cross_channel_actions = serialize_actions(session, context.workspace.id, limit=50)
         stock_attention = [
@@ -4507,30 +4572,23 @@ def today(context: RequestContext = Depends(require_context)):
         # recurring Today task demanding costs for every new stock item.
         cost_matches = purchase_cost_suggestions(session, context.workspace.id)
 
-        recent_open_sales = session.execute(
-            select(models.Sale)
-            .where(
-                models.Sale.workspace_id == context.workspace.id,
-                models.Sale.direction == "sell",
-                models.Sale.occurred_at >= now - timedelta(days=30),
-            )
-            .order_by(models.Sale.occurred_at.desc())
-            .limit(100)
-        ).scalars().all()
-        open_sales = [
-            row for row in recent_open_sales
-            if sale_counts_as_sold(row) and not row.is_closed
-        ]
-        if open_sales:
-            count = len(open_sales)
+        workflow_states = states_for(session, context.workspace.id)
+        open_sales = shipping_rows(session, context.workspace.id, workflow_states)
+        prep = preparation_rows(session, context.workspace.id, workflow_states)
+        work_queue.extend(operational_tasks(session, context.workspace.id, workflow_states, open_sales, prep, now))
+        status_only = [row for row in open_sales if row["stage"] == "dispatched" or row["remote_sent"]]
+        # The aggregate is a navigation shortcut; individual unshipped orders
+        # are represented exactly once as actionable shipping tasks.
+        if status_only:
+            count = len(status_only)
             work_queue.append(
                 {
                     "id": "sales:open",
                     "kind": "open_sales",
                     "priority": 100,
-                    "title": f'{count} sold order' + ("" if count == 1 else "s") + " still open",
+                    "title": f'{count} dispatched order' + ("" if count == 1 else "s") + " still open",
                     "label": "Check order status",
-                    "detail": "Review payment, shipment or transaction status.",
+                    "detail": "Review marketplace delivery or transaction status.",
                     "view": "sales",
                 }
             )
@@ -4560,6 +4618,7 @@ def today(context: RequestContext = Depends(require_context)):
                 }
             )
 
+        work_queue = visible_tasks(work_queue, workflow_states, now)
         work_queue.sort(key=lambda row: (-int(row["priority"]), str(row["title"]).casefold()))
 
     return {
@@ -4570,9 +4629,133 @@ def today(context: RequestContext = Depends(require_context)):
         "unlinked_sell_count": sale_reconciliation["review_count"],
         "purchase_cost_suggestion_count": cost_matches["count"],
         "open_sell_order_count": len(open_sales),
-        "work_queue": work_queue[:75],
+        "work_queue": work_queue,
         "work_queue_count": len(work_queue),
     }
+
+
+class WorkflowInput(BaseModel):
+    stage: str | None = None
+    note: str | None = Field(default=None, max_length=1000)
+    deadline: str | None = Field(default=None, max_length=10)
+    carrier: str | None = Field(default=None, max_length=100)
+    tracking: str | None = Field(default=None, max_length=200)
+    days: int = Field(default=1, ge=0, le=30)
+    confirm: bool = False
+
+
+@router.get("/api/app/workflows")
+def seller_workflows(include_closed: bool=False, context: RequestContext = Depends(require_context)):
+    with db.session_scope() as session:
+        states = states_for(session, context.workspace.id)
+        return {"shipping": shipping_rows(session, context.workspace.id, states, include_closed=include_closed),
+                "preparation": preparation_rows(session, context.workspace.id, states)}
+
+
+def _apply_workflow(session,workspace_id,kind,target,payload,now):
+    if kind in {"shipping", "prep"}:
+        try:
+            identity = uuid.UUID(target)
+        except ValueError:
+            raise HTTPException(422, "Invalid task identity")
+        states = states_for(session, workspace_id)
+        if kind == "shipping":
+            rows = shipping_rows(session, workspace_id, states)
+            valid = {"pending", "packed", "dispatched"}
+            if payload.stage == "dispatched" and not payload.confirm:
+                raise HTTPException(422, "Confirm physical dispatch first")
+            if payload.deadline:
+                try:
+                    parsed = datetime.strptime(payload.deadline, "%Y-%m-%d")
+                    if parsed.strftime("%Y-%m-%d") != payload.deadline:
+                        raise ValueError()
+                except ValueError:
+                    raise HTTPException(422, "Invalid shipping deadline")
+        else:
+            rows = preparation_rows(session, workspace_id, states)
+            valid = {"inspect", "restore", "photograph", "ready"}
+        row = next((r for r in rows if r["id"] == str(identity)), None)
+        if row is None:
+            raise HTTPException(404, "Task is no longer available")
+        if payload.stage not in valid:
+            raise HTTPException(422, "Invalid workflow stage")
+        if kind == "prep" and payload.stage == "restore" and row["category"] != "bag":
+            raise HTTPException(422, "Restoration stage is for bags")
+        if kind == "prep" and row["category"] == "bag":
+            repair = session.execute(select(RestorationRecord).where(
+                RestorationRecord.workspace_id == workspace_id, RestorationRecord.item_id == identity)).scalar_one_or_none()
+            try:
+                validate_preparation_stage(payload.stage, (repair.data if repair else {}).get("tasks", []))
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+        if kind=="shipping" and payload.stage=="packed" and not row["ready"] and not payload.confirm:
+            raise HTTPException(422,"Confirm payment and shipping requirements before packing")
+        if kind == "shipping" and row["remote_sent"] and payload.stage != "dispatched":
+            raise HTTPException(409, "Marketplace already reports shipment")
+        key = kind + ":" + str(identity)
+        data = {**(states.get(key) or {}),"stage":payload.stage}
+        for field in ("note","deadline","carrier","tracking"):
+            if field in payload.model_fields_set and (field=="note" or kind=="shipping"):
+                data[field]=getattr(payload,field) or None
+    elif kind in {"snooze","dismiss"}:
+        prefix, _, identity = target.partition(":")
+        if prefix not in {"listing", "prep", "drop", "source"} or len(target) > 190:
+            raise HTTPException(422, "Task cannot be snoozed")
+        try:
+            ident = uuid.UUID(identity.split(":", 1)[0])
+        except ValueError:
+            raise HTTPException(422, "Invalid task identity")
+        model = {"listing":models.ChannelListing, "prep":models.InventoryItem, "drop":models.VintedFavourite, "source":SourcingAssessment}[prefix]
+        obj = session.get(model, ident)
+        if obj is None or obj.workspace_id != workspace_id or (prefix=="source" and obj.kind!="source"):
+            raise HTTPException(404, "Task not found")
+        if kind=="dismiss" and prefix!="drop":
+            raise HTTPException(422,"Only a specific price-drop event can be dismissed")
+        key = kind + ":" + target
+        data = {"until": (now + timedelta(days=payload.days)).isoformat()} if kind=="snooze" else {"dismissed_at":now.isoformat()}
+    else:
+        raise HTTPException(422, "Unknown workflow")
+    record = session.get(SellerWorkflowState, (workspace_id, key))
+    if record is None:
+        record = SellerWorkflowState(workspace_id=workspace_id, task_key=key)
+        session.add(record)
+    record.data = data
+    record.updated_at = now
+    return {"saved": True, "data": data}
+
+
+
+def _lock_workflow_workspace(session,workspace_id):
+    session.execute(update(models.Workspace).where(models.Workspace.id == workspace_id)
+                    .values(updated_at=models.Workspace.updated_at))
+
+
+class WorkflowBatchInput(BaseModel):
+    ids: list[uuid.UUID] = Field(min_length=1,max_length=100)
+    stage: str
+    confirm: bool = False
+
+
+@router.post("/api/app/workflows/shipping/batch")
+def batch_shipping(payload: WorkflowBatchInput, context: RequestContext=Depends(require_write_context)):
+    if len(set(payload.ids))!=len(payload.ids):
+        raise HTTPException(422,"Duplicate order selected")
+    with db.session_scope() as session:
+        ws=context.workspace.id
+        _lock_workflow_workspace(session,ws)
+        now=datetime.now(timezone.utc)
+        for identity in payload.ids:
+            _apply_workflow(session,ws,"shipping",str(identity),WorkflowInput(stage=payload.stage,confirm=payload.confirm),now)
+        return {"updated":len(payload.ids)}
+
+
+@router.put("/api/app/workflows/{kind}/{target:path}")
+def update_seller_workflow(kind: str, target: str, payload: WorkflowInput,
+                           context: RequestContext = Depends(require_write_context)):
+    with db.session_scope() as session:
+        ws=context.workspace.id
+        _lock_workflow_workspace(session,ws)
+        return _apply_workflow(session,ws,kind,target,payload,datetime.now(timezone.utc))
 
 
 @router.get("/api/app/cross-channel-actions")
@@ -4816,6 +4999,8 @@ def sales(context: RequestContext = Depends(require_context)):
                 "external_order_id": row.external_order_id,
                 "inventory_item_id": str(row.inventory_item_id) if row.inventory_item_id else None,
                 "direction": row.direction,
+                "inventory_category": items[row.inventory_item_id].category if row.inventory_item_id in items else None,
+                "table_attributes": public_table_attributes(items[row.inventory_item_id].attributes) if row.inventory_item_id in items else {},
                 "counts_as_sold": sale_counts_as_sold(row),
                 "title": row.title,
                 "counterparty": row.counterparty,
@@ -5313,6 +5498,16 @@ def listing_history(
             )
             .order_by(models.ListingSnapshot.captured_at)
         ).scalars().all()
+        prior = session.execute(select(models.ListingSnapshot).where(
+            models.ListingSnapshot.channel_listing_id == listing.id,
+            models.ListingSnapshot.captured_at < since,
+        ).order_by(models.ListingSnapshot.captured_at.desc()).limit(1)).scalar_one_or_none()
+        manual = session.execute(select(ListingIntervention).where(
+            ListingIntervention.workspace_id == context.workspace.id,
+            ListingIntervention.listing_id == listing.id,
+            ListingIntervention.happened_at >= since,
+        )).scalars().all()
+        changes = change_history(([prior] if prior else []) + rows, manual, since)
     return {
         "listing": {
             "id": str(listing.id),
@@ -5320,7 +5515,9 @@ def listing_history(
             "channel": listing.channel,
             "url": listing.url,
             "status": listing.status,
+            "currency": listing.currency,
         },
+        "changes": changes,
         "history": [
             {
                 "captured_at": row.captured_at.isoformat(),
@@ -5332,6 +5529,34 @@ def listing_history(
             for row in rows
         ],
     }
+
+
+class ListingInterventionInput(BaseModel):
+    kind: str
+    happened_at: datetime | None = None
+    note: str | None = Field(default=None, max_length=1000)
+    price_cents: StrictInt | None = Field(default=None, ge=0, le=100000000)
+
+
+@router.post("/api/app/listings/{listing_id}/interventions")
+def record_listing_intervention(listing_id: uuid.UUID, payload: ListingInterventionInput,
+                                context: RequestContext = Depends(require_write_context)):
+    if payload.kind not in {"price", "title", "description", "photos", "offer", "relist"}:
+        raise HTTPException(422, "Unknown intervention kind")
+    now = datetime.now(timezone.utc)
+    at = payload.happened_at or now
+    if at.tzinfo is None or at > now or at < now - timedelta(days=730):
+        raise HTTPException(422, "Use a timezone-aware past date within two years")
+    with db.session_scope() as session:
+        listing = session.get(models.ChannelListing, listing_id)
+        if listing is None or listing.workspace_id != context.workspace.id:
+            raise HTTPException(404, "Listing not found")
+        event = ListingIntervention(workspace_id=context.workspace.id, listing_id=listing_id,
+                                    kind=payload.kind, happened_at=at, note=payload.note,
+                                    price_cents=payload.price_cents)
+        session.add(event)
+        session.flush()
+        return {"id": str(event.id)}
 
 
 @router.post("/api/app/import/preview")
@@ -7411,6 +7636,8 @@ def update_settings(
             workspace.name = payload.name.strip()[:200]
         if payload.settings is not None:
             workspace.settings = payload.settings
+        if "bundle_discount_bps" in payload.model_fields_set:
+            workspace.settings={**(workspace.settings or {}),"bundle_discount_bps":payload.bundle_discount_bps or 0}
         if {"default_listing_cost_cents", "default_book_cost_cents"} & payload.model_fields_set:
             prefs = dict(workspace.settings or {})
             # Migrate existing stored book-setting values whenever the user saves.

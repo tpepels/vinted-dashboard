@@ -54,6 +54,7 @@ class ItemCategory:
 
     BOOK = "book"
     CLOTHING = "clothing"
+    BAG = "bag"
     ELECTRONICS = "electronics"
     HOME = "home"
     COLLECTIBLES = "collectibles"
@@ -68,6 +69,7 @@ class ItemCategory:
 KNOWN_ITEM_CATEGORIES = (
     ItemCategory.BOOK,
     ItemCategory.CLOTHING,
+    ItemCategory.BAG,
     ItemCategory.ELECTRONICS,
     ItemCategory.HOME,
     ItemCategory.COLLECTIBLES,

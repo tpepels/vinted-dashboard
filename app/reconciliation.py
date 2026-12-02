@@ -273,6 +273,15 @@ def merge_inventory_items(
             raise ValueError("Source inventory item not found")
         sources.append(source)
 
+    # A stock merge must not orphan restoration, expense or sourcing records.
+    from app.product_models import SellerWorkflowState
+    from app.reseller_repository import records as domain_records
+    from app.reseller_models import SourcingAssessment
+    repairs = domain_records(session,workspace_id,["restoration"],[target.id,*source_ids])
+    if len(repairs) > 1:
+        raise ValueError("Both stock records have restoration histories; resolve them before merging")
+    if repairs and target.category != "bag":
+        raise ValueError("Choose a bag as the merge target to preserve its restoration history")
     conflicts: set[str] = set()
     moved_listings = 0
     moved_sales = 0
@@ -314,6 +323,30 @@ def merge_inventory_items(
                 "connector_import_external_id", "connector_import_sku"):
         attrs.pop(key, None)
     target.attributes = attrs
+
+    # Preserve reseller records and local preparation state.
+    for record in domain_records(session,workspace_id,["expense","restoration","photo"],source_ids):
+        if record.kind == "expense" and record.data.get("scope") not in {"item", "acquisition"}:
+            continue
+        record.subject_id = target.id
+        if record.kind == "expense":
+            record.data = {**record.data, "subject_id": str(target.id)}
+    for record in session.execute(select(SourcingAssessment).where(
+        SourcingAssessment.workspace_id == workspace_id, SourcingAssessment.inventory_id.in_(source_ids),
+    )).scalars():
+        record.inventory_id=target.id
+    target_state = session.get(SellerWorkflowState, (workspace_id, "prep:" + str(target.id)))
+    for source in sources:
+        old = session.get(SellerWorkflowState, (workspace_id, "prep:" + str(source.id)))
+        if old is not None:
+            if target_state is None:
+                target_state = SellerWorkflowState(
+                    workspace_id=workspace_id, task_key="prep:" + str(target.id), data=dict(old.data)
+                )
+                session.add(target_state)
+            elif target_state.data != old.data:
+                conflicts.add("preparation")
+            session.delete(old)
 
     # Preserve pending action references when their previous master is merged.
     from app.product_models import CrossChannelAction

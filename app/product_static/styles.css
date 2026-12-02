@@ -2430,3 +2430,76 @@ main > header .eyebrow{color:#436e65}
 #connector-detail .bridge-update-auto.hidden,#connector-detail .bridge-update-setup.hidden{display:none}
 
 .vestiaire-photos{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}.vestiaire-photos img{width:80px;height:80px;object-fit:contain;background:#f2f4f3;border-radius:4px}.vestiaire-photos p{flex-basis:100%}#vestiaire-review{display:grid;gap:12px}#vestiaire-review.hidden{display:none}
+
+/* Category-aware tables retain the existing responsive and resize behaviour. */
+.category-table-settings{margin:0 0 12px;padding:12px}
+.category-table-settings summary{cursor:pointer;font-weight:600}
+.category-view-toolbar{margin:12px 0;flex-wrap:wrap}
+.category-column-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:6px;margin:12px 0}
+.category-column-option{display:flex;align-items:center;gap:4px;min-width:0}
+.category-column-option label{display:flex;flex-direction:row;align-items:center;gap:8px;flex:1;min-width:0}
+.category-column-option .btn{min-width:32px;padding:4px 8px}
+.stock-field-edit{font:inherit;color:inherit;text-align:left;background:transparent;border:0;border-bottom:1px dashed currentColor;cursor:pointer;max-width:100%;overflow-wrap:anywhere;padding:2px 0}
+.stock-inline-editor{display:flex;flex-wrap:wrap;gap:4px}
+.stock-inline-editor input{min-width:0;width:100%}
+.stock-inline-editor .btn{padding:4px 6px}
+
+/* Task cards remain usable on touch screens without horizontal table scrolling. */
+.workflow-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:12px;margin-top:12px}.workflow-card{padding:14px;border:1px solid var(--line);border-radius:11px;min-width:0;scroll-margin-top:16px;overflow-wrap:anywhere}.workflow-card h3{margin:0 0 5px}.workflow-card p{margin:5px 0}.workflow-shortcuts{display:flex;flex-wrap:wrap;gap:8px}.workflow-card label{margin:7px 0}.workflow-card .form-grid{grid-template-columns:repeat(2,minmax(0,1fr))}@media(max-width:700px){.workflow-card .form-grid{grid-template-columns:1fr}.workflow-card input,.workflow-card select,.workflow-card button,.workflow-shortcuts .btn,.today-work .btn{min-height:44px;font-size:14px}.workflow-shortcuts{width:100%;display:grid;grid-template-columns:1fr 1fr}.today-work .inline-head{flex-wrap:wrap}.workflow-card input,.workflow-card select{font-size:16px}}
+
+/* Compact header. The mobile menu overlays content instead of resizing the grid. */
+@media(max-width:900px){
+  .shell,.shell.sidebar-collapsed{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);align-content:start}
+  .shell #app-sidebar,.shell.sidebar-collapsed #app-sidebar{position:relative;z-index:40;align-self:start;height:auto;min-height:0;padding:7px 12px;overflow:visible}
+  .shell #app-sidebar .sidebar-top{height:36px;margin:0;gap:8px;align-items:center}
+  .shell #app-sidebar .brand{padding:0 3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .shell #app-sidebar .brand strong{font-size:15px;overflow:hidden;text-overflow:ellipsis}
+  .shell #app-sidebar .brand small{display:none}
+  .shell #app-sidebar .sidebar-toggle{width:36px;height:36px;flex-basis:36px}
+  .shell #app-sidebar #workspace-navigation{position:absolute;top:100%;left:0;right:0;margin:0;padding:10px 12px;max-height:min(65dvh,460px);overflow-y:auto;background:var(--layout-sidebar);box-shadow:0 12px 24px #0003;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .shell #app-sidebar #workspace-navigation .nav-group-connectors{display:none}
+  .shell #app-sidebar #workspace-navigation .nav{min-height:40px;padding:8px}
+  .shell.sidebar-collapsed #app-sidebar #workspace-navigation{display:none}
+  .shell main{padding:12px 12px 48px;min-height:0}
+  .shell main>header{display:flex;flex-direction:row;align-items:center;gap:8px;padding:9px 13px;margin:0 0 12px;border-radius:10px;min-height:0}
+  .shell main>header .eyebrow{display:none}
+  .shell main>header h1{font-size:22px;line-height:1.2}
+  .shell .dashboard-tabbar{flex-wrap:nowrap;overflow-x:auto;overscroll-behavior-x:contain;max-width:100%}
+  .shell .dashboard-tabbar .dashboard-tab{flex:0 0 auto;white-space:nowrap}
+}
+
+/* Contextual tools use one accessible dialog and compact report sections. */
+#reseller-dialog{width:min(920px,calc(100vw - 28px));max-height:90dvh;padding:0;border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--ink);box-shadow:0 12px 60px #0004;overflow:auto}
+#reseller-dialog::backdrop{background:#15292580}
+.reseller-dialog-header{position:sticky;top:0;z-index:4;display:flex;justify-content:space-between;align-items:center;gap:12px;background:var(--card);padding:14px 18px;border-bottom:1px solid var(--line)}
+.reseller-dialog-header h2{margin:0;font-size:19px;overflow-wrap:anywhere}
+#reseller-dialog-body{padding:16px 18px;min-width:0}
+#reseller-dialog-error{position:sticky;bottom:0;background:var(--card);padding:0 18px;margin:0}
+#reseller-dialog-error:not(:empty){padding:12px 18px;border-top:1px solid var(--line)}
+.reseller-form{margin:12px 0}.reseller-form h3{margin:12px 0 6px}
+.reseller-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:8px;margin:12px 0}
+.reseller-summary>div{border:1px solid var(--line);border-radius:9px;padding:10px;display:grid;gap:4px;min-width:0}
+.reseller-summary span{font-size:11px;color:var(--muted)}.reseller-summary strong{font-size:17px;overflow-wrap:anywhere}
+.reseller-disclosure{padding:12px;border:1px solid var(--line);border-radius:9px;margin:10px 0;background:var(--card)}
+.reseller-disclosure summary{cursor:pointer;font-weight:650}.reseller-disclosure[open]>summary{margin-bottom:10px}
+.reseller-source-evidence{display:flex;gap:10px;align-items:center;margin:10px 0}.reseller-source-evidence img{width:65px;height:80px;object-fit:cover;border-radius:6px}
+.comparable-row,.repair-task{padding:10px 0;border-bottom:1px solid var(--line)}
+.reseller-photo-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:9px}.reseller-photo-grid figure{margin:0}.reseller-photo-grid img{width:100%;height:130px;object-fit:cover;border-radius:6px}.reseller-photo-grid figcaption{font-size:11px}
+.reseller-finance-card{padding:14px;margin:10px 0}.reseller-finance-card h3{margin:0 0 8px}
+.duplicate-member{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:3px 0}
+#reseller-dialog .table-wrap table,#finance-report .table-wrap table{min-width:540px}
+#reseller-dialog input[name="qty"]{width:85px}
+@media(max-width:600px){#reseller-dialog{width:calc(100vw - 12px);max-height:96dvh}#reseller-dialog-body{padding:12px}#reseller-dialog .form-grid{grid-template-columns:1fr 1fr}#reseller-dialog input,#reseller-dialog select,#reseller-dialog textarea{font-size:16px;min-height:42px;width:100%}#reseller-dialog .btn{min-height:40px}#reseller-dialog .reseller-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* Consistent outline navigation icons and a compact short-screen layout. */
+#workspace-navigation .nav-short{display:flex;flex:0 0 24px;width:24px;height:24px;background:transparent;color:inherit}
+#workspace-navigation .nav-short svg{width:20px;height:20px}
+.shell.sidebar-collapsed #workspace-navigation .nav-short{background:transparent}
+.shell aside #workspace-navigation .nav-short{display:flex}
+#workspace-navigation .nav-text{line-height:1.2}
+@media(max-height:760px){.shell aside{padding-top:10px;padding-bottom:10px}.sidebar-top{margin-bottom:8px}.shell aside #workspace-navigation .nav{min-height:36px;padding:7px 10px}.shell .nav-group+.nav-group{margin-top:5px;padding-top:5px}main>header{padding:10px 15px;margin-bottom:12px}main>header .eyebrow{display:none}.dashboard-page-intro{margin:4px 0 10px}}
+@media(max-width:900px){.shell aside #workspace-navigation .nav-short{display:flex}.shell #app-sidebar #workspace-navigation{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:480px){#reseller-dialog .form-grid{grid-template-columns:minmax(0,1fr)}}
+
+/* Compact fulfilment queue. Full shipping fields are disclosed per order. */
+.shipping-rows{display:grid;gap:8px}.shipping-row{border:1px solid var(--border);border-radius:8px;padding:10px}.shipping-row-summary{display:grid;grid-template-columns:24px minmax(120px,2fr) minmax(70px,1fr) minmax(80px,1fr) auto auto;gap:10px;align-items:center}.shipping-row-summary>.shipping-title:first-child{grid-column:2}.shipping-title{display:grid;gap:3px;min-width:0}.shipping-title strong{overflow-wrap:anywhere}.shipping-row details{margin-top:8px}.shipping-row details>summary{cursor:pointer;color:var(--muted);font-size:.86rem}.shipping-row .workflow-card{margin-top:10px;box-shadow:none}.shipping-row .shipping-select{width:18px;height:18px}.shipping-row .sub{font-size:.8rem;color:var(--muted)}@media(max-width:600px){.shipping-row-summary{grid-template-columns:22px minmax(0,1fr) auto;gap:6px}.shipping-row-summary>.shipping-title{grid-column:2/4}.shipping-row-summary>span{font-size:.8rem}.shipping-row-summary>.btn{grid-column:2/4;justify-self:start}}

@@ -1,0 +1,363 @@
+/* One contextual workspace dialog; no extra top-level navigation. */
+globalThis.ResellerTools = (() => {
+  "use strict";
+  const dialog=document.getElementById("reseller-dialog"), body=document.getElementById("reseller-dialog-body"),
+    error=document.getElementById("reseller-dialog-error");
+  const prefix="/api/app/reseller";
+  let token=0, financeSeq=0, sourceSeq=0, modelSeq=0, financeData=null, reportLoaded=false, context=null;
+  const dirty=new Set();
+  function resetSession(){
+    token++; financeSeq++; sourceSeq++; modelSeq++; dirty.clear(); financeData=null; catalogData=null; reportLoaded=false; context=null;
+    clearTimeout(calcTimer); calculationSeq++;
+    body.replaceChildren(); error.textContent="";
+    document.getElementById("finance-report").replaceChildren();
+    document.getElementById("sourcing-shortlist-content").replaceChildren();
+    document.getElementById("sourcing-models-content").replaceChildren();
+    if(dialog.open)dialog.close();
+  }
+  const todayDate=()=>new Date().toISOString().slice(0,10);
+  const post=(path,data,method="POST")=>api(prefix+path,{method,body:JSON.stringify(data)});
+  const del=id=>api(prefix+"/records/"+encodeURIComponent(id),{method:"DELETE"});
+  const attr=value=>esc(value??"");
+  const label=(title,html)=>'<label>'+esc(title)+html+'</label>';
+  const grid=html=>'<div class="form-grid">'+html+'</div>';
+  const actions=html=>'<div class="actions">'+html+'</div>';
+  const btn=(title,action,id="",primary=false)=>'<button type="button" class="btn'+(primary?' primary':'')+'" data-reseller-action="'+attr(action)+'" data-id="'+attr(id)+'">'+esc(title)+'</button>';
+  const submit=title=>'<button class="btn primary" type="submit">'+esc(title)+'</button>';
+  const field=(title,name,value="",type="text",extra="")=>label(title,'<input name="'+attr(name)+'" type="'+type+'" value="'+attr(value)+'" '+extra+'>');
+  const area=(title,name,value="")=>label(title,'<textarea name="'+attr(name)+'" maxlength="1000" rows="2">'+esc(value??"")+'</textarea>');
+  const opt=(value,title,current)=>'<option value="'+attr(value)+'"'+(String(current??"")===String(value)?' selected':'')+'>'+esc(title)+'</option>';
+  const select=(title,name,values,current)=>label(title,'<select name="'+name+'">'+values.map(v=>opt(Array.isArray(v)?v[0]:v,Array.isArray(v)?v[1]:v,current)).join("")+'</select>');
+  const checkbox=(title,name,checked)=>'<label class="check"><input type="checkbox" name="'+name+'"'+(checked?' checked':'')+'> '+esc(title)+'</label>';
+  const cashInput=(title,name,cents=null,required=false)=>field(title,name,cents==null?"":(cents/100).toFixed(2),"number",'min="0" max="1000000" step="0.01" inputmode="decimal"'+(required?' required':''));
+  const pct=(title,name,bps=0)=>field(title,name,bps/100,"number",'min="0" max="'+(name==="discount_bps"?"100":name==="target_roi_bps"?"1000":"99")+'" step="0.01"');
+  const count=(title,name,value="",max=100000)=>field(title,name,value,"number",'min="0" max="'+max+'" step="1"');
+  const cents=(values,key,nullable=false)=>{const v=values.get(key);return (v==null||v==="")&&nullable?null:Math.round(Number(v||0)*100);};
+  const get=(values,key)=>String(values.get(key)||"").trim();
+  const checked=(values,key)=>values.has(key);
+  const currency=values=>get(values,"currency").toUpperCase()||"EUR";
+  const table=(headers,rows)=>rows.length?'<div class="table-wrap"><table><thead><tr>'+headers.map(t=>'<th>'+esc(t)+'</th>').join("")+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(c=>'<td>'+c+'</td>').join("")+'</tr>').join("")+'</tbody></table></div>':'<p class="muted">No records.</p>';
+  const showMoney=(n,c)=>n==null?"—":money(n,c);
+  const summary=(pairs)=>'<div class="reseller-summary">'+pairs.map(([label,value])=>'<div><span>'+esc(label)+'</span><strong>'+esc(value)+'</strong></div>').join("")+'</div>';
+  const title=(text)=>'<h3>'+esc(text)+'</h3>';
+  const form=(kind,html)=>'<form class="reseller-form form" data-reseller-form="'+kind+'">'+html+'</form>';
+  const disclosure=(heading,content,open=false)=>'<details class="reseller-disclosure"'+(open?' open':'')+'><summary>'+esc(heading)+'</summary>'+content+'</details>';
+  const safeLink=(url,name)=>{try{const u=new URL(url);return ["https:","http:"].includes(u.protocol)?'<a href="'+attr(u.href)+'" target="_blank" rel="noreferrer">'+esc(name)+'</a>':"";}catch{return "";}};
+  const categories=[["bag","Bag"],["book","Book"],["clothing","Clothing"],["general","General"],["electronics","Electronics"],["home","Home"],["collectibles","Collectibles"],["toys_games","Toys & games"],["media","Media"],["sports","Sports"],["beauty","Beauty"],["art_crafts","Art & crafts"]];
+  const difficulty=[["unknown","Unknown"],["easy","Easy"],["moderate","Moderate"],["difficult","Difficult"],["specialist","Specialist"]];
+  const authentication=[["unknown","Unknown"],["review","Needs verification"],["verified","Verified"],["suspect","Suspect"]];
+  const stageOptions=[["inspect","Inspection"],["restore","Restoration"],["photograph","Photography"],["ready","Ready to list"]];
+  function open(heading) {
+    dirty.clear();token++; context=null;error.textContent="";body.innerHTML='<p class="muted">Loading…</p>';
+    document.getElementById("reseller-dialog-title").textContent=heading;
+    if(!dialog.open){if(typeof dialog.showModal==="function")dialog.showModal();else dialog.setAttribute("open","");}
+    body.scrollTop=0;return token;
+  }
+  function show(t,html,ctx=null){if(t!==token||!dialog.open)return;body.innerHTML=html;context=ctx;error.textContent="";}
+  function close(){dirty.clear();token++;context=null;if(dialog.open)dialog.close();}
+  dialog.addEventListener("close",()=>{if(!dialog.open){dirty.clear();token++;context=null;}});
+  dialog.addEventListener("cancel",e=>{if(dirty.size&&!window.confirm("Discard unsaved changes?"))e.preventDefault();});
+  function setError(e){if(dialog.open)error.textContent=e.message||String(e);else flash(e.message||String(e),true);}
+  const moneyFields=[
+    ["Purchase price","purchase_cents"],["Inbound shipping","purchase_shipping_cents"],["Buyer protection","buyer_protection_cents"],
+    ["Restoration","restoration_cents"],["Authentication","authentication_cents"],["Packaging","packaging_cents"],["Outbound shipping","seller_shipping_cents"],["Fixed selling fee","fixed_fee_cents"],["Expected selling price","sale_cents"],["Target profit","target_profit_cents"]
+  ];
+  function dealInputs(d){
+    return grid(cashInput("Purchase price","purchase_cents",d.purchase_cents,true)+cashInput("Expected selling price","sale_cents",d.sale_cents,true)+
+      cashInput("Target profit","target_profit_cents",d.target_profit_cents)+pct("Selling fee (%)","fee_bps",d.fee_bps||0)+field("Currency","currency",d.currency||"EUR","text",'maxlength="3" required')+
+      pct("Target ROI (%)","target_roi_bps",d.target_roi_bps||0))
+      +disclosure("Shipping, repairs and other costs",grid(moneyFields.filter(([_,k])=>!["purchase_cents","sale_cents","target_profit_cents"].includes(k)).map(([l,k])=>cashInput(l,k,d[k])).join("")+count("Working minutes","labour_minutes",d.labour_minutes||0)),true);
+  }
+  function readDeal(v){return {...Object.fromEntries(moneyFields.map(([_,k])=>[k,cents(v,k)])),currency:currency(v),fee_bps:cents(v,"fee_bps"),target_roi_bps:cents(v,"target_roi_bps"),labour_minutes:Number(v.get("labour_minutes")||0)};}
+  function resultHtml(data,c){return summary([["Investment",showMoney(data.investment_cents,c)],["Selling fees",showMoney(data.fee_cents,c)],["Estimated profit",showMoney(data.profit_cents,c)],["ROI",data.roi_pct==null?"—":data.roi_pct+"%"],["Break-even price",showMoney(data.break_even_cents,c)],["Maximum purchase",data.max_purchase_cents==null?"Target not feasible":showMoney(data.max_purchase_cents,c)],["Profit per hour",showMoney(data.profit_per_hour_cents,c)]])}
+  let calculationSeq=0,calcTimer;
+  // Integer-cent preview, with the backend still authoritative on save.
+  function previewDeal(v){
+    const fee=(price,rate)=>Math.floor((price*rate+5000)/10000);
+    const additional=moneyFields.filter(([_,k])=>!["purchase_cents","sale_cents","target_profit_cents"].includes(k)).reduce((sum,[_,k])=>sum+v[k],0);
+    const investment=v.purchase_cents+additional,fees=fee(v.sale_cents,v.fee_bps),available=v.sale_cents-fees,profit=available-investment;
+    const max=Math.min(available-v.target_profit_cents,Math.floor(available*10000/(10000+v.target_roi_bps)))-additional;
+    let breakEven=Math.ceil(investment*10000/(10000-v.fee_bps));
+    while(breakEven>0&&breakEven-1-fee(breakEven-1,v.fee_bps)>=investment)breakEven--;
+    return {investment_cents:investment,fee_cents:fees+v.fixed_fee_cents,profit_cents:profit,roi_pct:investment?Math.round(profit*1000/investment)/10:null,break_even_cents:breakEven,max_purchase_cents:max>=0?max:null,profit_per_hour_cents:v.labour_minutes?Math.round(profit*60/v.labour_minutes):null};
+  }
+  function scheduleDeal(formNode){
+    if(!formNode||formNode.dataset.resellerForm!=="source"||!formNode.checkValidity())return;
+    const values=readDeal(new FormData(formNode));
+    formNode.querySelector("[data-deal-result]").innerHTML=resultHtml(previewDeal(values),values.currency);
+  }
+  async function sourceList(){
+    const t=++sourceSeq,epoch=resellerSessionEpoch;
+    const host=document.getElementById("sourcing-shortlist-content");host.textContent="Loading…";
+    const data=await api(prefix+"/sourcing");
+    const rows=data.sources||[];
+    if(t!==sourceSeq||epoch!==resellerSessionEpoch)return;
+    host.innerHTML=actions(btn("New candidate","new-source","",true))
+      +table(["Candidate","Status","Asking / expected sale","Estimated profit","Maximum purchase","Restoration",""],rows.map(r=>{
+        const c=r.deal.currency;return [esc(r.title)+'<div class="sub">'+esc([r.brand,r.model].filter(Boolean).join(" · "))+'</div>',esc(r.status),
+          esc(showMoney(r.favourite?.price_cents??r.deal.purchase_cents,r.favourite?.currency||c)+" / "+showMoney(r.deal.sale_cents,c)),esc(showMoney((r.current_calculation||r.calculation).profit_cents,c)),esc(showMoney(r.calculation.max_purchase_cents,c)),esc(r.category==="bag"?(r.difficulty||"Unknown"):"—"),
+          btn("Open","source",r.id)];
+      }));
+  }
+  function comparableRow(c={}){
+    return '<div class="comparable-row">'+grid(select("Evidence","comp_kind",[["sold","Sold price"],["asking","Asking price"]],c.kind||"asking")+cashInput("Price","comp_price",c.price_cents,true)+field("Currency","comp_currency",c.currency||"EUR","text",'maxlength="3" required')+field("Date","comp_date",c.date||"","date")+field("Source URL","comp_url",c.url||"","url",'maxlength="1000"')+field("Notes","comp_note",c.note||""))
+      +actions(btn("Remove","remove-comparable"))+'</div>';
+  }
+  function comparisonRows(formNode){
+    return Array.from(formNode.querySelectorAll(".comparable-row")).map(row=>{const val=n=>row.querySelector('[name="'+n+'"]').value;
+      return {kind:val("comp_kind"),price_cents:Math.round(Number(val("comp_price"))*100),currency:val("comp_currency").toUpperCase(),date:val("comp_date")||null,url:val("comp_url"),note:val("comp_note")};});
+  }
+  function sourceForm(t,source,fav=null){
+    const d=source.deal||{currency:fav?.currency||"EUR",purchase_cents:fav?.price_cents||0,sale_cents:0};
+    const c=source.calculation;const purchased=Boolean(source.inventory_id);
+    const evidence=source.favourite||fav;
+    let priceHistory=(evidence?.price_history||[]).slice().reverse();
+    if(!priceHistory.length&&evidence?.price_change)priceHistory=[evidence.price_change];
+    const age=evidence?listingAgeLabel({...evidence,channel:"vinted",listed_age_seconds:evidence.listed_age_seconds,age_calculated_at:evidence.age_calculated_at||evidence.age_observed_at}):"";
+    const observations=evidence?'<div class="reseller-source-evidence">'+(evidence.image_url?'<img loading="lazy" referrerpolicy="no-referrer" src="'+attr(favouriteHttpUrl(evidence.image_url))+'" alt="">':"")
+      +'<div>'+esc([evidence.status,age,"Current price "+showMoney(evidence.price_cents,evidence.currency||d.currency)].filter(Boolean).join(" · "))+(evidence.removed?"<p>Removed from favourites</p>":"")+' '+safeLink(source.url,"View listing")+'</div></div>':safeLink(source.url,"View listing");
+    const html=actions(btn("Shortlist","sources")+btn("Brand & model library","catalog"))
+      +observations+(priceHistory.length?disclosure("Observed price history",table(["Observed","Before","After"],priceHistory.map(p=>[esc(when(p.at)),esc(showMoney(p.before,p.currency)),esc(showMoney(p.after,p.currency))]))):"")
+      +(purchased?summary([["Status","Purchased"],["Actual purchase",showMoney(source.actual_purchase?.purchase_cents,d.currency)]])+actions(btn("Open inventory","item",source.inventory_id,true)):form("source",
+      grid(field("Title","title",source.title||"","text",'required maxlength="500"')+select("Category","category",categories,source.category||"bag")+field("Brand","brand",source.brand||"")+field("Model","model",source.model||"")+field("Seller / supplier","seller",source.seller||"")+field("Listing URL","url",source.url||"","url")+select("Status","status",[["watch","Watch"],["review","Review"],["pass","Pass"]],source.status||"watch")+select("Restoration difficulty","difficulty",difficulty,source.difficulty||"unknown")+select("Authenticity","authenticity",authentication,source.authenticity||"unknown")+count("Expected days to sell","expected_days",source.expected_days??"",3650))
+      +area("Assessment notes","note",source.note||"")
+      +'<div data-catalog-reference></div>'+title("Purchase calculator")+dealInputs(d)+'<div data-deal-result>'+(c?resultHtml(c,d.currency):"")+'</div>'
+      +disclosure("Comparable listings",'<p class="muted">Record asking and confirmed sold prices separately.</p><div id="source-comparables">'+(source.comparables||[]).map(comparableRow).join("")+'</div>'+actions(btn("Add comparable","add-comparable")),Boolean(source.comparables?.length))
+      +actions(submit("Save assessment")+(source.id?btn("Record purchase","purchase",source.id)+btn("Delete","delete-source",source.id):""))));
+    show(t,html,{kind:"source",source,favouriteId:source.favourite_id||fav?.id||null});
+    const node=body.querySelector('[data-reseller-form="source"]');
+    if(node){bindSourceFields(node,source);scheduleDeal(node);}
+  }
+  const sourceFields={book:["isbn","author","publisher","edition","language","binding"],bag:["material","colour","measurements","hardware","serial_number"],clothing:["size","material","colour","measurements"]};
+  function bindSourceFields(node,source){
+    const category=node.elements.category, container=document.createElement("div");
+    node.querySelector(".form-grid").after(container);
+    let values={...(source.favourite?.metadata||{}),...(source.item_fields||{}),isbn:source.isbn||source.item_fields?.isbn||source.favourite?.metadata?.isbn||""};
+    function render(){
+      container.querySelectorAll("[data-source-field]").forEach(input=>values[input.dataset.sourceField]=input.value);
+      const condition=container.querySelector('[name="condition"]')?.value??source.condition??source.favourite?.metadata?.condition??"";
+      container.innerHTML=grid((sourceFields[category.value]||[]).map(k=>field(k.replaceAll("_"," ").replace(/^./,s=>s.toUpperCase()),"category_"+k,values[k]||"","text",'data-source-field="'+k+'"')).join("")+field("Condition","condition",condition));
+      for(const name of ["difficulty","authenticity"])node.elements[name].closest("label").hidden=category.value!=="bag";
+    }
+    category.addEventListener("change",render);render();
+    const ref=node.querySelector("[data-catalog-reference]");
+    let sequence=0;
+    async function lookup(){
+      const seq=++sequence,brand=node.elements.brand.value.trim(),model=node.elements.model.value.trim();
+      ref.replaceChildren();if(category.value!=="bag"||!brand||!model)return;
+      const response=await api(prefix+"/catalog/lookup?brand="+encodeURIComponent(brand)+"&model="+encodeURIComponent(model));
+      if(seq!==sequence||!node.isConnected||!response.record)return;
+      const c=response.record;
+      ref.innerHTML=summary([["Model buy ceiling",showMoney(c.max_buy_cents,c.currency)],["Model resale range",showMoney(c.resale_low_cents,c.currency)+" – "+showMoney(c.resale_high_cents,c.currency)],["Restoration",c.difficulty]])+(c.authentication?'<p>'+esc(c.authentication)+'</p>':"")+(c.techniques?'<p>'+esc(c.techniques)+'</p>':"");
+      if(c.currency===node.elements.currency.value.toUpperCase()&&c.resale_low_cents!=null){
+        const b=document.createElement("button");b.type="button";b.className="btn";b.textContent="Use model resale estimate";
+        b.onclick=()=>{node.elements.sale_cents.value=((c.resale_low_cents+(c.resale_high_cents??c.resale_low_cents))/200).toFixed(2);node.elements.difficulty.value=c.difficulty;node.elements.sale_cents.dispatchEvent(new Event("input",{bubbles:true}));};ref.append(b);
+      }
+    }
+    for(const n of ["brand","model","category"])node.elements[n].addEventListener("change",()=>lookup().catch(setError));
+    lookup().catch(setError);
+  }
+  async function openSource(id){
+    const t=open("Purchase assessment");const row=await api(prefix+"/sourcing/"+encodeURIComponent(id));
+    if(!row)throw Error("Candidate not found");sourceForm(t,row);
+  }
+  async function assess(id){
+    const t=open("Purchase assessment");
+    const fav=(state.vintedFavourites||[]).find(r=>r.id===id);
+    if(!fav)throw Error("Favourite not loaded");
+    const {source:saved}=await api(prefix+"/sourcing/favourite/"+encodeURIComponent(id));
+    if(saved){sourceForm(t,saved,fav);return;}
+    const m=fav.metadata||{};
+    sourceForm(t,{title:fav.title,category:fav.inventory_category||"general",brand:m.brand||"",model:m.model||"",item_fields:m,condition:m.condition||"",seller:fav.seller||"",url:fav.url||"",
+      status:"watch",difficulty:"unknown",authenticity:"unknown",deal:{purchase_cents:fav.price_cents||0,sale_cents:0,currency:fav.currency||"EUR"},comparables:[]},fav);
+  }
+  function newSource(){const t=open("Purchase assessment");sourceForm(t,{category:"bag",status:"watch",deal:{currency:"EUR"},comparables:[]});}
+  async function purchase(id){
+    const t=open("Record purchase"),source=await api(prefix+"/sourcing/"+encodeURIComponent(id));
+    if(!source)throw Error("Candidate not found");
+    show(t,'<p>'+esc(source.title)+'</p>'+form("purchase",grid(field("SKU","sku","","text",'required maxlength="100"')+cashInput("Actual purchase price","purchase_cents",source.deal.purchase_cents,true)+cashInput("Inbound shipping","purchase_shipping_cents",source.deal.purchase_shipping_cents)+cashInput("Buyer protection","buyer_protection_cents",source.deal.buyer_protection_cents)+field("Purchase date","date",todayDate(),"date","required")+field("Storage location","location",""))+checkbox("Record acquisition cash outflow (off-platform purchase)","record_cash",false)+actions(submit("Add to stock")+btn("Back","source",id))),{kind:"purchase",id});
+  }
+  let catalogData=null;
+  async function catalog(){
+    const seq=++modelSeq,epoch=resellerSessionEpoch,host=document.getElementById("sourcing-models-content");host.textContent="Loading…";
+    const data=await api(prefix+"/catalog");if(seq!==modelSeq||epoch!==resellerSessionEpoch)return;catalogData=data;
+    host.innerHTML=actions(btn("New model","new-catalog","",true))+table(["Brand / model","Wishlist","Buy ceiling","Resale range","Own stock / sold",""],[...data.catalog.map(r=>[esc(r.brand+" · "+r.model),r.wishlist?"Yes":"—",esc(showMoney(r.max_buy_cents,r.currency)),esc(showMoney(r.resale_low_cents,r.currency)+" – "+showMoney(r.resale_high_cents,r.currency)),esc((r.observed.stock||0)+" / "+(r.observed.sold||0)),btn("Edit","catalog-entry",r.id)]),...data.observed.map((r,i)=>[esc(r.brand+" · "+r.model),"—","—","—",esc(r.stock+" / "+r.sold),btn("Add details","catalog-observed",String(i))])]);
+  }
+  function catalogForm(entry={}){
+    const t=open("Model details");
+    show(t,form("catalog",grid(field("Brand","brand",entry.brand||"","text","required")+field("Model","model",entry.model||"","text","required")+field("Material","material",entry.material||"")+field("Currency","currency",entry.currency||"EUR","text",'maxlength="3" required')+cashInput("Maximum buy price","max_buy_cents",entry.max_buy_cents)+cashInput("Resale low","resale_low_cents",entry.resale_low_cents)+cashInput("Resale high","resale_high_cents",entry.resale_high_cents)+select("Restoration difficulty","difficulty",difficulty,entry.difficulty||"unknown"))+checkbox("Wishlist","wishlist",entry.wishlist)+area("Authentication checks","authentication",entry.authentication)+area("Repair techniques / economic considerations","techniques",entry.techniques)+area("Notes","notes",entry.notes)+field("Reference URL","reference_url",entry.reference_url||"","url")+actions(submit("Save model")+btn("Back","catalog")+(entry.id?btn("Delete","delete-catalog",entry.id):""))),{kind:"catalog-edit",entry});
+  }
+  function taskRow(t={}){
+    return '<div class="repair-task" data-task-id="'+attr(t.id||globalThis.crypto?.randomUUID?.()||"00000000-0000-4000-8000-"+Array.from({length:12},()=>Math.floor(Math.random()*16).toString(16)).join(""))+'">'+grid(field("Defect / repair","task_defect",t.defect||"","text",'required maxlength="200"')+field("Technique","task_technique",t.technique||"")+field("Products / materials","task_products",t.products||"")+field("Outcome","task_result",t.result||""))+checkbox("Completed","task_done",t.done)+actions(btn("Remove","remove-task"))+'</div>';
+  }
+  function repairTasks(formNode){return [...formNode.querySelectorAll(".repair-task")].map(r=>{const v=n=>r.querySelector('[name="'+n+'"]').value;return {id:r.dataset.taskId,defect:v("task_defect"),technique:v("task_technique"),products:v("task_products"),result:v("task_result"),done:r.querySelector('[name="task_done"]').checked};});}
+  const expenseTable=(rows,c)=>table(["Date","Expense","Cost","Minutes",""],rows.map(e=>[esc(e.date),esc(e.category)+(e.note?'<div class="sub">'+esc(e.note)+'</div>':""),esc(showMoney(e.amount_cents,e.currency||c)),esc(e.minutes||"—"),e.scope==="acquisition"?"":btn("Edit","edit-expense",e.id)+btn("Delete","delete-expense",e.id)]));
+  async function itemTools(id){
+    const t=open("Stock details"),data=await api(prefix+"/items/"+encodeURIComponent(id)),i=data.item,r=data.restoration||{},c=i.currency;
+    document.getElementById("reseller-dialog-title").textContent=i.title;
+    const restoration=i.category==="bag"?form("restoration",grid(select("Stage","stage",stageOptions,r.stage||"inspect")+select("Authentication","authenticity",authentication,r.authenticity||"unknown")+cashInput("Target selling price","target_price_cents",r.target_price_cents??i.attributes?.default_price_cents)+cashInput("Planned repair budget","planned_cost_cents",r.planned_cost_cents))
+      +area("Inspection / defects","inspection",r.inspection)+area("Authentication evidence","authentication_notes",r.authentication_notes)
+      +disclosure("Repair checklist",'<div id="repair-tasks">'+(r.tasks||[]).map(taskRow).join("")+'</div>'+actions(btn("Add repair","add-task")),true)+actions(submit("Save restoration"))):"";
+    const photos=i.category==="bag"?disclosure("Defect photos ("+data.photos.length+")",'<div class="reseller-photo-grid">'+data.photos.map(p=>'<figure><a href="'+prefix+'/photos/'+attr(p.id)+'" target="_blank" rel="noreferrer"><img loading="lazy" src="'+prefix+'/photos/'+attr(p.id)+'" alt="Defect photo"></a><figcaption>'+esc([p.phase,p.label,(r.tasks||[]).find(t=>t.id===p.task_id)?.defect,when(p.date)].filter(Boolean).join(" · "))+btn("Delete","delete-photo",p.id)+'</figcaption></figure>').join("")+'</div>'+form("photo",label("Add defect photo",'<input type="file" name="photo" accept="image/*" required>')+grid(select("Phase","phase",[["before","Before"],["during","During"],["after","After"]],"before")+field("Caption","label","", "text",'maxlength="200"')+select("Repair task","task_id",[["","General"],...(r.tasks||[]).filter(t=>t.id).map(t=>[t.id,t.defect])],""))+actions(submit("Upload photo"))),Boolean(data.photos.length)):"";
+    show(t,'<p class="muted">'+esc(i.sku+" · "+i.category+" · Qty "+i.quantity)+'</p>'+summary([["Acquisition / unit",showMoney(i.cost_cents,c)],["Additional cost / unit",showMoney(data.extra_unit_cents,c)],["Working minutes / unit",data.minutes_per_unit??"—"]])+restoration+photos+title("Expenses and time")+actions(btn("Record expense","expense-item",id,true))+expenseTable(data.expenses,c),{kind:"item",id,data});
+  }
+  async function saleTools(id){
+    const t=open("Order costs"),data=await api(prefix+"/sales/"+encodeURIComponent(id)),s=data.sale;
+    show(t,'<p>'+esc(s.title)+'</p>'+summary([["Sale amount",showMoney(s.amount_cents,s.currency)],["Acquisition cost",showMoney(s.acquisition_cents,s.currency)],["Cost source",s.cost_source||"Unknown"]])+actions(btn("Record expense","expense-sale",id,true))+expenseTable(data.expenses,s.currency)
+      +form("sale-review",(!data.financial?.ready?'<p class="muted">Confirm actual acquisition cost, order quantity and completed sale in Orders before reviewing.</p>':"")+grid(cashInput("Verified sale amount","revenue_cents",data.review?.revenue_cents)+field("Settlement date","settlement_date",data.review?.settlement_date||"","date"))+checkbox("All order expenses and item costs have been recorded","complete",data.reviewed)+actions(submit("Save cost review"))),{kind:"sale",id,data});
+  }
+  const expenseTypes=[["restoration","Restoration"],["authentication","Authentication"],["purchase_shipping","Inbound shipping"],["packaging","Packaging"],["seller_shipping","Outbound shipping"],["platform_fee","Platform fee"],["supplies","Supplies"],["other","Other"],["acquisition","Acquisition"]];
+  async function expenseForm(scope="",subject=null,entry=null,parent=null){
+    const t=open(entry?"Edit expense":"Record expense");
+    const subjects=await api(prefix+"/subjects");
+    const e=entry||{},sc=scope||e.scope||"overhead",sid=subject||e.subject_id||"";
+    function subjectOptions(kind){return (kind==="sale"?subjects.sales:subjects.items).map(i=>[i.id,i.title+(i.sku?" · "+i.sku:"")]);}
+    const selected=[...subjects.items,...subjects.sales].find(i=>i.id===sid);
+    const currencyCode=e.currency||selected?.currency||"EUR";
+    show(t,form("expense",grid(select("Applies to","scope",[["item","Stock / batch"],["sale","Seller order"],["overhead","Business overhead"],["acquisition","Off-platform acquisition (cash)"]],sc)+select("Item / order","subject_id",[["","Choose…"],...subjectOptions(sc)],sid)+select("Category","category",expenseTypes,e.category||(sc==="acquisition"?"acquisition":sc==="sale"?"platform_fee":sc==="item"?"restoration":"supplies"))+cashInput("Amount","amount_cents",e.amount_cents,true)+field("Currency","currency",currencyCode,"text",'maxlength="3" required')+field("Date","date",e.date||todayDate(),"date","required")+count("Batch units covered","units",e.units||1,10000)+count("Working minutes","minutes",e.minutes||0))+area("Notes","note",e.note)+actions(submit("Save expense")+(parent?btn("Back",parent.kind,parent.id):""))),{kind:"expense",subjects,entry,parent});
+    const node=body.querySelector("form");
+    function refreshSubjects(reset=false){
+      const scope=node.elements.scope.value,subject=node.elements.subject_id,category=node.elements.category;
+      if(reset){subject.innerHTML=opt("","Choose…","")+subjectOptions(scope).map(v=>opt(v[0],v[1],"")).join("");}
+      subject.disabled=scope==="overhead";subject.required=scope!=="overhead";
+      node.elements.units.disabled=scope!=="item";if(scope!=="item")node.elements.units.value="1";
+      if(scope==="acquisition"){category.value="acquisition";category.disabled=true;}else{category.disabled=false;if(category.value==="acquisition")category.value="other";}
+      const found=[...subjects.items,...subjects.sales].find(i=>i.id===subject.value);if(found)node.elements.currency.value=found.currency;
+    }
+    node.elements.scope.addEventListener("change",()=>refreshSubjects(true));node.elements.subject_id.addEventListener("change",()=>refreshSubjects());refreshSubjects();
+  }
+  async function returnParent(parent){
+    if(parent?.kind==="item")return itemTools(parent.id);
+    if(parent?.kind==="sale")return saleTools(parent.id);
+    close();if(state.view==="finance"&&workspaceTabState.finance==="overview")await loadFinance();
+  }
+  async function bundleForm(){
+    const ids=selectedInventoryIds(),rows=state.inventoryItems.filter(i=>ids.includes(i.id));
+    if(!rows.length)throw Error("Select at least one item");
+    const t=open("Bundle / offer calculator");
+    show(t,form("bundle",table(["Item","Available","Quantity","Ask / unit"],rows.map(i=>[esc(i.title),esc(i.quantity),'<input name="qty" data-item="'+attr(i.id)+'" type="number" min="1" max="'+attr(i.quantity)+'" value="1" required>',esc(showMoney(i.effective_ask_cents,i.currency))]))
+      +grid(pct("Bundle discount (%)","discount_bps",Number(state.me?.workspace?.settings?.bundle_discount_bps??0))+cashInput("Offer amount (optional)","offer_cents")+pct("Selling fee (%)","fee_bps",0)+cashInput("Packaging, shipping and fixed fees","fixed_cents",0)+cashInput("Target profit","target_profit_cents",0))+actions(submit("Calculate"))+'<div data-bundle-result></div>'),{kind:"bundle"});
+    await calcBundle(body.querySelector("form"));
+  }
+  async function calcBundle(node){
+    if(!node.reportValidity())return;
+    const v=new FormData(node),items=[...node.querySelectorAll('[name="qty"]')].map(e=>({id:e.dataset.item,quantity:Number(e.value)}));
+    const data=await post("/bundle",{items,discount_bps:cents(v,"discount_bps"),offer_cents:cents(v,"offer_cents",true),fee_bps:cents(v,"fee_bps"),fixed_cents:cents(v,"fixed_cents"),target_profit_cents:cents(v,"target_profit_cents")});
+    if(!node.isConnected)return;
+    const c=data.currency;node.querySelector("[data-bundle-result]").innerHTML=summary([["Total asking price",showMoney(data.asking_cents,c)],["Stock costs",showMoney(data.cost_cents,c)],["Offer",showMoney(data.offer_cents,c)],["Estimated profit",showMoney(data.profit_cents,c)],["Break-even",showMoney(data.break_even_cents,c)],["Minimum acceptable offer",showMoney(data.minimum_offer_cents,c)]])
+      +(data.items.some(i=>String(i.cost_source||"").startsWith("default"))?'<p class="muted">Some acquisition costs are estimates.</p>':"");
+  }
+  async function openDuplicates(){
+    await selectView("inventory");activateWorkspaceTab("inventory","checks");
+    document.getElementById("reseller-duplicates").open=true;await scanDuplicates();
+    document.getElementById("reseller-duplicates").scrollIntoView({block:"start"});
+  }
+  async function scanDuplicates(){
+    const node=document.getElementById("reseller-duplicate-results");node.textContent="Scanning…";
+    const data=await api(prefix+"/duplicates");const groups=data.groups||[];
+    const render=rows=>table(["Evidence","Match","Stock / candidates"],rows.map(g=>[esc(g.reason),esc(g.match),g.items.map(i=>'<div class="duplicate-member">'+esc(i.title+" · "+(i.sku||i.status))+' '+btn("Open",i.status==="candidate"?"source":"item",i.id)+'</div>').join("")]));
+    const physical=groups.filter(g=>g.type==="physical_review"),products=groups.filter(g=>g.type!=="physical_review");
+    node.innerHTML=title("Possible duplicate stock ("+physical.length+")")+render(physical)+disclosure("Matching editions and models ("+products.length+")",render(products));
+  }
+  function financeParams(){
+    const start=document.getElementById("finance-start"),end=document.getElementById("finance-end");
+    if(!end.value)end.value=todayDate();
+    if(!start.value){const d=new Date();d.setDate(d.getDate()-89);start.value=d.toISOString().slice(0,10);}
+    return "?start="+encodeURIComponent(start.value)+"&end="+encodeURIComponent(end.value);
+  }
+  async function loadFinance(){
+    const request=++financeSeq,epoch=resellerSessionEpoch,query=financeParams(),host=document.getElementById("finance-report");
+    document.getElementById("finance-export").href=prefix+"/finance.csv"+query;host.textContent="Loading…";
+    const data=await api(prefix+"/finance"+query);if(request!==financeSeq||epoch!==resellerSessionEpoch)return;
+    financeData=data;renderFinance();
+  }
+  function renderFinance(){
+    const d=financeData;if(!d)return;const host=document.getElementById("finance-report"),group=host.querySelector("#finance-group")?.value||"category";
+    host.innerHTML=d.totals.map(t=>'<div class="card reseller-finance-card">'+title(t.currency)+summary([["Completed orders",t.orders],["Reviewed / actual",t.complete+" / "+t.orders],["Revenue",showMoney(t.revenue_cents,t.currency)],["Net profit (reviewed)",showMoney(t.profit_cents,t.currency)],["After overhead",showMoney(t.net_after_overhead_cents,t.currency)],["Profit / item",showMoney(t.profit_per_item_cents,t.currency)],["Profit / hour",showMoney(t.profit_per_hour_cents,t.currency)],["Median days to sell",t.median_days_to_sale??"—"]])+'</div>').join("")
+      +'<div class="card reseller-finance-card">'+title("Capital in unsold stock")+table(["Currency","Recorded investment","Estimated investment","Items without cost"],d.capital.map(r=>[esc(r.currency),esc(showMoney(r.known_cents,r.currency)),esc(showMoney(r.estimated_cents,r.currency)),esc(r.unknown_items)]))+'</div>'
+      +'<div class="card reseller-finance-card">'+title("Profit breakdown")+select("Group by","finance_group",[["category","Category"],["brand","Brand"],["author","Author"],["publisher","Publisher"],["marketplace","Marketplace"]],group).replace('<select name="finance_group"','<select id="finance-group" name="finance_group"')+'<div id="finance-group-report"></div></div>'
+      +'<div class="card reseller-finance-card">'+title("Cash movements & sourcing budgets")+table(["Month","Currency","In","Out","Net","Purchases","Budget"],d.months.map(r=>[esc(r.month),esc(r.currency),esc(showMoney(r.in_cents,r.currency)),esc(showMoney(r.out_cents,r.currency)),esc(showMoney(r.net_cents,r.currency)),esc(showMoney(r.sourcing_cents,r.currency)),esc(showMoney(r.budget_cents,r.currency))]))+'<p class="muted">Recorded order amounts and expense dates; payout timing may differ. '+esc(d.unknown_date_orders)+' closed orders lack an order date.</p></div>'
+      +disclosure("Order-level profit and cost review",table(["Order","Date","Revenue","Acquisition","Other costs","Recorded margin","Actual profit",""],d.sales.map(r=>[esc(r.title),esc(r.date),esc(showMoney(r.revenue_cents,r.currency)),esc(showMoney(r.acquisition_cents,r.currency))+(r.estimated?'<div class="sub">Estimated</div>':""),esc(showMoney(r.additional_cents,r.currency)),esc(showMoney(r.known_margin_cents,r.currency)),esc(showMoney(r.profit_cents,r.currency)),btn("Review","sale",r.id)])))
+      +((d.overlapping_acquisitions||[]).length?'<p class="muted">'+esc(d.overlapping_acquisitions.length)+' matched acquisition records were counted once in cash movements.</p>':"")
+      +((d.unresolved_acquisitions||[]).length?'<p class="error">'+esc(d.unresolved_acquisitions.length)+' acquisition records need reconciliation. Cash totals may include duplicate payments.</p>':"")+disclosure("Recorded expenses",expenseTable(d.expenses,"EUR"))+disclosure("Cash movement detail",table(["Date","Type","Reference","Amount"],d.cash.map(r=>[esc(r.date),esc(r.kind),esc(r.title)+(r.date_source?'<div class="sub">'+esc(r.date_source)+'</div>':""),esc(showMoney(r.amount_cents,r.currency))])));
+    renderFinanceGroup(group);
+    host.querySelector("#finance-group").onchange=e=>renderFinanceGroup(e.target.value);
+  }
+  function renderFinanceGroup(group){
+    const rows=financeData?.groups[group]||[];
+    document.getElementById("finance-group-report").innerHTML=table(["Group","Currency","Orders","Cost reviewed","Profit","Per item","Per hour","Days to sell"],rows.map(r=>[esc(r.label),esc(r.currency),esc(r.orders),esc(r.complete+"/"+r.orders),esc(showMoney(r.profit_cents,r.currency)),esc(showMoney(r.profit_per_item_cents,r.currency)),esc(showMoney(r.profit_per_hour_cents,r.currency)),esc(r.median_days_to_sale??"—")]));
+  }
+  function budgetForm(){
+    const t=open("Sourcing budget");show(t,form("budget",grid(field("Month","month",todayDate().slice(0,7),"month","required")+field("Currency","currency","EUR","text",'maxlength="3" required')+cashInput("Monthly sourcing budget","amount_cents",null,true))+actions(submit("Save budget"))),{kind:"budget"});
+  }
+  document.addEventListener("click",async e=>{
+    const button=e.target.closest("[data-reseller-action]");if(!button)return;
+    const a=button.dataset.resellerAction,id=button.dataset.id,ctx=context;
+    e.preventDefault();
+    const inPlace=["add-comparable","remove-comparable","add-task","remove-task"].includes(a);
+    if(inPlace){const owner=button.closest("form");if(owner)dirty.add(owner);}
+    else if(dialog.open&&dirty.size&&!window.confirm("Discard unsaved changes?"))return;
+    button.disabled=true;
+    try{
+      if(a==="close")close();
+      else if(a==="sources"){close();await selectView("sourcing",{tab:"shortlist"});}
+      else if(a==="new-source")newSource();
+      else if(a==="source")await openSource(id);
+      else if(a==="assess")await assess(id);
+      else if(a==="purchase")await purchase(id);
+      else if(a==="catalog"){close();await selectView("sourcing",{tab:"models"});}
+      else if(a==="new-catalog")catalogForm();
+      else if(a==="catalog-entry")catalogForm(catalogData.catalog.find(r=>r.id===id));
+      else if(a==="catalog-observed")catalogForm(catalogData.observed[Number(id)]);
+      else if(a==="item")await itemTools(id);
+      else if(a==="sale")await saleTools(id);
+      else if(a==="bundle")await bundleForm();
+      else if(a==="finance")await loadFinance();
+      else if(a==="budget")budgetForm();
+      else if(a==="duplicates")await scanDuplicates();
+      else if(a==="match-stock")await selectView("reconcile");
+      else if(a==="expense")await expenseForm();
+      else if(a==="expense-item"||a==="expense-sale")await expenseForm(a.split("-")[1],id,null,{kind:a.split("-")[1],id});
+      else if(a==="edit-expense"){const entry=(ctx?.data?.expenses||financeData?.expenses||[]).find(r=>r.id===id);if(!entry)throw Error("Expense not found");await expenseForm(entry.scope,entry.subject_id,entry,ctx?.id?{kind:ctx.kind,id:ctx.id}:null);}
+      else if(a==="add-comparable")document.getElementById("source-comparables").insertAdjacentHTML("beforeend",comparableRow());
+      else if(a==="remove-comparable")button.closest(".comparable-row").remove();
+      else if(a==="add-task")document.getElementById("repair-tasks").insertAdjacentHTML("beforeend",taskRow());
+      else if(a==="remove-task")button.closest(".repair-task").remove();
+      else if(a.startsWith("delete-")&&window.confirm("Delete this record?")){
+        await del(id);
+        if(a==="delete-source"){close();await selectView("sourcing",{tab:"shortlist"});}else if(a==="delete-catalog"){close();await selectView("sourcing",{tab:"models"});}else if(ctx?.id)await returnParent({kind:ctx.kind,id:ctx.id});else await loadFinance();
+      }
+    }catch(err){setError(err);}finally{button.disabled=false;}
+  });
+  document.addEventListener("input",e=>{const node=e.target.closest("[data-reseller-form]");if(node&&node.dataset.resellerForm!=="bundle")dirty.add(node);if(node?.dataset.resellerForm==="source")scheduleDeal(node);});
+  document.addEventListener("change",e=>{const node=e.target.closest("[data-reseller-form]");if(node&&node.dataset.resellerForm!=="bundle")dirty.add(node);});
+  document.addEventListener("submit",async e=>{
+    const node=e.target,kind=node.dataset.resellerForm;if(!kind)return;
+    e.preventDefault();if([...dirty].some(other=>other!==node)){setError(new Error("Save the other changes in this dialog first."));return;}const ctx=context,v=new FormData(node),button=node.querySelector('button[type="submit"]');button.disabled=true;error.textContent="";
+    try{
+      if(kind==="source"){
+        const payload={favourite_id:ctx.favouriteId,title:get(v,"title"),category:get(v,"category"),brand:get(v,"brand"),model:get(v,"model"),isbn:get(v,"category_isbn"),condition:get(v,"condition"),item_fields:Object.fromEntries([...node.querySelectorAll("[data-source-field]")].map(e=>[e.dataset.sourceField,e.value.trim()])),seller:get(v,"seller"),url:get(v,"url"),status:get(v,"status"),difficulty:get(v,"difficulty"),authenticity:get(v,"authenticity"),expected_days:get(v,"expected_days")===""?null:Number(v.get("expected_days")),note:get(v,"note"),deal:readDeal(v),comparables:comparisonRows(node)};
+        const result=await post("/sourcing"+(ctx.source.id?"/"+ctx.source.id:""),payload,ctx.source.id?"PUT":"POST");
+        await openSource(result.id);
+      }else if(kind==="purchase"){
+        if(!window.confirm("Record the purchase and create a physical stock item?"))return;
+        const result=await post("/sourcing/"+ctx.id+"/purchase",{sku:get(v,"sku"),purchase_cents:cents(v,"purchase_cents"),purchase_shipping_cents:cents(v,"purchase_shipping_cents"),buyer_protection_cents:cents(v,"buyer_protection_cents"),date:get(v,"date"),location:get(v,"location"),record_cash:checked(v,"record_cash")});
+        await itemTools(result.inventory_id);if(state.view==="inventory")await inventory();
+      }else if(kind==="catalog"){
+        await post("/catalog"+(ctx.entry.id?"/"+ctx.entry.id:""),{brand:get(v,"brand"),model:get(v,"model"),material:get(v,"material"),currency:currency(v),max_buy_cents:cents(v,"max_buy_cents",true),resale_low_cents:cents(v,"resale_low_cents",true),resale_high_cents:cents(v,"resale_high_cents",true),difficulty:get(v,"difficulty"),wishlist:checked(v,"wishlist"),authentication:get(v,"authentication"),techniques:get(v,"techniques"),notes:get(v,"notes"),reference_url:get(v,"reference_url")},ctx.entry.id?"PUT":"POST");close();await selectView("sourcing",{tab:"models"});
+      }else if(kind==="restoration"){
+        await post("/items/"+ctx.id+"/restoration",{stage:get(v,"stage"),authenticity:get(v,"authenticity"),inspection:get(v,"inspection"),authentication_notes:get(v,"authentication_notes"),target_price_cents:cents(v,"target_price_cents",true),planned_cost_cents:cents(v,"planned_cost_cents",true),tasks:repairTasks(node)},"PUT");await itemTools(ctx.id);if(state.view==="inventory")await inventory();
+      }else if(kind==="photo"){
+        await api(prefix+"/items/"+ctx.id+"/photos",{method:"POST",body:v});await itemTools(ctx.id);
+      }else if(kind==="expense"){
+        const scope=get(v,"scope"),payload={scope,subject_id:scope==="overhead"?null:get(v,"subject_id")||null,category:scope==="acquisition"?"acquisition":get(v,"category"),amount_cents:cents(v,"amount_cents"),currency:currency(v),date:get(v,"date"),units:scope==="item"?Number(v.get("units")||1):1,minutes:Number(v.get("minutes")||0),note:get(v,"note")};
+        await post("/expenses"+(ctx.entry?"/"+ctx.entry.id:""),payload,ctx.entry?"PUT":"POST");await returnParent(ctx.parent);
+      }else if(kind==="sale-review"){
+        await post("/sales/"+ctx.id+"/review",{complete:checked(v,"complete"),revenue_cents:cents(v,"revenue_cents",true),settlement_date:get(v,"settlement_date")||null},"PUT");await saleTools(ctx.id);if(state.view==="finance"&&workspaceTabState.finance==="overview")await loadFinance();
+      }else if(kind==="bundle")await calcBundle(node);
+      else if(kind==="budget"){await post("/budgets",{month:get(v,"month"),currency:currency(v),amount_cents:cents(v,"amount_cents")});close();await loadFinance();}
+      if(kind!=="bundle")flash("Saved.");
+    }catch(err){setError(err);}finally{button.disabled=false;}
+  });
+  return {resetSession,loadFinance,openSource,openDuplicates,loadSourcing:tab=>tab==="models"?catalog():sourceList(),analyticsLoaded:()=>reportLoaded,markAnalyticsLoaded:()=>{reportLoaded=true;}};
+})();

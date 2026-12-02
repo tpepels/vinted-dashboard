@@ -22,6 +22,8 @@ from app.constants import Channel, ListingStatus
 from app.stock_policy import sale_counts_as_sold
 from app.sale_costs import sale_acquisition_cost
 from app.vinted_publication import recover_publication_evidence
+from app.listing_performance import recommendation, comparable_key, recorded_comparables, price_floor
+from app.reseller_repository import records as domain_records
 
 
 @dataclass(frozen=True)
@@ -310,6 +312,16 @@ def build_vinted_analytics(
         else {}
     )
 
+    records = domain_records(session,workspace_id,["expense","source","restoration"])
+    restoration_by_item={r.subject_id:r.data for r in records if r.kind=="restoration"}
+    expenses_by_item = {}
+    source_records = [r for r in records if r.kind == "source"]
+    sources = [r.data for r in source_records]
+    market = recorded_comparables(source_records, now)
+    for record in records:
+        if record.kind == "expense" and record.data.get("scope") == "item":
+            expenses_by_item.setdefault(record.subject_id, []).append(record.data)
+
     favourite_events = (
         session.execute(
             select(models.FavoriteEvent).where(
@@ -420,6 +432,9 @@ def build_vinted_analytics(
         )
         item = items.get(listing.inventory_item_id)
         category = item.category if item else "general"
+        floor = price_floor(item, listing.currency, expenses_by_item.get(listing.inventory_item_id, []), sources,restoration_by_item.get(listing.inventory_item_id))
+        key = comparable_key(category, item.attributes or {}) if item else None
+        listing_market = {kind:market.get((key, listing.currency, kind), {}) for kind in ("sold","asking")}
         segment = _segment(
             age_days=age_days,
             favourites=favourites,
@@ -476,6 +491,8 @@ def build_vinted_analytics(
                 "price_changes_window": price_changes_window,
                 "price_delta_30d": price_delta_30d,
                 "segment": segment,
+                "recommendation": recommendation(age_days, latest, week, strategy, listing.price_cents,
+                    floor, floor is not None, now, listing_market),
                 "tracked_since": series[0].captured_at.isoformat() if series else None,
             }
         )
@@ -697,4 +714,5 @@ def build_vinted_analytics(
             reverse=True,
         )[:500],
         "listings": rows if listing_limit is None else rows[:max(0, int(listing_limit))],
+        "recommendations": sorted(rows, key=lambda row: (-row["recommendation"]["priority"], -(row["age_days"] or 0), row["listing_id"])),
     }
