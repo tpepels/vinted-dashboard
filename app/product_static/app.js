@@ -7546,6 +7546,32 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
     $(".bridge-updater")?.bridgeUpdateRefresh?.();
 });
 
+function marketplaceLogo(channel) {
+  const available = ["vinted","vestiaire","ebay","etsy","woocommerce","shopify",
+    "bigcommerce","squarespace","wix","depop"];
+  if (!available.includes(channel)) return "";
+  return '<svg class="marketplace-logo" viewBox="0 0 24 24" aria-hidden="true" focusable="false">'
+    + '<use href="/app-static/marketplace-logos.svg#' + channel + '"></use></svg>';
+}
+
+function marketplaceCard(connector) {
+  const channel = connector.channel;
+  const label = connector.display_name || connectorSchemas[channel]?.title || channel;
+  const health = channel === "vinted"
+    ? {state:connector.last_synced_at ? "verified" : "setup",
+       label:connector.last_synced_at ? "Browser data received" : "Pair a Chrome browser"}
+    : connectorHealth(connector);
+  const detail = channel === "vinted" ? "Browser pairing and sync"
+    : channel === "vestiaire" ? "Prepare and track manual listings"
+    : connector.configured ? "Account, imports and activity" : "Set up an account";
+  return '<button type="button" class="connector-overview-link marketplace-card" data-c="' + esc(channel)
+    + '" data-connector-channel="' + esc(channel) + '"><span class="marketplace-card-brand">'
+    + marketplaceLogo(channel) + '<strong>' + esc(label) + '</strong></span>'
+    + '<span class="marketplace-card-status" data-state="' + esc(health.state) + '">' + esc(health.label) + '</span>'
+    + '<span class="connector-overview-detail">' + esc(detail) + '</span>'
+    + '<span class="marketplace-card-action" aria-hidden="true">Open <span>→</span></span></button>';
+}
+
 async function connections() {
   // A connector load may finish after the user has switched pages. Do not
   // render a stale account into the currently selected connector screen.
@@ -7577,24 +7603,23 @@ async function connections() {
     loadBiblioDashboardPostings().catch(error =>
       flash("Could not load BIBLIO dashboard postings: " + error.message, true));
   }
-  const integrated = state.connectors.filter(connector =>
-    !["csv", "excel", "vinted"].includes(connector.channel)
-    && connector.configured);
-  const attentionCount = integrated.filter(connector =>
-    connectorHealth(connector).state === "attention").length;
-  $("#connection-health-summary").textContent = integrated.length
-    ? attentionCount ? attentionCount + " account" + (attentionCount === 1 ? "" : "s") + " need attention"
-      : integrated.length + " marketplace" + (integrated.length === 1 ? "" : "s") + " connected"
-    : "Choose a marketplace to get started.";
   const featured = state.connectors.filter(connector =>
     connectorPageChannels.includes(connector.channel)
-    && (connector.configured || connector.channel === "vinted")
+    && (connector.configured || ["vinted","vestiaire"].includes(connector.channel))
   ).sort((a, b) => {
-    const priority = {vinted: 0};
+    const priority = {vinted: 0, vestiaire: 1};
     return (priority[a.channel] ?? 5) - (priority[b.channel] ?? 5);
   });
   const other = state.connectors.filter(connector =>
     connectorPageChannels.includes(connector.channel) && !featured.includes(connector));
+  const connected = featured.filter(connector => connector.channel !== "vestiaire" &&
+    (connector.channel === "vinted" ? Boolean(connector.last_synced_at) : connector.configured));
+  const manual = featured.filter(connector => connector.channel === "vestiaire");
+  const attention = connected.filter(connector => connector.channel !== "vinted" &&
+    connectorHealth(connector).state === "attention");
+  $("#connection-health-summary").textContent =
+    connected.length + " connected" + (manual.length ? " · " + manual.length + " manual" : "")
+    + (attention.length ? " · " + attention.length + " need attention" : "");
   const connectorHtml = (connector) => {
     const channel = connector.channel;
     const ready = Boolean(connector.operational);
@@ -7729,26 +7754,8 @@ async function connections() {
       + '<p class="muted">Import reads marketplace data; it does not edit remote listings.</p></details>'
       + '</section>';
   };
-  const overviewHtml = connector => {
-    const channel = connector.channel;
-    const isVinted = channel === "vinted";
-    const label = connector.display_name || connectorSchemas[channel]?.title || channel;
-    const status = isVinted
-      ? connector.last_synced_at ? "Browser data received" : "Pair a Chrome browser"
-      : connectorHealth(connector).label;
-    const detail = isVinted
-      ? "Browser pairing, extension and received data"
-      : channel === "biblio"
-        ? "Publish books, check photos and compare listings"
-        : "Bring in listings, set up an account or troubleshoot";
-    return '<button type="button" class="connector-overview-link" data-c="' + esc(channel)
-      + '" data-connector-channel="' + esc(channel) + '"><span class="connector-overview-title">'
-      + '<strong>' + esc(label) + '</strong><small>' + esc(status) + '</small></span>'
-      + '<span class="connector-overview-detail">' + esc(detail) + '</span>'
-      + '<span class="connector-overview-arrow" aria-hidden="true">→</span></button>';
-  };
-  $("#connector-grid").innerHTML = featured.map(overviewHtml).join("");
-  $("#connector-other-grid").innerHTML = other.map(overviewHtml).join("");
+  $("#connector-grid").innerHTML = featured.map(marketplaceCard).join("");
+  $("#connector-other-grid").innerHTML = other.map(marketplaceCard).join("");
   $$(".connector-overview-link").forEach(button => {
     button.onclick = () => selectView("connector-" + button.dataset.c);
   });
@@ -7756,6 +7763,8 @@ async function connections() {
   $("#connector-page-biblio").classList.toggle("hidden", selectedChannel !== "biblio");
   $("#connector-page-vinted").classList.toggle("hidden", selectedChannel !== "vinted");
   const current = state.connectors.find(connector => connector.channel === selectedChannel);
+  const pageLogo = $("#connector-page-logo");
+  if (pageLogo) pageLogo.innerHTML = marketplaceLogo(selectedChannel);
   $("#connector-page-heading").textContent = current?.display_name
     || (selectedChannel === "vinted" ? "Vinted" : connectorSchemas[selectedChannel]?.title || "Marketplace");
   $("#connector-page-description").textContent = selectedChannel === "biblio"
