@@ -5251,7 +5251,7 @@ function recoverListingAges(snapshot, epoch) {
   if (!snapshot.agePending || snapshot.ageFlight) return;
   snapshot.ageFlight = (async () => {
     try {
-      const data = await api("/api/app/listings?recover_ages=true");
+      const data = await api("/api/app/listings?age_only=true");
       if (epoch !== feedEpoch || listingFeedCache !== snapshot || !state.me) return;
       const recovered = new Map((data.listings || []).map(row => [row.id, row]));
       let changed = false;
