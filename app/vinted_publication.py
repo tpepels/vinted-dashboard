@@ -62,11 +62,12 @@ _read_cache = OrderedDict()
 _read_cache_lock = RLock()
 
 
-def recover_publication_evidence(session, listings, *, snapshot_ids=None) -> dict:
+def recover_publication_evidence(session, listings, *, snapshot_ids=None, include_history=True) -> dict:
     """Return evidence from stored listing records or historical snapshots.
 
     Never match by title, SKU, first-seen date or another listing's ID.
     History is read only for the requested Vinted listings without valid evidence.
+    A fast feed can use existing evidence and the read cache without scanning history.
     """
     evidence = {}
     missing = []
@@ -88,8 +89,10 @@ def recover_publication_evidence(session, listings, *, snapshot_ids=None) -> dic
                         if cached[1]:
                             evidence[listing.id] = dict(cached[1])
                         continue
-                keys[listing.id] = key
-            missing.append(listing.id)
+                if include_history:
+                    keys[listing.id] = key
+            if include_history:
+                missing.append(listing.id)
     snapshot = models.ListingSnapshot
     for start in range(0, len(missing), 400):
         ids = missing[start:start + 400]
