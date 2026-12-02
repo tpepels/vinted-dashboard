@@ -129,6 +129,10 @@ function favouriteItemRow(raw){
 }
 // Separate bounded detail cache: never mix favourites with the user's wardrobe.
 // Prefer the currently viewed item; only fetch a few additional pages per sync.
+function favouriteDetailNeedsRefresh(record, now=Date.now()){
+  return !record||Number(record.retryAt||0)<=now||
+    (record.galleryVersion!==2&&(record.images||[]).length<=1);
+}
 async function enrichFavouriteDetails(rows,reason,{budget=3,spacing=6000,deadline=Date.now()+60000,checkpoint=async()=>{},priorityId=null}={}){
   const key="vintedFavouriteDetailsV1";
   let cache={};
@@ -148,7 +152,7 @@ async function enrichFavouriteDetails(rows,reason,{budget=3,spacing=6000,deadlin
       images:detail.images?.length>=(previous.images||[]).length&&detail.images?.length?detail.images:previous.images||[],
       created:detail.created||previous.created||null,
       age:detail.age?ageObservation(detail.age):previous.age||null,
-      full:detail.source==="next_page"||Boolean(previous.full),retryAt:Date.now()+7*86400000};
+      full:detail.source==="next_page"||Boolean(previous.full),galleryVersion:2,retryAt:Date.now()+7*86400000};
     cache[row.id]=record;apply(row,record,true);
   }
   for(const row of rows){
@@ -165,7 +169,7 @@ async function enrichFavouriteDetails(rows,reason,{budget=3,spacing=6000,deadlin
         }
       }catch{}
     }
-    if(!old||Number(old.retryAt||0)<=Date.now()||row.id===visible)pending.push(row);
+    if(favouriteDetailNeedsRefresh(old)||row.id===visible||row.id===priorityId)pending.push(row);
   }
   // Persist the cache-enriched list before starting slow detail requests.
   pending.sort((a,b)=>Number(b.id===(priorityId||visible))-Number(a.id===(priorityId||visible)));
@@ -181,7 +185,7 @@ async function enrichFavouriteDetails(rows,reason,{budget=3,spacing=6000,deadlin
       await checkpoint([row]);
     }catch(error){
       if(isAccessError(error)){blocked=true;rateLimited=isRateLimitError(error);break}
-      cache[row.id]={...(cache[row.id]||{}),retryAt:Date.now()+86400000};
+      cache[row.id]={...(cache[row.id]||{}),galleryVersion:2,retryAt:Date.now()+86400000};
     }
   }
   const entries=Object.entries(cache);
@@ -807,7 +811,7 @@ async function collectVintedData(reason="periodic",serverEvidence={},speed="norm
   if(favouriteItems.length&&!optionalAccessBlocked){
     let cached={};
     try{cached=(await chrome.storage.local.get(["vintedFavouriteDetailsV1"])).vintedFavouriteDetailsV1||{}}catch{}
-    if(favouriteItems.some(row=>!cached[row.id]||Number(cached[row.id].retryAt||0)<=Date.now()||row.id===priorityId)){
+    if(favouriteItems.some(row=>favouriteDetailNeedsRefresh(cached[row.id])||row.id===priorityId)){
       const preset=AGE_RECOVERY_PRESETS[recoverySpeed(speed)];
       favouriteReserve=Math.max(1,Math.floor(preset.budget/3));
     }
