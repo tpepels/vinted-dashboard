@@ -197,10 +197,12 @@ function esc(value) {
 
 function money(value, currency) {
   if (value == null) return "—";
-  return new Intl.NumberFormat(undefined, {
-    style: "currency",
-    currency: currency || "EUR",
-  }).format(Number(value) / 100);
+  const code = currency || "EUR";
+  const formatters = money.formatters ??= new Map();
+  if (!formatters.has(code)) formatters.set(code, new Intl.NumberFormat(undefined, {
+    style: "currency", currency: code,
+  }));
+  return formatters.get(code).format(Number(value) / 100);
 }
 
 function formattedRevenueTotals(totals, saleCount, currency) {
@@ -277,10 +279,12 @@ async function showRevenueSummary(target, {period = null, isCurrent = () => true
 function when(value) {
   if (!value) return "—";
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "—" : new Intl.DateTimeFormat(undefined, {
+  if (Number.isNaN(date.getTime())) return "—";
+  const formatter = when.formatter ??= new Intl.DateTimeFormat(undefined, {
     year:"2-digit",month:"2-digit",day:"2-digit",
     hour:"2-digit",minute:"2-digit",hourCycle:"h23",
-  }).format(date);
+  });
+  return formatter.format(date);
 }
 
 const tableNumberFormat = new Intl.NumberFormat();
@@ -393,13 +397,13 @@ function sortTableByHeader(header) {
   header.dataset.sortDirection = direction;
   header.setAttribute("aria-sort", direction === "asc" ? "ascending" : "descending");
 
-  const rows = Array.from(body.rows);
-  rows.sort((leftRow, rightRow) => compareSortableValues(
-    sortableCellValue(leftRow.cells[column]),
-    sortableCellValue(rightRow.cells[column]),
-    direction,
-  ));
-  rows.forEach((row) => body.appendChild(row));
+  // Read each cell once before changing the DOM. innerText can trigger layout;
+  // doing that during every sort comparison is unnecessarily expensive.
+  const rows = Array.from(body.rows, row => ({row, value:sortableCellValue(row.cells[column])}));
+  rows.sort((left, right) => compareSortableValues(left.value, right.value, direction));
+  const fragment = document.createDocumentFragment();
+  rows.forEach(({row}) => fragment.appendChild(row));
+  body.appendChild(fragment);
 }
 
 document.addEventListener("click", (event) => {
@@ -4959,7 +4963,7 @@ async function reconcile() {
   const [data, inventoryData, listingData, crossData] = await Promise.all([
     api("/api/app/reconciliation"),
     api("/api/app/inventory"),
-    api("/api/app/listings"),
+    api("/api/app/listings?recover_ages=false"),
     api("/api/app/cross-channel-actions"),
   ]);
   state.inventoryItems = inventoryData.items || [];
@@ -5056,9 +5060,11 @@ $("#reconcile-manual").onclick = async () => {
 function dateOnly(value) {
   if (!value) return "—";
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "—" : new Intl.DateTimeFormat(undefined, {
+  if (Number.isNaN(date.getTime())) return "—";
+  const formatter = dateOnly.formatter ??= new Intl.DateTimeFormat(undefined, {
     year:"2-digit",month:"2-digit",day:"2-digit",
-  }).format(date);
+  });
+  return formatter.format(date);
 }
 
 function ageDays(value) {
@@ -5203,7 +5209,7 @@ let favouriteFeedCache = null;
 let listingFeedFlight = null;
 let favouriteFeedFlight = null;
 let feedEpoch = 0;
-const FEED_FRESH_MS = 15000;
+const FEED_FRESH_MS = 60000;
 function clearListingFeeds() {
   feedEpoch++;
   listingFeedCache = favouriteFeedCache = listingFeedFlight = favouriteFeedFlight = null;
@@ -5225,26 +5231,72 @@ function invalidateListingFeeds() {
   if (favouriteFeedCache) favouriteFeedCache.at = 0;
 }
 function renderCachedListingFeed() {
-  if (!listingFeedCache) return;
+  if (!listingFeedCache || (state.view && state.view !== "listings")) return;
+  if (state.listings === listingFeedCache.rows) return;
   state.listings = listingFeedCache.rows;
   renderListings();
+}
+function renderCachedFavouriteFeed() {
+  if (!favouriteFeedCache || (state.view && state.view !== "sourcing")) return;
+  if (state.vintedFavourites === favouriteFeedCache.rows) return;
+  state.vintedFavourites = favouriteFeedCache.rows;
+  state.favouriteSync = favouriteFeedCache.sync;
+  renderVintedFavourites();
+}
+function listingFeedNote() {
+  return listingFeedCache?.agePending ? "Listings loaded · recovering missing posting ages…"
+    : listingFeedCache?.ageError ? "Listings loaded · historical age recovery failed" : "";
+}
+function recoverListingAges(snapshot, epoch) {
+  if (!snapshot.agePending || snapshot.ageFlight) return;
+  snapshot.ageFlight = (async () => {
+    try {
+      const data = await api("/api/app/listings?recover_ages=true");
+      if (epoch !== feedEpoch || listingFeedCache !== snapshot || !state.me) return;
+      const recovered = new Map((data.listings || []).map(row => [row.id, row]));
+      let changed = false;
+      const ageFields = ["listed_at", "listed_at_source", "listed_age_seconds",
+        "listed_age_source", "listed_age_text", "age_calculated_at"];
+      const rows = snapshot.rows.map(row => {
+        const next = recovered.get(row.id);
+        if (!next || (!next.listed_at && next.listed_age_seconds == null)) return row;
+        if (!ageFields.some(key => row[key] !== next[key])) return row;
+        changed = true;
+        return {...row, ...Object.fromEntries(ageFields.map(key => [key, next[key]]))};
+      });
+      if (changed) {
+        snapshot.rows = rows;
+        renderCachedListingFeed();
+      }
+    } catch (error) {
+      snapshot.ageError = true;
+    } finally {
+      snapshot.agePending = false;
+      snapshot.ageFlight = null;
+      if (epoch === feedEpoch && listingFeedCache === snapshot && state.me)
+        $("#listings-sync-note").textContent = listingFeedNote();
+    }
+  })();
 }
 async function loadListingFeed(force = false) {
   if (!force && listingFeedCache && Date.now() - listingFeedCache.at < FEED_FRESH_MS) return;
   if (listingFeedFlight) return listingFeedFlight;
   const epoch = feedEpoch;
   const flight = (async () => {
-    const data = await api("/api/app/listings");
+    const data = await api("/api/app/listings?recover_ages=false");
     if (epoch !== feedEpoch || !state.me) return;
-    listingFeedCache = {rows:(data.listings || []).filter(row => row.channel !== "biblio"), at:Date.now()};
+    listingFeedCache = {rows:(data.listings || []).filter(row => row.channel !== "biblio"),
+      at:Date.now(), agePending:Boolean(data.age_history_pending)};
     renderCachedListingFeed();
-    $("#listings-sync-note").textContent = "";
+    $("#listings-sync-note").textContent = listingFeedNote();
+    recoverListingAges(listingFeedCache, epoch);
   })();
   listingFeedFlight = flight;
   try { await flight; }
   finally { if (listingFeedFlight === flight) listingFeedFlight = null; }
 }
 async function loadFavouriteFeed(force = false) {
+  renderCachedFavouriteFeed();
   if (!force && favouriteFeedCache && Date.now() - favouriteFeedCache.at < FEED_FRESH_MS) return;
   if (favouriteFeedFlight) return favouriteFeedFlight;
   const epoch = feedEpoch;
@@ -5252,9 +5304,7 @@ async function loadFavouriteFeed(force = false) {
     const data = await api("/api/app/vinted-favourites");
     if (epoch !== feedEpoch || !state.me) return;
     favouriteFeedCache = {rows:data.favourites || [], sync:data.sync || {}, at:Date.now()};
-    state.vintedFavourites = favouriteFeedCache.rows;
-    state.favouriteSync = favouriteFeedCache.sync;
-    renderVintedFavourites();
+    renderCachedFavouriteFeed();
   })();
   favouriteFeedFlight = flight;
   try { await flight; }
@@ -5266,16 +5316,11 @@ async function listings({force = false} = {}) {
   if (cached) renderCachedListingFeed();
   $("#listings-sync-note").textContent = cached ? "Showing saved listings · checking for changes…" : "Loading listings…";
   const listingTask = loadListingFeed(force).then(() => {
-    if (epoch === feedEpoch) $("#listings-sync-note").textContent = "";
+    if (epoch === feedEpoch) $("#listings-sync-note").textContent = listingFeedNote();
   }).catch(error => {
     if (epoch !== feedEpoch) return;
     $("#listings-sync-note").textContent = cached ? "Refresh failed · showing previously loaded listings" : "Could not load listings";
     if (!cached) throw error;
-  });
-  // Favourites must never delay the primary listings table.
-  if (favouriteFeedCache) renderVintedFavourites();
-  void loadFavouriteFeed(force).catch(error => {
-    if (epoch === feedEpoch) $("#favourites-sync-note").textContent = "Could not refresh favourites: " + error.message;
   });
   if (!cached || force) await listingTask;
   else void listingTask.catch(error => flash(error.message, true));
@@ -5412,8 +5457,7 @@ function renderListings() {
       + "</tbody></table>"
     : '<div class="empty">No matching listings.</div>';
   listingsMarkup = globalThis.CategoryTables?.markup("listing", listingsMarkup, filtered) || listingsMarkup;
-  replaceStableTable("#listings-table", listingsMarkup);
-  bindCrossListButtons();
+  if (replaceStableTable("#listings-table", listingsMarkup)) bindCrossListButtons();
 }
 
 function favouriteComparator(sort) {
