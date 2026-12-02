@@ -856,7 +856,7 @@ async function api(url, options = {}) {
   if (!response.ok) {
     throw new Error(body?.detail || body || ("HTTP " + response.status));
   }
-  if (!["GET", "HEAD"].includes(method) && path.startsWith("/api/app/")) invalidateListingFeeds();
+  if (!["GET", "HEAD"].includes(method) && path.startsWith("/api/app/") && !["/api/app/reseller/calculate","/api/app/reseller/bundle"].includes(path)) invalidateListingFeeds();
   return body;
 }
 
@@ -1001,20 +1001,19 @@ relocateConnectorPanels();
 // Small, reusable task navigation. All forms, controls, and charts retain their
 // original DOM nodes; switching sections never rebuilds or resets user input.
 const workspaceTabState = {};
-function activateWorkspaceTab(group, tab) {
+const commonPageViews = new Set(["today","inventory","sourcing","listings","sales","finance","analytics","connections","settings"]);
+const legacyWorkspaceRoutes = {reconcile:["inventory","match"],imports:["settings","files"]};
+function activateWorkspaceTab(group, tab, {load: shouldLoad=true, history=true}={}) {
+  if(group==="sales"&&tab==="costs"){group="finance";tab="costs";}
+  if(group==="analytics"&&tab==="finance"){group="finance";tab="overview";}
+  if(group==="listings"&&tab==="favourites"){group="sourcing";tab="favourites";}
   const bar = $('[data-workspace-tabs="' + group + '"]');
   if (!bar) return false;
   const selected = bar.querySelector('[data-workspace-tab="' + tab + '"]');
   if (!selected) return false;
+  const changed=workspaceTabState[group]!==tab;
   workspaceTabState[group] = tab;
-  if (group === "analytics" && state.view === "analytics" && globalThis.ResellerTools) {
-    if (tab === "finance") globalThis.ResellerTools.loadFinance().catch(error=>flash(error.message,true));
-    else if (!globalThis.ResellerTools.analyticsLoaded()) analytics().catch(error=>flash(error.message,true));
-  }
-  // The cost review has its own tab. Never hide it based on the order filter.
-  if (group === "sales" && tab === "shipping" && state.view === "sales") loadSellerWorkflows().catch(error => flash(error.message,true));
-  if (group === "inventory" && tab === "prep" && state.view === "inventory") loadSellerWorkflows().catch(error => flash(error.message,true));
-  if (group === "sales") {
+  if (group === "finance") {
     const card = $("#purchase-cost-card");
     if (card) card.classList.toggle("hidden", tab !== "costs");
   }
@@ -1060,9 +1059,13 @@ function activateWorkspaceTab(group, tab) {
     if (!panel.dataset.workspacePanel.startsWith(group + ":")) return;
     panel.classList.toggle("hidden", panel.dataset.workspacePanel !== group + ":" + tab);
   });
+  if (changed && state.view===group && commonPageViews.has(group)) {
+    if(history)window.history.pushState({}, "", window.location.pathname+window.location.search+hashForView(group)+"/"+tab);
+    if(shouldLoad)load(group);
+  }
   return true;
 }
-$$("[data-workspace-tabs]").forEach(bar => {
+$("[data-workspace-tabs]").forEach(bar => {
   const group = bar.dataset.workspaceTabs;
   const tabs = Array.from(bar.querySelectorAll("[data-workspace-tab]"));
   tabs.forEach((button, index) => {
@@ -1080,7 +1083,7 @@ $$("[data-workspace-tabs]").forEach(bar => {
       next.focus();
     };
   });
-  activateWorkspaceTab(group, workspaceTabState[group] || tabs[0]?.dataset.workspaceTab);
+  activateWorkspaceTab(group, workspaceTabState[group] || tabs[0]?.dataset.workspaceTab,{load:false,history:false});
 });
 
 // Advanced filters must advertise when a hidden filter is active; otherwise
@@ -1119,10 +1122,6 @@ optionalFilterGroups.forEach(([selector, fields, , reset]) => {
 });
 updateOptionalFilterSummaries();
 
-const commonPageViews = new Set([
-  "today", "inventory", "listings", "sales", "analytics",
-  "reconcile", "imports", "connections", "settings",
-]);
 function currentConnectorPage(view = state.view) {
   return connectorPageViews.has(view) ? view.slice("connector-".length) : null;
 }
@@ -1133,25 +1132,34 @@ function routeFromHash() {
     const view = "connector-" + path.slice("connectors/".length);
     return connectorPageViews.has(view) ? view : "connections";
   }
-  return commonPageViews.has(path) ? path : "today";
+  const [page,tab]=path.split("/");
+  if (legacyWorkspaceRoutes[page]) return page;
+  if (commonPageViews.has(page)) return tab ? page+"/"+tab : page;
+  return "today";
 }
 function hashForView(view) {
   const connector = currentConnectorPage(view);
   return connector ? "#/connectors/" + connector : "#/" + view;
 }
-const navShortNames = {
-  today:"T", inventory:"I", listings:"L", sales:"S", analytics:"A",
-  reconcile:"R", imports:"↕", connections:"C", settings:"⚙",
+// Local, dependency-free outline icons; accessible names remain on buttons.
+const navIcons = {
+  today:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18m-12 5 2 2 4-4"/>',
+  inventory:'<path d="m3 7 9-4 9 4v10l-9 4-9-4zM3 7l9 4 9-4M12 11v10M7.5 5l9 4"/>',
+  sourcing:'<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',
+  listings:'<path d="M3 3h8l10 10-8 8L3 11z"/><circle cx="8" cy="8" r="1"/>',
+  sales:'<path d="M3 5h12v12H3zm12 5h4l3 4v3h-7"/><circle cx="7" cy="19" r="2"/><circle cx="18" cy="19" r="2"/>',
+  finance:'<rect x="3" y="5" width="18" height="15" rx="2"/><path d="M3 8h18m-6 4h6v5h-6z"/>',
+  analytics:'<path d="M3 3v18h18M7 16v-5m5 5V7m5 9v-8"/>',
+  connections:'<path d="M3 9l2-5h14l2 5M3 9v3a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0V9M5 15v6h14v-6M9 21v-6h6v6"/>',
+  settings:'<circle cx="12" cy="12" r="3"/><path d="M10 3h4l1 3 3 1 3 3v4l-3 3-3 1-1 3h-4l-1-3-3-1-3-3v-4l3-3 3-1z"/>'
 };
 $$(".nav").forEach((button) => {
   const view = button.dataset.view;
   const label = button.textContent.trim();
-  const short = button.dataset.short || navShortNames[view] || label.slice(0,2);
-  button.dataset.short = short;
+  const icon = navIcons[view] || navIcons.settings;
   button.title = label;
   button.setAttribute("aria-label", label);
-  button.innerHTML = '<span class="nav-short" aria-hidden="true">' + esc(short)
-    + '</span><span class="nav-text">' + esc(label) + '</span>';
+  button.innerHTML = '<span class="nav-short" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'+icon+'</svg></span><span class="nav-text">' + esc(label) + '</span>';
   button.onclick = () => selectView(view);
 });
 
@@ -1195,10 +1203,13 @@ document.addEventListener("click", event => {
 });
 window.addEventListener("popstate", () => {
   const view = routeFromHash();
-  if (state.me && state.view !== view) selectView(view, {historyMode:"none"});
+  if (state.me) selectView(view, {historyMode:"none"});
 });
 
-async function selectView(view, {historyMode = "push"} = {}) {
+async function selectView(view, {historyMode = "push", tab = null} = {}) {
+  const alias=legacyWorkspaceRoutes[view];
+  if(alias){[view,tab]=alias;}
+  else if(view.includes("/")){[view,tab]=view.split("/");}
   if (!commonPageViews.has(view) && !connectorPageViews.has(view)) view = "today";
   const channel = currentConnectorPage(view);
   if (state.connectorChannel && state.connectorChannel !== channel) {
@@ -1209,9 +1220,10 @@ async function selectView(view, {historyMode = "push"} = {}) {
       && !$("#shell").classList.contains("sidebar-collapsed")) {
     setSidebarCollapsed(true, false);
   }
-  if (historyMode !== "none" && window.location.hash !== hashForView(view)) {
+  const route=hashForView(view)+(tab && commonPageViews.has(view)?"/"+tab:"");
+  if (historyMode !== "none" && window.location.hash !== route) {
     window.history[historyMode === "replace" ? "replaceState" : "pushState"](
-      {}, "", window.location.pathname + window.location.search + hashForView(view));
+      {}, "", window.location.pathname + window.location.search + route);
   }
   if (view !== "inventory" && state.storeStockAuditTimer) {
     clearTimeout(state.storeStockAuditTimer);
@@ -1226,9 +1238,7 @@ async function selectView(view, {historyMode = "push"} = {}) {
   state.view = view;
   $$(".nav").forEach((button) => {
     const exact = button.dataset.view === view;
-    const parentActive = Boolean(channel)
-      && $("#shell").classList.contains("sidebar-collapsed")
-      && button.dataset.view === "connections";
+    const parentActive = Boolean(channel) && button.dataset.view === "connections";
     button.classList.toggle("active", exact || parentActive);
     if (exact) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
@@ -1239,20 +1249,34 @@ async function selectView(view, {historyMode = "push"} = {}) {
   $("#page-title").textContent = channel
     ? (channel === "vinted" ? "Vinted" : connectorSchemas[channel]?.title || channel)
     : $('.nav[data-view="' + view + '"]').getAttribute("aria-label");
+  if(tab) activateWorkspaceTab(view,tab,{load:false,history:false});
   await load(view);
 }
 
 async function load(view) {
   try {
     if (view === "today") await today();
-    else if (view === "inventory") await inventory();
-    else if (view === "reconcile") await reconcile();
-    else if (view === "listings") await listings();
-    else if (view === "sales") await sales();
-    else if (view === "analytics") await analytics();
-    else if (view === "imports") await imports();
+    else if (view === "inventory") {
+      if(workspaceTabState.inventory==="match")await reconcile();
+      else if(workspaceTabState.inventory==="prep")await loadSellerWorkflows();
+      else await inventory();
+    } else if (view === "sourcing") {
+      if(workspaceTabState.sourcing==="favourites")await loadFavouriteFeed();
+      else await globalThis.ResellerTools?.loadSourcing(workspaceTabState.sourcing);
+    } else if (view === "listings") {
+      if(workspaceTabState.listings==="review")await loadListingReview();
+      else await listings();
+    } else if (view === "sales") {
+      if(workspaceTabState.sales==="shipping")await loadSellerWorkflows();
+      else await sales();
+    } else if(view==="finance"){
+      if(workspaceTabState.finance==="costs")await loadAcquisitionCosts();
+      else await globalThis.ResellerTools?.loadFinance();
+    } else if (view === "analytics") await analytics();
     else if (view === "connections" || currentConnectorPage(view)) await connections();
-    else if (view === "settings") await settings();
+    else if (view === "settings") {
+      if(workspaceTabState.settings==="files")await imports();else await settings();
+    }
   } catch (error) {
     flash(error.message, true);
   }
@@ -1447,7 +1471,7 @@ function renderTodayWorkQueue(rows, total) {
         await loadSellerWorkflows();
       }
       if (button.dataset.kind === "purchase_cost" && view === "sales") {
-        activateWorkspaceTab("sales", "costs");
+        await selectView("finance",{tab:"costs"});
         renderPurchaseCostSuggestions();
         $("#purchase-cost-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
       }
@@ -3370,8 +3394,7 @@ $("#store-stock-audit-start").onclick = async () => {
 
 let inventoryRequestSequence = 0;
 async function inventory() {
-  if (workspaceTabState.inventory === "prep") loadSellerWorkflows().catch(error=>flash(error.message,true));
-  const sequence = ++inventoryRequestSequence;
+   const sequence = ++inventoryRequestSequence;
   const category = globalThis.CategoryTables?.category("inventory", state.me,
     () => inventory().catch(error => flash(error.message, true))) || "";
   const q = encodeURIComponent($("#inventory-q").value.trim());
@@ -5496,7 +5519,7 @@ function renderVintedFavourites() {
   const configured = globalThis.CategoryTables?.markup("favourite", markup, rows) || markup;
   if (replaceStableTable("#favourites-table", configured)) {
     host.querySelectorAll("[data-favourite-id]").forEach(row => {
-      if (openDetails.has(row.dataset.favouriteId)) row.querySelector("details").open = true;
+      if (openDetails.has(row.dataset.favouriteId) && row.querySelector("details")) row.querySelector("details").open = true;
     });
   }
 }
@@ -5764,9 +5787,12 @@ $("#favourites-photos").onclick = async () => {
   finally { button.disabled = false; }
 };
 
+async function loadAcquisitionCosts(){
+  state.purchaseCostSuggestions=await api("/api/app/purchase-cost-suggestions");
+  renderPurchaseCostSuggestions();
+}
 async function sales() {
-  if (workspaceTabState.sales === "shipping") loadSellerWorkflows().catch(error=>flash(error.message,true));
-  // Revenue must display even if order rows or optional cost suggestions fail.
+   // Revenue must display even if order rows or optional cost suggestions fail.
   const revenueTask = showRevenueSummary("#sales-lifetime-metrics");
   const [rowsResult, costsResult] = await Promise.allSettled([
     api("/api/app/sales"),
@@ -5787,7 +5813,7 @@ function renderPurchaseCostSuggestions() {
   const data = state.purchaseCostSuggestions || {};
   const rows = data.suggestions || [];
   const card = $("#purchase-cost-card");
-  const visible = workspaceTabState.sales === "costs";
+  const visible = workspaceTabState.finance === "costs";
   card.classList.toggle("hidden", !visible);
 
   const parts = [];
@@ -6394,9 +6420,12 @@ function renderSalesTrends(history,summary) {
 }
 
 let analyticsLoadSequence = 0;
+async function loadListingReview(){
+  const data=await api("/api/app/analytics/vinted?period=90");
+  renderListingRecommendations(data.recommendations||[]);
+}
 async function analytics() {
-  if (workspaceTabState.analytics === "finance" && globalThis.ResellerTools) return globalThis.ResellerTools.loadFinance();
-  const period=$("#analytics-days").value || "90";
+   const period=$("#analytics-days").value || "90";
   const requestId=++analyticsLoadSequence;
   const isCurrent=()=>requestId===analyticsLoadSequence
     && $("#analytics-days").value===period;
@@ -6488,14 +6517,13 @@ async function analytics() {
       ).join("")+'</tbody></table>'
     :'<div class="empty">No Vinted listing history yet.</div>';
   $$(".analytics-listing").forEach(row=>{
-    row.onclick=()=>loadListingHistory(row.dataset.id);
+    row.onclick=async()=>{await selectView("listings",{tab:"review"});await loadListingHistory(row.dataset.id);};
   });
 }
 
 $("#analytics-days").onchange = () => analytics().catch((error) => flash(error.message, true));
 $("#analytics-edit-sale-costs").onclick = async () => {
-  await selectView("sales");
-  activateWorkspaceTab("sales","costs");
+  await selectView("finance",{tab:"costs"});
   $("#sale-cost-backfill-card").scrollIntoView({behavior:"smooth",block:"start"});
 };
 
@@ -8700,14 +8728,12 @@ function renderSellerWorkflows() {
 }
 async function openSellerWorkflow(mode,id) {
   if (mode==="review") {
-    await selectView("analytics"); activateWorkspaceTab("analytics","detail");
+    await selectView("listings",{tab:"review"});
     if (id) await loadListingHistory(id);
     return;
   }
   const group=mode==="shipping"?"sales":"inventory";
-  await selectView(group); activateWorkspaceTab(group,mode);
-  // A second load cancels the tab's background request and provides a focus target.
-  await loadSellerWorkflows();
+  await selectView(group,{tab:mode});
   if (id) {
     const filter=$(mode==="shipping"?"#shipping-filter":"#prep-filter");
     filter.value=""; $(mode==="shipping"?"#shipping-search":"#prep-search").value="";

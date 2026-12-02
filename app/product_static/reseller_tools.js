@@ -6,7 +6,7 @@ globalThis.ResellerTools = (() => {
   const prefix="/api/app/reseller";
   let token=0, financeSeq=0, financeData=null, reportLoaded=false, context=null;
   function resetSession(){
-    token++; financeSeq++; financeData=null; reportLoaded=false; context=null;
+    token++; financeSeq++; financeData=null; catalogData=null; reportLoaded=false; context=null;
     clearTimeout(calcTimer); calculationSeq++;
     body.replaceChildren(); error.textContent="";
     document.getElementById("finance-report").replaceChildren();
@@ -78,15 +78,17 @@ globalThis.ResellerTools = (() => {
     },180);
   }
   async function sourceList(){
-    const t=open("Sourcing shortlist");
+    const t=++token;context=null;if(dialog.open)dialog.close();
+    const host=document.getElementById("sourcing-shortlist-content");host.textContent="Loading…";
     const data=await api(prefix+"/sourcing");
     const rows=data.sources||[];
-    show(t,actions(btn("New candidate","new-source","",true)+btn("Brand & model library","catalog"))
+    if(t!==token && state.view!=="sourcing")return;
+    host.innerHTML=actions(btn("New candidate","new-source","",true))
       +table(["Candidate","Status","Asking / expected sale","Estimated profit","Maximum purchase",""],rows.map(r=>{
         const c=r.deal.currency;return [esc(r.title)+'<div class="sub">'+esc([r.brand,r.model].filter(Boolean).join(" · "))+'</div>',esc(r.status),
           esc(showMoney(r.favourite?.price_cents??r.deal.purchase_cents,c)+" / "+showMoney(r.deal.sale_cents,c)),esc(showMoney(r.calculation.profit_cents,c)),esc(showMoney(r.calculation.max_purchase_cents,c)),
           btn("Open","source",r.id)];
-      })),{kind:"sources"});
+      }));
   }
   function comparableRow(c={}){
     return '<div class="comparable-row">'+grid(select("Evidence","comp_kind",[["sold","Sold price"],["asking","Asking price"]],c.kind||"asking")+cashInput("Price","comp_price",c.price_cents,true)+field("Currency","comp_currency",c.currency||"EUR","text",'maxlength="3" required')+field("Date","comp_date",c.date||"","date")+field("Source URL","comp_url",c.url||"","url",'maxlength="1000"')+field("Notes","comp_note",c.note||""))
@@ -137,9 +139,11 @@ globalThis.ResellerTools = (() => {
     if(!source)throw Error("Candidate not found");
     show(t,'<p>'+esc(source.title)+'</p>'+form("purchase",grid(field("SKU","sku","","text",'required maxlength="100"')+cashInput("Actual purchase price","purchase_cents",source.deal.purchase_cents,true)+cashInput("Inbound shipping","purchase_shipping_cents",source.deal.purchase_shipping_cents)+cashInput("Buyer protection","buyer_protection_cents",source.deal.buyer_protection_cents)+field("Purchase date","date",todayDate(),"date","required")+field("Storage location","location",""))+checkbox("Record acquisition cash outflow (off-platform purchase)","record_cash",false)+actions(submit("Add to stock")+btn("Back","source",id))),{kind:"purchase",id});
   }
+  let catalogData=null;
   async function catalog(){
-    const t=open("Brand & model library"),data=await api(prefix+"/catalog");
-    show(t,actions(btn("New model","new-catalog","",true)+btn("Shortlist","sources"))+table(["Brand / model","Wishlist","Buy ceiling","Resale range","Own stock / sold",""],[...data.catalog.map(r=>[esc(r.brand+" · "+r.model),r.wishlist?"Yes":"—",esc(showMoney(r.max_buy_cents,r.currency)),esc(showMoney(r.resale_low_cents,r.currency)+" – "+showMoney(r.resale_high_cents,r.currency)),esc((r.observed.stock||0)+" / "+(r.observed.sold||0)),btn("Edit","catalog-entry",r.id)]),...data.observed.map((r,i)=>[esc(r.brand+" · "+r.model),"—","—","—",esc(r.stock+" / "+r.sold),btn("Add details","catalog-observed",String(i))])]),{kind:"catalog",data});
+    const host=document.getElementById("sourcing-models-content");host.textContent="Loading…";
+    const data=await api(prefix+"/catalog");catalogData=data;
+    host.innerHTML=actions(btn("New model","new-catalog","",true))+table(["Brand / model","Wishlist","Buy ceiling","Resale range","Own stock / sold",""],[...data.catalog.map(r=>[esc(r.brand+" · "+r.model),r.wishlist?"Yes":"—",esc(showMoney(r.max_buy_cents,r.currency)),esc(showMoney(r.resale_low_cents,r.currency)+" – "+showMoney(r.resale_high_cents,r.currency)),esc((r.observed.stock||0)+" / "+(r.observed.sold||0)),btn("Edit","catalog-entry",r.id)]),...data.observed.map((r,i)=>[esc(r.brand+" · "+r.model),"—","—","—",esc(r.stock+" / "+r.sold),btn("Add details","catalog-observed",String(i))])]);
   }
   function catalogForm(entry={}){
     const t=open("Model details");
@@ -187,7 +191,7 @@ globalThis.ResellerTools = (() => {
   async function returnParent(parent){
     if(parent?.kind==="item")return itemTools(parent.id);
     if(parent?.kind==="sale")return saleTools(parent.id);
-    close();if(state.view==="analytics"&&workspaceTabState.analytics==="finance")await loadFinance();
+    close();if(state.view==="finance"&&workspaceTabState.finance==="overview")await loadFinance();
   }
   async function bundleForm(){
     const ids=selectedInventoryIds(),rows=state.inventoryItems.filter(i=>ids.includes(i.id));
@@ -251,15 +255,15 @@ globalThis.ResellerTools = (() => {
     e.preventDefault();button.disabled=true;
     try{
       if(a==="close")close();
-      else if(a==="sources")await sourceList();
+      else if(a==="sources"){close();await selectView("sourcing",{tab:"shortlist"});}
       else if(a==="new-source")newSource();
       else if(a==="source")await openSource(id);
       else if(a==="assess")await assess(id);
       else if(a==="purchase")await purchase(id);
-      else if(a==="catalog")await catalog();
+      else if(a==="catalog"){close();await selectView("sourcing",{tab:"models"});}
       else if(a==="new-catalog")catalogForm();
-      else if(a==="catalog-entry")catalogForm(ctx.data.catalog.find(r=>r.id===id));
-      else if(a==="catalog-observed")catalogForm(ctx.data.observed[Number(id)]);
+      else if(a==="catalog-entry")catalogForm(catalogData.catalog.find(r=>r.id===id));
+      else if(a==="catalog-observed")catalogForm(catalogData.observed[Number(id)]);
       else if(a==="item")await itemTools(id);
       else if(a==="sale")await saleTools(id);
       else if(a==="bundle")await bundleForm();
@@ -276,7 +280,7 @@ globalThis.ResellerTools = (() => {
       else if(a==="remove-task")button.closest(".repair-task").remove();
       else if(a.startsWith("delete-")&&window.confirm("Delete this record?")){
         await del(id);
-        if(a==="delete-source")await sourceList();else if(a==="delete-catalog")await catalog();else if(ctx?.id)await returnParent({kind:ctx.kind,id:ctx.id});else await loadFinance();
+        if(a==="delete-source"){close();await selectView("sourcing",{tab:"shortlist"});}else if(a==="delete-catalog"){close();await selectView("sourcing",{tab:"models"});}else if(ctx?.id)await returnParent({kind:ctx.kind,id:ctx.id});else await loadFinance();
       }
     }catch(err){setError(err);}finally{button.disabled=false;}
   });
@@ -294,7 +298,7 @@ globalThis.ResellerTools = (() => {
         const result=await post("/sourcing/"+ctx.id+"/purchase",{sku:get(v,"sku"),purchase_cents:cents(v,"purchase_cents"),purchase_shipping_cents:cents(v,"purchase_shipping_cents"),buyer_protection_cents:cents(v,"buyer_protection_cents"),date:get(v,"date"),location:get(v,"location"),record_cash:checked(v,"record_cash")});
         await itemTools(result.inventory_id);if(state.view==="inventory")await inventory();
       }else if(kind==="catalog"){
-        await post("/catalog",{brand:get(v,"brand"),model:get(v,"model"),material:get(v,"material"),currency:currency(v),max_buy_cents:cents(v,"max_buy_cents",true),resale_low_cents:cents(v,"resale_low_cents",true),resale_high_cents:cents(v,"resale_high_cents",true),difficulty:get(v,"difficulty"),wishlist:checked(v,"wishlist"),authentication:get(v,"authentication"),techniques:get(v,"techniques"),notes:get(v,"notes"),reference_url:get(v,"reference_url")});await catalog();
+        await post("/catalog",{brand:get(v,"brand"),model:get(v,"model"),material:get(v,"material"),currency:currency(v),max_buy_cents:cents(v,"max_buy_cents",true),resale_low_cents:cents(v,"resale_low_cents",true),resale_high_cents:cents(v,"resale_high_cents",true),difficulty:get(v,"difficulty"),wishlist:checked(v,"wishlist"),authentication:get(v,"authentication"),techniques:get(v,"techniques"),notes:get(v,"notes"),reference_url:get(v,"reference_url")});close();await selectView("sourcing",{tab:"models"});
       }else if(kind==="restoration"){
         await post("/items/"+ctx.id+"/restoration",{stage:get(v,"stage"),authenticity:get(v,"authenticity"),inspection:get(v,"inspection"),authentication_notes:get(v,"authentication_notes"),target_price_cents:cents(v,"target_price_cents",true),planned_cost_cents:cents(v,"planned_cost_cents",true),tasks:repairTasks(node)},"PUT");await itemTools(ctx.id);if(state.view==="inventory")await inventory();
       }else if(kind==="photo"){
@@ -303,11 +307,11 @@ globalThis.ResellerTools = (() => {
         const scope=get(v,"scope"),payload={scope,subject_id:scope==="overhead"?null:get(v,"subject_id")||null,category:scope==="acquisition"?"acquisition":get(v,"category"),amount_cents:cents(v,"amount_cents"),currency:currency(v),date:get(v,"date"),units:scope==="item"?Number(v.get("units")||1):1,minutes:Number(v.get("minutes")||0),note:get(v,"note")};
         await post("/expenses"+(ctx.entry?"/"+ctx.entry.id:""),payload,ctx.entry?"PUT":"POST");await returnParent(ctx.parent);
       }else if(kind==="sale-review"){
-        await post("/sales/"+ctx.id+"/review",{complete:checked(v,"complete")},"PUT");await saleTools(ctx.id);if(state.view==="analytics"&&workspaceTabState.analytics==="finance")await loadFinance();
+        await post("/sales/"+ctx.id+"/review",{complete:checked(v,"complete")},"PUT");await saleTools(ctx.id);if(state.view==="finance"&&workspaceTabState.finance==="overview")await loadFinance();
       }else if(kind==="bundle")await calcBundle(node);
       else if(kind==="budget"){await post("/budgets",{month:get(v,"month"),currency:currency(v),amount_cents:cents(v,"amount_cents")});close();await loadFinance();}
       if(kind!=="bundle")flash("Saved.");
     }catch(err){setError(err);}finally{button.disabled=false;}
   });
-  return {resetSession,loadFinance,openSource,openDuplicates,analyticsLoaded:()=>reportLoaded,markAnalyticsLoaded:()=>{reportLoaded=true;}};
+  return {resetSession,loadFinance,openSource,openDuplicates,loadSourcing:tab=>tab==="models"?catalog():sourceList(),analyticsLoaded:()=>reportLoaded,markAnalyticsLoaded:()=>{reportLoaded=true;}};
 })();

@@ -2490,3 +2490,13 @@ main > header .eyebrow{color:#436e65}
 #reseller-dialog .table-wrap table,#finance-report .table-wrap table{min-width:540px}
 #reseller-dialog input[name="qty"]{width:85px}
 @media(max-width:600px){#reseller-dialog{width:calc(100vw - 12px);max-height:96dvh}#reseller-dialog-body{padding:12px}#reseller-dialog .form-grid{grid-template-columns:1fr 1fr}#reseller-dialog input,#reseller-dialog select,#reseller-dialog textarea{font-size:16px;min-height:42px;width:100%}#reseller-dialog .btn{min-height:40px}#reseller-dialog .reseller-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* Consistent outline navigation icons and a compact short-screen layout. */
+#workspace-navigation .nav-short{display:flex;flex:0 0 24px;width:24px;height:24px;background:transparent;color:inherit}
+#workspace-navigation .nav-short svg{width:20px;height:20px}
+.shell.sidebar-collapsed #workspace-navigation .nav-short{background:transparent}
+.shell aside #workspace-navigation .nav-short{display:flex}
+#workspace-navigation .nav-text{line-height:1.2}
+@media(max-height:760px){.shell aside{padding-top:10px;padding-bottom:10px}.sidebar-top{margin-bottom:8px}.shell aside #workspace-navigation .nav{min-height:36px;padding:7px 10px}.shell .nav-group+.nav-group{margin-top:5px;padding-top:5px}main>header{padding:10px 15px;margin-bottom:12px}main>header .eyebrow{display:none}.dashboard-page-intro{margin:4px 0 10px}}
+@media(max-width:900px){.shell aside #workspace-navigation .nav-short{display:flex}.shell #app-sidebar #workspace-navigation{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:480px){#reseller-dialog .form-grid{grid-template-columns:minmax(0,1fr)}}
