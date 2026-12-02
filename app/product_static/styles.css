@@ -2503,3 +2503,163 @@ main > header .eyebrow{color:#436e65}
 
 /* Compact fulfilment queue. Full shipping fields are disclosed per order. */
 .shipping-rows{display:grid;gap:8px}.shipping-row{border:1px solid var(--border);border-radius:8px;padding:10px}.shipping-row-summary{display:grid;grid-template-columns:24px minmax(120px,2fr) minmax(70px,1fr) minmax(80px,1fr) auto auto;gap:10px;align-items:center}.shipping-row-summary>.shipping-title:first-child{grid-column:2}.shipping-title{display:grid;gap:3px;min-width:0}.shipping-title strong{overflow-wrap:anywhere}.shipping-row details{margin-top:8px}.shipping-row details>summary{cursor:pointer;color:var(--muted);font-size:.86rem}.shipping-row .workflow-card{margin-top:10px;box-shadow:none}.shipping-row .shipping-select{width:18px;height:18px}.shipping-row .sub{font-size:.8rem;color:var(--muted)}@media(max-width:600px){.shipping-row-summary{grid-template-columns:22px minmax(0,1fr) auto;gap:6px}.shipping-row-summary>.shipping-title{grid-column:2/4}.shipping-row-summary>span{font-size:.8rem}.shipping-row-summary>.btn{grid-column:2/4;justify-self:start}}
+
+/* Shared category-table geometry. Column identity travels with the header and
+   every body cell, so reordering or adding a field cannot change alignment. */
+.table-wrap table[data-category-table] :is(th,td)[data-column-key]{
+  padding-block:9px;padding-inline:10px 18px;vertical-align:middle;
+  text-align:start;min-width:0;max-width:none;overflow-wrap:anywhere;
+}
+.table-wrap table[data-category-table] :is(th,td)[data-column-align="end"]{
+  text-align:end;font-variant-numeric:tabular-nums;
+}
+.table-wrap table[data-category-table] :is(th,td)[data-column-key="base:Select"]{
+  text-align:center;padding-inline:4px;
+}
+.table-wrap table[data-category-table] td[data-column-align="controls"] :is(input:not([type="checkbox"]),select,textarea){
+  max-width:100%;min-width:0;
+}
+.table-wrap table[data-category-table] td[data-column-key="base:Actions"] .btn{
+  max-width:100%;white-space:normal;
+}
+.category-table-settings .category-view-toolbar{
+  display:flex;align-items:center;gap:8px;
+}
+.category-view-toolbar :is(input,select,.btn){
+  min-height:38px;min-width:0;max-width:100%;margin:0;
+}
+.category-view-toolbar :is(input,select){flex:1 1 150px}
+.category-column-option label{margin:0;min-height:32px}
+@container data-table (max-width:580px){
+  .table-wrap table[data-category-table].mobile-cards td[data-column-key]{
+    text-align:start;
+  }
+}
+
+/* Shared disclosures: a visible action with native keyboard/touch behaviour.
+   Keep the complete summary clickable, including its text and description. */
+:is(#shell,#reseller-dialog,#item-marketplaces-panel) details:not([data-native-summary])>summary{
+  position:relative;cursor:pointer;list-style:none!important;
+  min-height:42px;padding:10px 90px 10px 12px!important;
+  border:1px solid var(--line);border-radius:8px;
+  background:var(--card);color:var(--ink);font-weight:650;
+  line-height:1.5;overflow-wrap:anywhere;box-sizing:border-box;
+}
+:is(#shell,#reseller-dialog,#item-marketplaces-panel) details:not([data-native-summary])>summary::-webkit-details-marker{display:none!important}
+:is(#shell,#reseller-dialog,#item-marketplaces-panel) details:not([data-native-summary])>summary::marker{content:""}
+:is(#shell,#reseller-dialog,#item-marketplaces-panel) details:not([data-native-summary])>summary::before{content:none!important}
+:is(#shell,#reseller-dialog,#item-marketplaces-panel) details:not([data-native-summary])>summary::after{
+  content:"Show +"!important;position:absolute;right:9px;top:50%;
+  transform:translateY(-50%);display:flex;align-items:center;justify-content:center;
+  min-width:64px;min-height:28px;padding:3px 7px;border-radius:6px;
+  border:1px solid var(--accent);background:var(--soft);color:var(--accent-strong,var(--accent))!important;
+  font-size:12px!important;font-weight:700;line-height:1.2!important;white-space:nowrap;
+}
+:is(#shell,#reseller-dialog,#item-marketplaces-panel) details[open]:not([data-native-summary])>summary::after{content:"Hide −"!important}
+:is(#shell,#reseller-dialog,#item-marketplaces-panel) details:not([data-native-summary])>summary:hover{
+  border-color:var(--accent);background:var(--soft);
+}
+:is(#shell,#reseller-dialog,#item-marketplaces-panel) details:not([data-native-summary])>summary:focus-visible{
+  outline:3px solid var(--accent);outline-offset:2px;
+}
+:is(#shell,#reseller-dialog,#item-marketplaces-panel) details[open]:not([data-native-summary])>summary{
+  margin-bottom:10px;
+}
+#connections .marketplace-directory{overflow:hidden;padding:0}
+#connections .marketplace-directory-body{padding:18px 20px 20px;min-width:0}
+#connections .marketplace-directory .connections-shortcuts{
+  margin:0 0 16px;gap:8px;align-items:center;
+}
+#connections .marketplace-directory .connections-shortcuts .btn{min-height:42px;white-space:normal}
+#connections .marketplace-directory .connections-health-summary{margin:0 0 12px;padding:0;font-size:13px}
+#connections .marketplace-directory .marketplace-card-grid{
+  display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,250px),1fr));
+  gap:12px;padding:0;margin:0;align-items:stretch;
+}
+#connections .marketplace-directory .marketplace-card{
+  display:grid;grid-template-columns:minmax(0,1fr);
+  grid-template-rows:auto auto 1fr auto;align-content:stretch;align-items:start;
+  gap:9px;min-height:154px;padding:15px;text-align:left;
+}
+.marketplace-card-brand,.marketplace-heading{display:flex;align-items:center;gap:12px;min-width:0}
+.marketplace-card-brand{min-height:38px}
+.marketplace-card-brand strong{font-size:15px;line-height:1.3;overflow-wrap:anywhere}
+.marketplace-logo{width:32px;height:32px;flex:0 0 32px;display:block;fill:currentColor;color:var(--ink)}
+.marketplace-heading .marketplace-logo{width:34px;height:34px;flex-basis:34px}
+.marketplace-heading #connector-page-logo:empty{display:none}
+.marketplace-heading h2{margin:0;min-width:0;overflow-wrap:anywhere}
+.marketplace-card-status{
+  justify-self:start;border-radius:5px;background:var(--state-neutral-bg);
+  color:var(--state-neutral);font-size:12px;font-weight:650;padding:3px 7px;max-width:100%;
+  overflow-wrap:anywhere;
+}
+.marketplace-card-status[data-state="verified"],.marketplace-card-status[data-state="ready"]{background:var(--state-success-bg);color:var(--state-success)}
+.marketplace-card-status[data-state="attention"]{background:var(--state-warning-bg);color:var(--state-warning)}
+#connections .marketplace-card .connector-overview-detail{grid-column:auto}
+.marketplace-card-action{display:flex;justify-content:space-between;align-items:center;gap:8px;
+  border-top:1px solid var(--line);padding-top:8px;color:var(--accent-strong,var(--accent));
+  font-size:13px;font-weight:700;line-height:1.2}
+.marketplace-card-action span{font-size:20px;line-height:1}
+#connections .marketplace-directory .connections-other-markets{
+  margin:18px 0 0;padding-top:16px;border-top:1px solid var(--line);
+}
+#connections .marketplace-directory .connections-other-markets>summary{display:block;font-size:14px}
+#connections .marketplace-directory .connections-other-markets[open]>.marketplace-card-grid{margin-top:12px}
+@media(max-width:600px){
+  #connections .marketplace-directory-body{padding:12px}
+  #connections .marketplace-directory .connections-shortcuts .btn{flex:1 1 100%;text-align:center}
+  #connections .marketplace-directory .marketplace-card-grid{grid-template-columns:minmax(0,1fr)}
+  .marketplace-card-brand{min-height:32px}
+}
+
+/* Shared workflow surfaces, including narrow windows and contextual dialogs. */
+#flash:empty{display:none}
+#flash:not(:empty){position:sticky;top:8px;z-index:45;margin:0 0 12px;max-width:100%}
+#flash .flash{margin:0;overflow-wrap:anywhere;white-space:normal}
+.shipping-row{border-color:var(--line);min-width:0;background:var(--card)}
+.shipping-row-summary{grid-template-columns:24px minmax(0,2fr) minmax(0,1fr) minmax(0,1fr) minmax(0,.75fr) minmax(0,1fr)}
+.shipping-row-summary>*{min-width:0;overflow-wrap:anywhere}
+.shipping-row-summary>.btn{white-space:normal;min-height:40px}
+.shipping-row-summary>.pill{justify-self:start;white-space:normal}
+.shipping-select-placeholder{width:24px}
+#shipping-batch-controls{align-items:center;gap:8px}
+#shipping-batch-controls .shipping-select-all{display:flex;align-items:center;gap:8px;margin:0;min-height:40px}
+#shipping-batch-controls .shipping-select-all input{width:18px;height:18px;flex:none;margin:0}
+#shipping-selection-count{font-variant-numeric:tabular-nums}
+.repair-photo-group{margin:12px 0;padding:12px;border:1px solid var(--line);border-radius:8px;min-width:0}
+.repair-photo-group h4,.repair-photo-phase h5{margin:0 0 8px}
+.repair-photo-phases{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.repair-photo-phase{min-width:0;padding:8px;background:var(--layout-panel-soft,var(--bg));border-radius:6px}
+.repair-photo-phase .reseller-photo-grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,110px),1fr))}
+.repair-photo-phase .reseller-photo-grid img{object-fit:contain;background:var(--card)}
+.repair-photo-phase figcaption{overflow-wrap:anywhere}
+#reseller-dialog-body .form-grid>*,.workflow-card .form-grid>*{min-width:0}
+#reseller-dialog-body :is(input,textarea,select):not([type=checkbox]){max-width:100%;min-width:0}
+#reseller-dialog-body input[type=checkbox]{width:18px;height:18px;min-height:0;flex:none}
+#reseller-dialog-body label.check{display:flex;align-items:center;gap:8px}
+.category-column-option label{overflow-wrap:anywhere}
+@container data-table (max-width:580px){
+  .table-wrap table.mobile-cards td[data-column-key="base:Actions"]{grid-column:1/-1}
+  .table-wrap table.mobile-cards td[data-column-key="base:Total acquisition cost"]{grid-column:1/-1}
+}
+@media(max-width:900px){
+  .shipping-row-summary{grid-template-columns:24px minmax(0,1fr) minmax(0,1fr);gap:8px}
+  .shipping-row-summary>.shipping-title{grid-column:2/-1}
+  .shipping-row-summary>.shipping-select-placeholder{grid-column:1}
+  .shipping-row-summary>.pill{justify-self:start}
+  .shipping-row-summary>.btn{grid-column:2/-1;justify-self:stretch}
+  .repair-photo-phases{grid-template-columns:minmax(0,1fr)}
+}
+@media(max-width:480px){
+  #shipping-batch-controls>.btn{flex:1 1 130px}
+  .reseller-dialog-header{padding:10px 12px}
+  .reseller-dialog-header .btn{flex:none}
+}
+
+/* Packing details use the same compact information hierarchy as workflow cards. */
+.shipping-contents{padding:10px 0;border-bottom:1px solid var(--border);margin-bottom:10px}
+.shipping-contents h4{margin:0 0 6px;font-size:13px}
+.shipping-contents ul{list-style:none;padding:0;margin:0;display:grid;gap:6px}
+.shipping-contents li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 12px;min-width:0}
+.shipping-contents li strong{font-weight:600;overflow-wrap:anywhere}
+.shipping-contents li span{color:var(--muted);font-size:12px;overflow-wrap:anywhere}

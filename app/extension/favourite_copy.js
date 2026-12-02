@@ -10,14 +10,14 @@ $("copy").onclick=async()=>{
   if(!image)return;
   try{
     await navigator.clipboard.write([new ClipboardItem({"image/png":image})]);
-    $("status").textContent="Copied. Paste the item image into your chat or another application.";
+    $("status").textContent="Copied. Paste the photo sheet into your chat or another application.";
   }catch(error){
     $("status").textContent="Clipboard unavailable: "+error.message+". Right-click the preview and choose Copy image, or download it.";
   }
 };
 $("download").onclick=()=>{
   if(!objectUrl)return;
-  const a=document.createElement("a");a.href=objectUrl;a.download="vinted-favourite.png";a.click();
+  const a=document.createElement("a");a.href=objectUrl;a.download="vinted-favourite-photos.png";a.click();
 };
 window.addEventListener("pagehide",()=>{if(objectUrl)URL.revokeObjectURL(objectUrl)});
 (async()=>{
@@ -36,5 +36,9 @@ window.addEventListener("pagehide",()=>{if(objectUrl)URL.revokeObjectURL(objectU
   objectUrl=URL.createObjectURL(image);
   $("preview").src=objectUrl;$("preview").hidden=false;
   $("copy").disabled=false;$("download").disabled=false;
-  $("status").textContent="Ready. Click Copy image, then paste it into your chat.";
+  const total=Number(response.headers.get("X-Photos-Total")||0);
+  const available=Number(response.headers.get("X-Photos-Available")||0);
+  $("status").textContent=total===0?"No saved photos.":available<total
+    ?available+"/"+total+" saved photos included. Missing photos are marked."
+    :available+" saved photos included. Click Copy photos, then paste into your chat.";
 })().catch(error=>{$("status").textContent=error.message});

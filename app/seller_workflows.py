@@ -21,6 +21,18 @@ def shipping_rows(session, workspace_id, states, include_closed=False):
         query=query.where(models.Sale.is_closed.is_(False))
     orders=session.execute(query.order_by(models.Sale.occurred_at.desc())).scalars().all()
     ids = {order.inventory_item_id for order in orders if order.inventory_item_id}
+    external_ids = {row["item_id"] for order in orders
+                    for row in (order.extra or {}).get("order_contents", [])
+                    if isinstance(row, dict) and row.get("item_id")}
+    listings = {}
+    if external_ids:
+        for listing in session.execute(select(models.ChannelListing).where(
+            models.ChannelListing.workspace_id == workspace_id,
+            models.ChannelListing.external_id.in_(external_ids),
+        )).scalars():
+            listings[(listing.channel, listing.channel_account_id, listing.external_id)] = listing
+            if listing.inventory_item_id:
+                ids.add(listing.inventory_item_id)
     items = {item.id: item for item in session.execute(select(models.InventoryItem).where(
         models.InventoryItem.workspace_id == workspace_id, models.InventoryItem.id.in_(ids)
     )).scalars()} if ids else {}
@@ -35,7 +47,23 @@ def shipping_rows(session, workspace_id, states, include_closed=False):
         ready = remote in {"paid", "awaiting_shipment", "awaiting_shipping", "to_ship", "ready_to_ship", "payment_received"}
         stage = local.get("stage", "pending")
         quantity, quantity_source = sale_book_quantity(order)
+        contents = []
+        for entry in (order.extra or {}).get("order_contents", []):
+            if not isinstance(entry, dict) or type(entry.get("quantity")) is not int:
+                continue
+            listing = listings.get((order.channel, order.channel_account_id, entry.get("item_id")))
+            stock = items.get(listing.inventory_item_id) if listing else None
+            contents.append({"title": stock.title if stock else entry.get("title") or (listing.title if listing else "Unknown item"),
+                             "item_id": entry.get("item_id"), "quantity": entry["quantity"],
+                             "sku": stock.sku if stock else None, "location": stock.location if stock else None})
+        if not contents and item and quantity == 1 and quantity_source in {"manual", "marketplace"}:
+            contents.append({"title": item.title, "item_id": None, "quantity": 1,
+                             "sku": item.sku, "location": item.location})
+        contents_complete = bool(contents and quantity is not None
+                                 and quantity_source in {"manual", "marketplace"}
+                                 and sum(row["quantity"] for row in contents) == quantity)
         result.append({
+            "contents": contents, "contents_complete": contents_complete,
             "id": str(order.id), "title": order.title or (item.title if item else "Order"),
             "order_id": order.external_order_id, "channel": order.channel, "status": order.status,
             "lifecycle_status": order.lifecycle_status, "stage": stage,

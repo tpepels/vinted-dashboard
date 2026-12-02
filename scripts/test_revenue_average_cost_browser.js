@@ -22,6 +22,14 @@ const bootstrap=String.raw`
   let historicalBulkApplied=false;
   let historicalManualCost=null;
   let historicalQuantity=5;
+  let shippingStage="pending";
+  window.shippingBatchIds=[];
+  const shippingRows=["pack-one","pack-two"].map((id,i)=>({
+    id,title:"Order "+(i+1),order_id:id,channel:"vinted",status:"paid",lifecycle_status:"paid",
+    ready:true,closed:false,remote_sent:false,quantity:2,quantity_source:"marketplace",
+    contents_complete:true,contents:[{title:"Book",quantity:1,sku:"BOOK-1",location:"Shelf A"},
+      {title:"Bag",quantity:1,sku:"BAG-1",location:"Shelf B"}]
+  }));
   const analytics={
     sales_all_time_count:37, sales_all_time_revenue_known_count:37,
     sales_all_time_totals:[{currency:"EUR",cents:123456}],
@@ -41,6 +49,11 @@ const bootstrap=String.raw`
       ok:true,eligible_items:15,affected_units:15,already_costed:0,
       other_currency:0,estimated_cost_cents:1500,updated:options?.body?.includes('"preview":false')?15:0
     };
+    if(url.includes("/api/app/workflows/shipping/batch")){
+      const payload=JSON.parse(options.body);window.shippingBatchIds=payload.ids;
+      shippingStage=payload.stage;return {updated:payload.ids.length};
+    }
+    if(url.includes("/api/app/workflows?"))return {shipping:shippingRows.map(r=>({...r,stage:shippingStage})),preparation:[]};
     if(url.includes("/api/app/inventory?"))return {items:[]};
     if(url.includes("/api/app/sales/historical-test/book-quantity")){
       historicalQuantity=JSON.parse(options.body).quantity;
@@ -147,6 +160,23 @@ const browserTest=String.raw`
     document.querySelector('.nav[data-view="sales"]').click();
     await sleep(200);
     result.salesRevenue=document.querySelector("#sales-lifetime-metrics").textContent;
+    document.querySelector('[data-workspace-tabs="sales"] [data-workspace-tab="shipping"]').click();
+    await sleep(120);
+    const shipping=document.querySelector("#shipping-workflows");
+    const detail=shipping.querySelector("details");detail.open=true;
+    const note=shipping.querySelector('input[name="note"]');note.value="Keep this packing note";
+    note.dispatchEvent(new Event("input",{bubbles:true}));
+    document.querySelector("#shipping-search").value="Order";
+    document.querySelector("#shipping-search").dispatchEvent(new Event("input",{bubbles:true}));
+    result.shippingDraftPreserved=shipping.querySelector('input[name="note"]').value==="Keep this packing note";
+    result.shippingContents=shipping.textContent.includes("Shelf A")&&shipping.textContent.includes("Shelf B");
+    // Discard the fixture draft explicitly before testing batch stage actions.
+    workflowDrafts.clear();
+    document.querySelector("#shipping-select-all").click();
+    result.shippingSelected=document.querySelector("#shipping-selection-count").textContent==="2 selected";
+    document.querySelector('[data-shipping-batch="packed"]').click();
+    await sleep(150);
+    result.shippingBatch=window.shippingBatchIds.length===2&&shipping.textContent.includes("Packed");
     document.querySelector('.nav[data-view="finance"]').click();
     await sleep(80);
     document.querySelector('[data-workspace-tabs="finance"] [data-workspace-tab="costs"]').click();
@@ -259,7 +289,7 @@ try {
     "backfillFormVisible","backfillPreview","backfillApplyEnabled","backfillRecorded",
     "bookQuantitySaved","manualHistoricEdit",
     "salesDashboardTabs","costCoverageRemoved","monthlyChart90","vintedDashboardVisible",
-    "stockDashboardVisible"]) {
+    "stockDashboardVisible","shippingDraftPreserved","shippingContents","shippingSelected","shippingBatch"]) {
     assert.equal(result[key],true,key+": "+JSON.stringify(result));
   }
   assert(result.salesRevenue.includes("1,234.56") || result.salesRevenue.includes("1.234,56")

@@ -197,10 +197,12 @@ function esc(value) {
 
 function money(value, currency) {
   if (value == null) return "—";
-  return new Intl.NumberFormat(undefined, {
-    style: "currency",
-    currency: currency || "EUR",
-  }).format(Number(value) / 100);
+  const code = currency || "EUR";
+  const formatters = money.formatters ??= new Map();
+  if (!formatters.has(code)) formatters.set(code, new Intl.NumberFormat(undefined, {
+    style: "currency", currency: code,
+  }));
+  return formatters.get(code).format(Number(value) / 100);
 }
 
 function formattedRevenueTotals(totals, saleCount, currency) {
@@ -277,10 +279,12 @@ async function showRevenueSummary(target, {period = null, isCurrent = () => true
 function when(value) {
   if (!value) return "—";
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "—" : new Intl.DateTimeFormat(undefined, {
+  if (Number.isNaN(date.getTime())) return "—";
+  const formatter = when.formatter ??= new Intl.DateTimeFormat(undefined, {
     year:"2-digit",month:"2-digit",day:"2-digit",
     hour:"2-digit",minute:"2-digit",hourCycle:"h23",
-  }).format(date);
+  });
+  return formatter.format(date);
 }
 
 const tableNumberFormat = new Intl.NumberFormat();
@@ -310,7 +314,7 @@ function parseSortableDate(text) {
 
   const numeric = raw.match(/^(\d{1,4})\D(\d{1,2})\D(\d{1,4})(?:\D+(\d{1,2})[:.](\d{2})(?::(\d{2}))?\s*(AM|PM)?)?/i);
   if (numeric) {
-    const order = new Intl.DateTimeFormat(undefined, {
+    const order = parseSortableDate.order ??= new Intl.DateTimeFormat(undefined, {
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
@@ -381,7 +385,7 @@ function sortTableByHeader(header) {
   const table = header.closest("table");
   const body = table?.tBodies?.[0];
   const headerRow = header.parentElement;
-  if (!table || !body || !headerRow) return;
+  if (!table || !body || !headerRow || !tableColumnSortable(header)) return;
   const column = Array.from(headerRow.children).indexOf(header);
   if (column < 0) return;
 
@@ -393,19 +397,19 @@ function sortTableByHeader(header) {
   header.dataset.sortDirection = direction;
   header.setAttribute("aria-sort", direction === "asc" ? "ascending" : "descending");
 
-  const rows = Array.from(body.rows);
-  rows.sort((leftRow, rightRow) => compareSortableValues(
-    sortableCellValue(leftRow.cells[column]),
-    sortableCellValue(rightRow.cells[column]),
-    direction,
-  ));
-  rows.forEach((row) => body.appendChild(row));
+  // Read each cell once before changing the DOM. innerText can trigger layout;
+  // doing that during every sort comparison is unnecessarily expensive.
+  const rows = Array.from(body.rows, row => ({row, value:sortableCellValue(row.cells[column])}));
+  rows.sort((left, right) => compareSortableValues(left.value, right.value, direction));
+  const fragment = document.createDocumentFragment();
+  rows.forEach(({row}) => fragment.appendChild(row));
+  body.appendChild(fragment);
 }
 
 document.addEventListener("click", (event) => {
   if (event.target.closest("a,button,input,select,textarea")) return;
   const header = event.target.closest("table thead th");
-  if (!header || !header.textContent.trim()) return;
+  if (!header || !header.textContent.trim() || !tableColumnSortable(header)) return;
   sortTableByHeader(header);
 });
 
@@ -413,8 +417,12 @@ document.addEventListener("click", (event) => {
 // are scoped to the view/table and ignored if the header structure changes.
 const tableResizeSeen = new WeakSet();
 const tableResizeWidths = new WeakMap();
-const TABLE_MIN_COLUMN_WIDTH = 72;
+const TABLE_MIN_COLUMN_WIDTH = 48;
 const TABLE_MAX_COLUMN_WIDTH = 640;
+
+function tableColumnSortable(header) {
+  return header.dataset?.columnAlign !== "controls" && !["Actions","Details","Books","Total acquisition cost"].includes(header.textContent.trim());
+}
 
 function tableResizeKey(table) {
   const host = table.closest(".table-wrap");
@@ -481,28 +489,38 @@ function resetTableColumnWidths(table, key) {
 // Fixed baseline column widths keep long titles or missing values from
 // reshaping adjacent rows. Users may still resize columns and save overrides.
 const STABLE_TABLE_WIDTHS = {
-  "inventory-table": [48,280,150,120,75,125,100,105,110,150,100,160],
-  "listings-table": [300,120,108,138,95,100,90,110,168],
-  "sales-table": [148,115,285,170,105,115,115],
-  // Match the explicit favourites headers below; give the item and description
-  // space while keeping the numbers, status and short attributes compact.
-  "favourites-table": [320,92,145,164,92,100,115,245],
+  "inventory-table": {Select:48,Item:280,SKU:150,Category:120,Qty:75,Location:125,Cost:100,Ask:105,Margin:110,Channels:150,Status:100,Actions:160},
+  "listings-table": {Listing:300,Marketplace:120,Status:108,Listed:138,Age:95,Favourites:100,Views:90,Price:110,Actions:168},
+  "sales-table": {Date:148,Channel:115,Item:285,Person:170,Direction:105,Status:115,Amount:115,Books:190,"Total acquisition cost":240},
+  "favourites-table": {Favourite:320,Price:92,Seller:145,Actions:164,Status:92,Favourites:100,"Listing age":115,Details:245},
 };
-function stableTableWidths(table, labels) {
+const TABLE_ATTRIBUTE_WIDTHS = {
+  author:170,isbn:135,publisher:165,subtitle:220,model:170,brand:140,
+  pages:80,size:95,colour:105,publication_year:105,barcode:140,
+  restoration_stage:135,measurements:180,authenticity_status:210,
+};
+function stableTableWidths(table, labels, {ignoreViewWidths = false} = {}) {
   const root = table.closest(".table-wrap");
   const widths = STABLE_TABLE_WIDTHS[root?.id];
-  if (table.dataset?.layoutKey && widths) {
+  if (!widths) return null;
+  if (table.dataset?.layoutKey) {
     const headers = Array.from(table.tHead?.rows[0]?.cells || []);
     let saved = null;
-    try { saved = JSON.parse(table.dataset.viewWidths || "null"); } catch (_) {}
+    try { if (!ignoreViewWidths) saved = JSON.parse(table.dataset.viewWidths || "null"); } catch (_) {}
     return headers.map((header, i) => {
-      const explicit = saved?.[header.dataset.columnKey];
+      const key = header.dataset.columnKey || "base:" + (labels[i] || "Select");
+      const explicit = saved?.[key];
       if (Number.isInteger(explicit) && explicit >= TABLE_MIN_COLUMN_WIDTH && explicit <= TABLE_MAX_COLUMN_WIDTH) return explicit;
-      const base = header.dataset.baseIndex;
-      return base !== undefined && widths[Number(base)] ? widths[Number(base)] : 145;
+      if (key.startsWith("base:")) return widths[key.slice(5)] || 145;
+      const field = key.slice(5);
+      return TABLE_ATTRIBUTE_WIDTHS[field] || (field.endsWith("_cents") ? 125 : 145);
     });
   }
-  return widths?.length === labels.length ? widths.slice() : null;
+  // Old tables without category metadata still use the same schema, but
+  // an unrelated table with a different set of headers must not inherit it.
+  if (!labels.length || (root?.id !== "listings-table" && labels.length !== Object.keys(widths).length)
+      || labels.some(label => !Object.hasOwn(widths,label || "Select"))) return null;
+  return labels.map(label => widths[label || "Select"]);
 }
 
 function activateResizableTable(table) {
@@ -513,7 +531,7 @@ function activateResizableTable(table) {
       || Array.from(row.cells).some(cell => cell.colSpan !== 1)
       || table.classList.contains("stock-scan-table")
       || table.classList.contains("editable-table")
-      || table.querySelector('tbody input:not([type="checkbox"]), tbody select, tbody textarea')) return;
+      || (!table.dataset?.layoutKey && table.querySelector('tbody input:not([type="checkbox"]), tbody select, tbody textarea'))) return;
   tableResizeSeen.add(table);
   const headers = Array.from(row.cells);
   const labels = headers.map(cell => cell.textContent.replace(/\s+/g, " ").trim());
@@ -532,7 +550,7 @@ function activateResizableTable(table) {
   if (saved || stable) applyTableColumnWidths(table, saved || stable);
 
   headers.forEach((header, column) => {
-    if (labels[column] && !header.querySelector("a,button,input,select")) {
+    if (labels[column] && tableColumnSortable(header) && !header.querySelector("a,button,input,select")) {
       header.classList.add("table-sortable");
       header.tabIndex = 0;
       header.setAttribute("aria-keyshortcuts", "Enter Space");
@@ -624,7 +642,7 @@ function activateMobileCardTable(table) {
   const headers = Array.from(headerRow.cells);
   if (!headers.length || headers.some(cell => cell.colSpan !== 1)) return;
   mobileCardSeen.add(table);
-  const labels = headers.map(cell => cell.textContent.replace(/\\s+/g, " ").trim());
+  const labels = headers.map(cell => cell.textContent.replace(/\s+/g, " ").trim());
   const kind = scope.id === "inventory-table" ? "inventory"
     : scope.id === "listings-table" ? "listings"
     : scope.id === "sales-table" ? "sales"
@@ -635,6 +653,7 @@ function activateMobileCardTable(table) {
   Array.from(table.tBodies[0].rows).forEach(row => {
     Array.from(row.cells).forEach((cell, index) => {
       cell.dataset.label = labels[index] || "";
+      if (!cell.dataset.columnKey) cell.dataset.columnKey = "base:" + (labels[index] || "Select");
     });
   });
 
@@ -654,7 +673,7 @@ function activateMobileCardTable(table) {
     initial.textContent = "Choose a column";
     select.appendChild(initial);
     headers.forEach((header, index) => {
-      if (!labels[index] || header.querySelector("a, input, select")) return;
+      if (!labels[index] || !tableColumnSortable(header) || header.querySelector("a, input, select")) return;
       for (const direction of ["asc", "desc"]) {
         const option = document.createElement("option");
         option.value = index + ":" + direction;
@@ -691,12 +710,17 @@ function activateMobileCardTable(table) {
     caption.textContent = "Select all";
     label.append(checkbox, caption);
     controls.appendChild(label);
-    table.addEventListener("change", event => {
-      if (!event.target.matches(".inventory-select, #inventory-select-all")) return;
+    const syncSelection = () => {
       const boxes = Array.from(table.querySelectorAll(".inventory-select"));
       checkbox.checked = boxes.length > 0 && boxes.every(box => box.checked);
       checkbox.indeterminate = boxes.some(box => box.checked) && !checkbox.checked;
+      const original = table.querySelector("#inventory-select-all");
+      if (original) { original.checked = checkbox.checked; original.indeterminate = checkbox.indeterminate; }
+    };
+    table.addEventListener("change", event => {
+      if (event.target.matches(".inventory-select, #inventory-select-all")) queueMicrotask(syncSelection);
     });
+    syncSelection();
   }
   if (controls.childElementCount) table.parentNode.insertBefore(controls, table);
 }
@@ -713,6 +737,7 @@ function replaceStableTable(selector, html, {preserveSelection = false} = {}) {
     ? Array.from(sortHeader.parentElement.cells).indexOf(sortHeader) : -1;
   const sortDirection = sortHeader?.dataset.sortDirection || null;
   const sortKey = sortHeader?.dataset.columnKey || null;
+  const oldLayoutKey = oldTable?.dataset.layoutKey;
   const selected = preserveSelection
     ? new Set(Array.from(host.querySelectorAll(".inventory-select:checked"))
       .map(input => input.dataset.id)) : null;
@@ -737,7 +762,7 @@ function replaceStableTable(selector, html, {preserveSelection = false} = {}) {
   const nextHeader = sortKey
     ? Array.from(nextTable?.tHead?.rows?.[0]?.cells || []).find(cell => cell.dataset.columnKey === sortKey)
     : nextTable?.tHead?.rows?.[0]?.cells?.[sortIndex];
-  if (sortDirection && nextHeader) {
+  if (sortDirection && nextHeader && oldLayoutKey === nextTable?.dataset.layoutKey) {
     // sortTableByHeader toggles the header direction before sorting.
     nextHeader.dataset.sortDirection = sortDirection === "asc" ? "desc" : "asc";
     sortTableByHeader(nextHeader);
@@ -750,13 +775,23 @@ function replaceStableTable(selector, html, {preserveSelection = false} = {}) {
 function startResponsiveTables() {
   const root = document.querySelector("main");
   if (!root) return;
-  const scan = () => root.querySelectorAll(".table-wrap table").forEach(table => {
+  const activate = table => {
+    if (!table.isConnected || !table.closest(".table-wrap")) return;
     activateResizableTable(table);
     activateMobileCardTable(table);
-  });
-  scan();
+  };
+  root.querySelectorAll(".table-wrap table").forEach(activate);
   const observer = new MutationObserver(records => {
-    if (records.some(record => record.addedNodes.length)) scan();
+    const added = new Set();
+    for (const record of records) for (const node of record.addedNodes) {
+      if (node.nodeType !== 1) continue;
+      if (node.matches("table")) added.add(node);
+      // Ignore rows and ordinary controls; they cannot contain a top-level
+      // data table. Sorting or toggling a disclosure must not rescan all views.
+      if (!node.matches("tr,td,th,col,colgroup,button,input,select,option"))
+        node.querySelectorAll(".table-wrap table, table").forEach(table => added.add(table));
+    }
+    added.forEach(activate);
   });
   observer.observe(root, {childList: true, subtree: true});
 }
@@ -811,11 +846,13 @@ function csrf() {
   return hit ? decodeURIComponent(hit.split("=")[1]) : "";
 }
 
+let flashTimer = null;
 function flash(message, error = false) {
+  clearTimeout(flashTimer);
   $("#flash").innerHTML = message
     ? '<div class="flash ' + (error ? "error" : "") + '">' + esc(message) + "</div>"
     : "";
-  if (message) setTimeout(() => { $("#flash").innerHTML = ""; }, 4500);
+  if (message) flashTimer = setTimeout(() => { $("#flash").innerHTML = ""; }, error ? 10000 : 4500);
 }
 
 let resellerSessionEpoch = 0;
@@ -1054,6 +1091,9 @@ function activateWorkspaceTab(group, tab, {load: shouldLoad=true, history=true}=
     button.classList.toggle("active", active);
     button.setAttribute("aria-selected", String(active));
     button.tabIndex = active ? 0 : -1;
+    if (!button.id) button.id = "tab-" + group + "-" + button.dataset.workspaceTab;
+    const panel = document.getElementById(button.getAttribute("aria-controls"));
+    if (panel) panel.setAttribute("aria-labelledby", button.id);
   });
   $$("[data-workspace-panel]").forEach(panel => {
     if (!panel.dataset.workspacePanel.startsWith(group + ":")) return;
@@ -1168,7 +1208,7 @@ function setSidebarCollapsed(collapsed, persist = true) {
   shell.classList.toggle("sidebar-collapsed", Boolean(collapsed));
   const connectionsNav = $('.nav[data-view="connections"]');
   if (connectionsNav && currentConnectorPage()) {
-    connectionsNav.classList.toggle("active", Boolean(collapsed));
+    connectionsNav.classList.add("active");
   }
   const toggle = $("#sidebar-toggle");
   toggle.setAttribute("aria-expanded", String(!collapsed));
@@ -1248,7 +1288,7 @@ async function selectView(view, {historyMode = "push", tab = null} = {}) {
     const exact = button.dataset.view === view;
     const parentActive = Boolean(channel) && button.dataset.view === "connections";
     button.classList.toggle("active", exact || parentActive);
-    if (exact) button.setAttribute("aria-current", "page");
+    if (exact || parentActive) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   });
   $$(".view").forEach((section) => section.classList.toggle(
@@ -4959,7 +4999,7 @@ async function reconcile() {
   const [data, inventoryData, listingData, crossData] = await Promise.all([
     api("/api/app/reconciliation"),
     api("/api/app/inventory"),
-    api("/api/app/listings"),
+    api("/api/app/listings?recover_ages=false"),
     api("/api/app/cross-channel-actions"),
   ]);
   state.inventoryItems = inventoryData.items || [];
@@ -5056,9 +5096,11 @@ $("#reconcile-manual").onclick = async () => {
 function dateOnly(value) {
   if (!value) return "—";
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "—" : new Intl.DateTimeFormat(undefined, {
+  if (Number.isNaN(date.getTime())) return "—";
+  const formatter = dateOnly.formatter ??= new Intl.DateTimeFormat(undefined, {
     year:"2-digit",month:"2-digit",day:"2-digit",
-  }).format(date);
+  });
+  return formatter.format(date);
 }
 
 function ageDays(value) {
@@ -5166,7 +5208,7 @@ function listingShownDate(row) {
 
 function listingComparator(sort) {
   const number = (value, fallback = -1) => {
-    const parsed = Number(value);
+    const parsed = value == null || value === "" ? NaN : Number(value);
     return Number.isFinite(parsed) ? parsed : fallback;
   };
   if (sort === "oldest") {
@@ -5202,11 +5244,15 @@ let listingFeedCache = null;
 let favouriteFeedCache = null;
 let listingFeedFlight = null;
 let favouriteFeedFlight = null;
+let listingRenderedRows = null;
+let favouriteRenderedRows = null;
 let feedEpoch = 0;
-const FEED_FRESH_MS = 15000;
+const FEED_FRESH_MS = 60000;
 function clearListingFeeds() {
+  globalThis.CategoryTables?.resetSession();
   feedEpoch++;
   listingFeedCache = favouriteFeedCache = listingFeedFlight = favouriteFeedFlight = null;
+  listingRenderedRows = favouriteRenderedRows = null;
   state.listings = [];
   state.vintedFavourites = [];
   state.favouriteSync = {};
@@ -5225,26 +5271,89 @@ function invalidateListingFeeds() {
   if (favouriteFeedCache) favouriteFeedCache.at = 0;
 }
 function renderCachedListingFeed() {
-  if (!listingFeedCache) return;
+  if (!listingFeedCache || (state.view && state.view !== "listings")) return;
+  if (typeof workspaceTabState !== "undefined" && workspaceTabState.listings === "review") return;
+  if (state.listings === listingFeedCache.rows && listingRenderedRows === listingFeedCache.rows) return;
   state.listings = listingFeedCache.rows;
+  const started = Date.now();
   renderListings();
+  listingRenderedRows = listingFeedCache.rows;
+  if (typeof diagnosticLog === "function") diagnosticLog("info", "listings.render",
+    state.listings.length + " rows · " + (Date.now() - started) + "ms");
+}
+function renderCachedFavouriteFeed() {
+  if (!favouriteFeedCache || (state.view && state.view !== "sourcing")) return;
+  if (typeof workspaceTabState !== "undefined" && workspaceTabState.sourcing !== "favourites") return;
+  if (state.vintedFavourites === favouriteFeedCache.rows && favouriteRenderedRows === favouriteFeedCache.rows) return;
+  state.vintedFavourites = favouriteFeedCache.rows;
+  state.favouriteSync = favouriteFeedCache.sync;
+  renderVintedFavourites();
+  favouriteRenderedRows = favouriteFeedCache.rows;
+}
+function listingFeedNote() {
+  return listingFeedCache?.agePending ? "Listings loaded · recovering missing posting ages…"
+    : listingFeedCache?.ageError ? "Listings loaded · historical age recovery failed" : "";
+}
+function recoverListingAges(snapshot, epoch) {
+  if (!snapshot.agePending || snapshot.ageFlight) return;
+  snapshot.ageFlight = (async () => {
+    const started = Date.now();
+    try {
+      const data = await api("/api/app/listings?age_only=true");
+      if (epoch !== feedEpoch || listingFeedCache !== snapshot || !state.me) return;
+      const recovered = new Map((data.listings || []).map(row => [row.id, row]));
+      if (typeof diagnosticLog === "function") diagnosticLog("info", "listings.age_recovery",
+        recovered.size + " known ages · " + (Date.now() - started) + "ms");
+      let changed = false;
+      const ageFields = ["listed_at", "listed_at_source", "listed_age_seconds",
+        "listed_age_source", "listed_age_text", "age_calculated_at"];
+      const rows = snapshot.rows.map(row => {
+        const next = recovered.get(row.id);
+        if (!next || (!next.listed_at && next.listed_age_seconds == null)) return row;
+        if (!ageFields.some(key => row[key] !== next[key])) return row;
+        changed = true;
+        return {...row, ...Object.fromEntries(ageFields.map(key => [key, next[key]]))};
+      });
+      if (changed) {
+        snapshot.rows = rows;
+        renderCachedListingFeed();
+      }
+    } catch (error) {
+      snapshot.ageError = true;
+    } finally {
+      snapshot.agePending = false;
+      snapshot.ageFlight = null;
+      if (epoch === feedEpoch && listingFeedCache === snapshot && state.me)
+        $("#listings-sync-note").textContent = listingFeedNote();
+    }
+  })();
 }
 async function loadListingFeed(force = false) {
-  if (!force && listingFeedCache && Date.now() - listingFeedCache.at < FEED_FRESH_MS) return;
+  if (!force && listingFeedCache && Date.now() - listingFeedCache.at < FEED_FRESH_MS) {
+    renderCachedListingFeed();
+    recoverListingAges(listingFeedCache, feedEpoch);
+    return;
+  }
   if (listingFeedFlight) return listingFeedFlight;
   const epoch = feedEpoch;
   const flight = (async () => {
-    const data = await api("/api/app/listings");
+    const started = Date.now();
+    const data = await api("/api/app/listings?recover_ages=false");
     if (epoch !== feedEpoch || !state.me) return;
-    listingFeedCache = {rows:(data.listings || []).filter(row => row.channel !== "biblio"), at:Date.now()};
+    if (typeof diagnosticLog === "function") diagnosticLog("info", "listings.initial_feed",
+      (data.listings || []).length + " rows · " + (Date.now() - started) + "ms");
+    listingFeedCache = {rows:(data.listings || []).filter(row => row.channel !== "biblio"),
+      at:Date.now(), agePending:Boolean(data.age_history_pending)};
     renderCachedListingFeed();
-    $("#listings-sync-note").textContent = "";
+    $("#listings-sync-note").textContent = listingFeedNote();
+    recoverListingAges(listingFeedCache, epoch);
   })();
   listingFeedFlight = flight;
   try { await flight; }
   finally { if (listingFeedFlight === flight) listingFeedFlight = null; }
 }
 async function loadFavouriteFeed(force = false) {
+  renderCachedFavouriteFeed();
   if (!force && favouriteFeedCache && Date.now() - favouriteFeedCache.at < FEED_FRESH_MS) return;
   if (favouriteFeedFlight) return favouriteFeedFlight;
   const epoch = feedEpoch;
@@ -5252,9 +5361,7 @@ async function loadFavouriteFeed(force = false) {
     const data = await api("/api/app/vinted-favourites");
     if (epoch !== feedEpoch || !state.me) return;
     favouriteFeedCache = {rows:data.favourites || [], sync:data.sync || {}, at:Date.now()};
-    state.vintedFavourites = favouriteFeedCache.rows;
-    state.favouriteSync = favouriteFeedCache.sync;
-    renderVintedFavourites();
+    renderCachedFavouriteFeed();
   })();
   favouriteFeedFlight = flight;
   try { await flight; }
@@ -5266,29 +5373,24 @@ async function listings({force = false} = {}) {
   if (cached) renderCachedListingFeed();
   $("#listings-sync-note").textContent = cached ? "Showing saved listings · checking for changes…" : "Loading listings…";
   const listingTask = loadListingFeed(force).then(() => {
-    if (epoch === feedEpoch) $("#listings-sync-note").textContent = "";
+    if (epoch === feedEpoch) $("#listings-sync-note").textContent = listingFeedNote();
   }).catch(error => {
     if (epoch !== feedEpoch) return;
     $("#listings-sync-note").textContent = cached ? "Refresh failed · showing previously loaded listings" : "Could not load listings";
     if (!cached) throw error;
-  });
-  // Favourites must never delay the primary listings table.
-  if (favouriteFeedCache) renderVintedFavourites();
-  void loadFavouriteFeed(force).catch(error => {
-    if (epoch === feedEpoch) $("#favourites-sync-note").textContent = "Could not refresh favourites: " + error.message;
   });
   if (!cached || force) await listingTask;
   else void listingTask.catch(error => flash(error.message, true));
 }
 
 function renderListingStats(rows, duplicates) {
-  const prices = rows.map((row) => Number(row.price_cents)).filter(Number.isFinite);
+  const prices = rows.filter(row => row.price_cents != null && row.price_cents !== "").map(row => Number(row.price_cents)).filter(Number.isFinite);
   const total = prices.reduce((sum, value) => sum + value, 0);
   const average = prices.length ? Math.round(total / prices.length) : null;
   const middle = median(prices);
   const currency = rows.find((row) => row.currency)?.currency || "EUR";
   const favourites = rows.reduce((sum, row) => sum + (Number(row.favourites) || 0), 0);
-  const zeroFavourites = rows.filter((row) => Number(row.favourites || 0) === 0).length;
+  const zeroFavourites = rows.filter(row => row.favourites != null && row.favourites !== "" && Number(row.favourites) === 0).length;
 
   const vinted = rows.filter((row) => row.channel === "vinted");
   const agedVinted = vinted
@@ -5310,7 +5412,7 @@ function renderListingStats(rows, duplicates) {
 
   $("#listing-stat-age-known").textContent = agedVinted.length + "/" + vinted.length;
   $("#listing-stat-age-unknown").textContent = unknownVinted
-    ? unknownVinted + " pending Vinted Uploaded scan"
+    ? unknownVinted + " without a known posting age"
     : (vinted.length ? "Exact or Vinted Uploaded age" : "No Vinted rows in this view");
 
   const renderEdge = (entry, ageSelector, detailSelector) => {
@@ -5362,8 +5464,7 @@ function renderListings() {
     .filter((row) => duplicateMode !== "unique" || !duplicates.counts.has(row._index))
     .sort(listingComparator(sort));
 
-  const statsDuplicates = duplicateInfo(filtered);
-  renderListingStats(filtered, duplicateMode === "unique" ? statsDuplicates : duplicates);
+  renderListingStats(filtered, duplicateMode === "unique" ? duplicateInfo(filtered) : duplicates);
   $("#listing-count").textContent = filtered.length + " of " + rows.length;
 
   // A filter must never add or remove columns: that causes the entire
@@ -5412,13 +5513,12 @@ function renderListings() {
       + "</tbody></table>"
     : '<div class="empty">No matching listings.</div>';
   listingsMarkup = globalThis.CategoryTables?.markup("listing", listingsMarkup, filtered) || listingsMarkup;
-  replaceStableTable("#listings-table", listingsMarkup);
-  bindCrossListButtons();
+  if (replaceStableTable("#listings-table", listingsMarkup)) bindCrossListButtons();
 }
 
 function favouriteComparator(sort) {
   const number = (value, fallback = -1) => {
-    const parsed = Number(value);
+    const parsed = value == null || value === "" ? NaN : Number(value);
     return Number.isFinite(parsed) ? parsed : fallback;
   };
   if (sort === "price-asc") {
@@ -5512,12 +5612,13 @@ function renderVintedFavourites() {
           + '</details>';
         return '<tr data-favourite-id="' + esc(row.id) + '">'
           + '<td class="favourite-item"><div class="favourite-title">' + photo + '<div class="favourite-title-text"><div class="title">' + title + '</div><div class="sub">'
-            + esc(row.external_id || "") + "</div></div></div></td>"
+            + esc(row.external_id || "") + " · " + photos.length + " saved photo" + (photos.length === 1 ? "" : "s")
+            + (row.detail_complete ? "" : " · Details incomplete") + "</div></div></div></td>"
           + '<td class="favourite-number">' + (row.price_cents == null ? "—" : money(row.price_cents, row.currency)) + "</td>"
           + "<td>" + esc(row.seller || "—") + "</td>"
-          + '<td class="favourite-actions"><button class="btn primary" type="button" data-reseller-action="assess" data-id="'+esc(row.id)+'">Assess</button><button class="btn" type="button" data-favourite-action="image">Copy item + photos</button>'
+          + '<td class="favourite-actions"><button class="btn primary" type="button" data-reseller-action="assess" data-id="'+esc(row.id)+'">Assess</button><button class="btn" type="button" data-favourite-action="image">Copy photos</button>'
           + '<button class="btn" type="button" data-favourite-action="text">Copy text</button>'
-          + '<button class="btn" type="button" data-favourite-action="download">Download image</button></td>'
+          + '<button class="btn" type="button" data-favourite-action="download">Download photos</button></td>'
           + "<td>" + esc(row.status || "—") + "</td>"
           + '<td class="favourite-number">' + esc(row.favourites ?? "—") + "</td>"
           + "<td>" + esc(favouriteAge(row)) + "</td>"
@@ -5567,7 +5668,9 @@ function favouritesAsTsv(rows) {
 }
 
 function favouriteAsText(row) {
-  return Object.entries(favouriteFields(row)).map(([k,v]) => k + ": " + (v ?? "Not available")).join("\n");
+  return Object.entries(favouriteFields(row))
+    .filter(([,v]) => v !== null && v !== undefined && String(v).trim() !== "")
+    .map(([k,v]) => k + ": " + String(v)).join("\n");
 }
 
 async function favouriteExportFetch(url, options = {}) {
@@ -5593,7 +5696,7 @@ function downloadFavouriteBlob(blob, filename) {
 function favouritePhotoNotice(result) {
   return result.total === 0 ? " No photo URLs available yet."
     : result.available < result.total ? " " + result.available + "/" + result.total + " photos available; missing photos are marked."
-    : " " + result.available + " photos included.";
+    : " " + result.available + " saved photos included.";
 }
 
 async function copyTextCompat(value) {
@@ -5634,7 +5737,7 @@ function openFavouriteCopyPage(row) {
 }
 async function copyFavouriteImage(row) {
   // Start ClipboardItem.write during the click, not after network awaits.
-  // PNG itself contains the description, links and all retrieved photographs.
+  // PNG is a photo-only sheet; item details are copied as plain text.
   if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined")
     return openFavouriteCopyPage(row);
   const result = favouriteImageExport(row);
@@ -5656,20 +5759,26 @@ $("#favourites-table").addEventListener("click", async event => {
   if (!row) return;
   button.disabled = true;
   try {
-    if (button.dataset.favouriteAction === "text") {
+    const action = button.dataset.favouriteAction;
+    if (action !== "text" && !(row.image_urls || []).length) {
+      throw new Error("No saved photos. Open the favourite on Vinted and sync its details.");
+    }
+    if (action === "text") {
       await copyTextCompat(favouriteAsText(row));
-      flash("All available item details and photo links copied.");
+      flash("Item details copied as plain text.");
     } else if (button.dataset.favouriteAction === "image") {
       const result = await copyFavouriteImage(row);
-      if (result.copyPage) flash("Secure copy page opened. Click Copy image there.");
-      else flash("Item image copied; paste it directly into the chat." + favouritePhotoNotice(result));
+      if (result.copyPage) flash("Secure copy page opened. Click Copy photos there.");
+      else flash("Photo sheet copied." + favouritePhotoNotice(result)
+        + (row.detail_complete ? "" : " Item details are incomplete; more photos may exist."));
     } else {
       const result = await favouriteImageExport(row);
-      downloadFavouriteBlob(result.blob, "vinted-" + row.external_id + ".png");
-      flash("Item image downloaded." + favouritePhotoNotice(result));
+      downloadFavouriteBlob(result.blob, "vinted-" + row.external_id + "-photos.png");
+      flash("Photo sheet downloaded." + favouritePhotoNotice(result)
+        + (row.detail_complete ? "" : " Item details are incomplete; more photos may exist."));
     }
   } catch (error) {
-    flash(error.message + " You can use Copy text or Download image instead.", true);
+    flash(error.message + " You can use Copy text or Download photos instead.", true);
   } finally { button.disabled = false; }
 });
 
@@ -5777,10 +5886,16 @@ $("#favourites-photos").onclick = async () => {
   if (!rows.length) return flash("There are no shown favourites to export.", true);
   // One item can be pasted as a real image; multiple items use a real-photo PDF.
   if (rows.length === 1) {
+    if (!(rows[0].image_urls || []).length) return flash("No saved photos. Open the favourite on Vinted and sync its details.", true);
+    const button = $("#favourites-photos");
+    button.disabled = true;
     try {
       const result = await copyFavouriteImage(rows[0]);
-      flash("Item image copied." + favouritePhotoNotice(result));
-    } catch (error) { flash(error.message + " Use the row's Download image button.", true); }
+      if (result.copyPage) flash("Secure copy page opened. Click Copy photos there.");
+      else flash("Photo sheet copied." + favouritePhotoNotice(result)
+        + (rows[0].detail_complete ? "" : " Item details are incomplete; more photos may exist."));
+    } catch (error) { flash(error.message + " Use the row's Download photos button.", true); }
+    finally { button.disabled = false; }
     return;
   }
   if (rows.length > 15) return flash("Filter to at most 15 favourites per photo PDF. Copy shown text has no such limit.", true);
@@ -7467,6 +7582,32 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
     $(".bridge-updater")?.bridgeUpdateRefresh?.();
 });
 
+function marketplaceLogo(channel) {
+  const available = ["vinted","vestiaire","ebay","etsy","woocommerce","shopify",
+    "bigcommerce","squarespace","wix","depop"];
+  if (!available.includes(channel)) return "";
+  return '<svg class="marketplace-logo" viewBox="0 0 24 24" aria-hidden="true" focusable="false">'
+    + '<use href="/app-static/marketplace-logos.svg#' + channel + '"></use></svg>';
+}
+
+function marketplaceCard(connector) {
+  const channel = connector.channel;
+  const label = connector.display_name || connectorSchemas[channel]?.title || channel;
+  const health = channel === "vinted"
+    ? {state:connector.last_synced_at ? "verified" : "setup",
+       label:connector.last_synced_at ? "Browser data received" : "Pair a Chrome browser"}
+    : connectorHealth(connector);
+  const detail = channel === "vinted" ? "Browser pairing and sync"
+    : channel === "vestiaire" ? "Prepare and track manual listings"
+    : connector.configured ? "Account, imports and activity" : "Set up an account";
+  return '<button type="button" class="connector-overview-link marketplace-card" data-c="' + esc(channel)
+    + '" data-connector-channel="' + esc(channel) + '"><span class="marketplace-card-brand">'
+    + marketplaceLogo(channel) + '<strong>' + esc(label) + '</strong></span>'
+    + '<span class="marketplace-card-status" data-state="' + esc(health.state) + '">' + esc(health.label) + '</span>'
+    + '<span class="connector-overview-detail">' + esc(detail) + '</span>'
+    + '<span class="marketplace-card-action" aria-hidden="true">Open <span>→</span></span></button>';
+}
+
 async function connections() {
   // A connector load may finish after the user has switched pages. Do not
   // render a stale account into the currently selected connector screen.
@@ -7498,24 +7639,23 @@ async function connections() {
     loadBiblioDashboardPostings().catch(error =>
       flash("Could not load BIBLIO dashboard postings: " + error.message, true));
   }
-  const integrated = state.connectors.filter(connector =>
-    !["csv", "excel", "vinted"].includes(connector.channel)
-    && connector.configured);
-  const attentionCount = integrated.filter(connector =>
-    connectorHealth(connector).state === "attention").length;
-  $("#connection-health-summary").textContent = integrated.length
-    ? attentionCount ? attentionCount + " account" + (attentionCount === 1 ? "" : "s") + " need attention"
-      : integrated.length + " marketplace" + (integrated.length === 1 ? "" : "s") + " connected"
-    : "Choose a marketplace to get started.";
   const featured = state.connectors.filter(connector =>
     connectorPageChannels.includes(connector.channel)
-    && (connector.configured || connector.channel === "vinted")
+    && (connector.configured || ["vinted","vestiaire"].includes(connector.channel))
   ).sort((a, b) => {
-    const priority = {vinted: 0};
+    const priority = {vinted: 0, vestiaire: 1};
     return (priority[a.channel] ?? 5) - (priority[b.channel] ?? 5);
   });
   const other = state.connectors.filter(connector =>
     connectorPageChannels.includes(connector.channel) && !featured.includes(connector));
+  const connected = featured.filter(connector => connector.channel !== "vestiaire" &&
+    (connector.channel === "vinted" ? Boolean(connector.last_synced_at) : connector.configured));
+  const manual = featured.filter(connector => connector.channel === "vestiaire");
+  const attention = connected.filter(connector => connector.channel !== "vinted" &&
+    connectorHealth(connector).state === "attention");
+  $("#connection-health-summary").textContent =
+    connected.length + " connected" + (manual.length ? " · " + manual.length + " manual" : "")
+    + (attention.length ? " · " + attention.length + " need attention" : "");
   const connectorHtml = (connector) => {
     const channel = connector.channel;
     const ready = Boolean(connector.operational);
@@ -7650,26 +7790,8 @@ async function connections() {
       + '<p class="muted">Import reads marketplace data; it does not edit remote listings.</p></details>'
       + '</section>';
   };
-  const overviewHtml = connector => {
-    const channel = connector.channel;
-    const isVinted = channel === "vinted";
-    const label = connector.display_name || connectorSchemas[channel]?.title || channel;
-    const status = isVinted
-      ? connector.last_synced_at ? "Browser data received" : "Pair a Chrome browser"
-      : connectorHealth(connector).label;
-    const detail = isVinted
-      ? "Browser pairing, extension and received data"
-      : channel === "biblio"
-        ? "Publish books, check photos and compare listings"
-        : "Bring in listings, set up an account or troubleshoot";
-    return '<button type="button" class="connector-overview-link" data-c="' + esc(channel)
-      + '" data-connector-channel="' + esc(channel) + '"><span class="connector-overview-title">'
-      + '<strong>' + esc(label) + '</strong><small>' + esc(status) + '</small></span>'
-      + '<span class="connector-overview-detail">' + esc(detail) + '</span>'
-      + '<span class="connector-overview-arrow" aria-hidden="true">→</span></button>';
-  };
-  $("#connector-grid").innerHTML = featured.map(overviewHtml).join("");
-  $("#connector-other-grid").innerHTML = other.map(overviewHtml).join("");
+  $("#connector-grid").innerHTML = featured.map(marketplaceCard).join("");
+  $("#connector-other-grid").innerHTML = other.map(marketplaceCard).join("");
   $$(".connector-overview-link").forEach(button => {
     button.onclick = () => selectView("connector-" + button.dataset.c);
   });
@@ -7677,6 +7799,8 @@ async function connections() {
   $("#connector-page-biblio").classList.toggle("hidden", selectedChannel !== "biblio");
   $("#connector-page-vinted").classList.toggle("hidden", selectedChannel !== "vinted");
   const current = state.connectors.find(connector => connector.channel === selectedChannel);
+  const pageLogo = $("#connector-page-logo");
+  if (pageLogo) pageLogo.innerHTML = marketplaceLogo(selectedChannel);
   $("#connector-page-heading").textContent = current?.display_name
     || (selectedChannel === "vinted" ? "Vinted" : connectorSchemas[selectedChannel]?.title || "Marketplace");
   $("#connector-page-description").textContent = selectedChannel === "biblio"
@@ -8719,6 +8843,18 @@ async function loadSellerWorkflows() {
   }
   renderSellerWorkflows();
 }
+function shippingContents(row) {
+  const contents = row.contents || [];
+  const notice = row.contents_complete ? "" : '<p class="muted">Complete order contents have not been verified. Check the marketplace order before packing.</p>';
+  return '<div class="shipping-contents"><h4>Items to pack</h4>'+notice+
+    (contents.length?'<ul>'+contents.map(item=>'<li><strong>'+esc(item.title)+'</strong><span>'+esc(["Qty "+item.quantity,item.sku,item.location||"Location unknown"].filter(Boolean).join(" · "))+'</span></li>').join("")+'</ul>':'')+'</div>';
+}
+const workflowDrafts = new Map();
+function workflowDraftKey(form) { return (state.me?.workspace?.id||"")+":"+form.dataset.workflowKind+":"+form.dataset.id; }
+document.addEventListener("input",event=>{
+  const form=event.target.closest("[data-workflow-kind]");
+  if(form)workflowDrafts.set(workflowDraftKey(form),Object.fromEntries(new FormData(form)));
+});
 function renderSellerWorkflows() {
   const ships=$("#shipping-workflows"), prep=$("#prep-workflows");
   if (!ships || !prep) return;
@@ -8729,15 +8865,26 @@ function renderSellerWorkflows() {
       &&(filter==="history"?r.closed:!r.closed&&(!filter||(filter==="todo"?stage!=="dispatched":filter===stage)));
   });
   const opt=(value,label,selected)=>'<option value="'+esc(value)+'"'+(selected===value?' selected':'')+'>'+esc(label)+'</option>';
+  const selectedIds = new Set(Array.from(ships.querySelectorAll(".shipping-select:checked"), box=>box.value));
+  const expandedIds = new Set(Array.from(ships.querySelectorAll("details[open] [data-workflow-kind=shipping]"), form=>form.dataset.id));
   ships.innerHTML=rows.length?rows.map(r=>{
     const stage=r.remote_sent?"dispatched":r.stage;
-    return '<article class="shipping-row"><div class="shipping-row-summary">'+(!r.closed&&!r.remote_sent&&stage!=="dispatched"?'<input type="checkbox" class="shipping-select" value="'+esc(r.id)+'" aria-label="Select '+esc(r.title)+'">':"")+'<div class="shipping-title"><strong>'+esc(r.title)+'</strong><span class="sub">'+esc([r.channel,r.order_id,r.sku,r.quantity!=null?"Qty "+r.quantity+(["manual","marketplace"].includes(r.quantity_source)?"":" (estimated)"):"Quantity unknown"].filter(Boolean).join(" · "))+'</span></div><span>'+esc(r.location||"—")+'</span><span>'+esc(r.deadline||"No deadline")+'</span><span class="pill">'+esc(r.closed?"Closed":stage==="packed"?"Packed":stage==="dispatched"?"Dispatched":"Pending")+'</span>'+(!r.closed&&stage!=="dispatched"?'<button type="button" class="btn primary" data-quick-workflow="shipping" data-id="'+esc(r.id)+'" data-stage="'+(stage==="packed"?"dispatched":"packed")+'">'+(stage==="packed"?"Dispatch":r.ready?"Pack":"Verify & pack")+'</button>':"")+'</div><details><summary>Order details</summary><form class="workflow-card" data-workflow-kind="shipping" data-id="'+esc(r.id)+'"><p><strong>Marketplace:</strong> '+esc(r.lifecycle_status||r.status||"Unknown")+'</p>'
-      +(!r.ready&&!r.remote_sent&&stage==="pending"?'<p class="muted">Verify payment and shipping requirements before packing.</p>':'')
+    return '<article class="shipping-row"><div class="shipping-row-summary">'+(!r.closed&&!r.remote_sent&&stage!=="dispatched"?'<input type="checkbox" class="shipping-select" value="'+esc(r.id)+'" aria-label="Select '+esc(r.title)+'"'+(selectedIds.has(r.id)?' checked':'')+'>':'<span class="shipping-select-placeholder" aria-hidden="true"></span>')+'<div class="shipping-title"><strong>'+esc(r.title)+'</strong><span class="sub">'+esc([r.channel,r.order_id,r.sku,r.quantity!=null?"Qty "+r.quantity+(["manual","marketplace"].includes(r.quantity_source)?"":" (estimated)"):"Quantity unknown"].filter(Boolean).join(" · "))+'</span></div><span>'+esc(r.location||"—")+'</span><span>'+esc(r.deadline||"No deadline")+'</span><span class="pill">'+esc(r.closed?"Closed":stage==="packed"?"Packed":stage==="dispatched"?"Dispatched":"Pending")+'</span>'+(!r.closed&&stage!=="dispatched"?'<button type="button" class="btn primary" data-quick-workflow="shipping" data-id="'+esc(r.id)+'" data-stage="'+(stage==="packed"?"dispatched":"packed")+'">'+(stage==="packed"?"Dispatch":r.ready?"Pack":"Verify & pack")+'</button>':"")+'</div><details'+(expandedIds.has(r.id)?' open':'')+'><summary>Order details</summary><form class="workflow-card" data-workflow-kind="shipping" data-id="'+esc(r.id)+'"><p><strong>Marketplace:</strong> '+esc(r.lifecycle_status||r.status||"Unknown")+'</p>'
+      +shippingContents(r)+(!r.ready&&!r.remote_sent&&stage==="pending"?'<p class="muted">Verify payment and shipping requirements before packing.</p>':'')
       +'<div class="form-grid"><label>Local stage<select name="stage">'+opt("pending","Pending",stage)+opt("packed","Packed",stage)+opt("dispatched","Dispatched",stage)+'</select></label><label>Ship by<input name="deadline" type="date" value="'+esc(r.deadline||"")+'"></label><label>Carrier<input name="carrier" maxlength="100" value="'+esc(r.carrier||"")+'"></label><label>Tracking<input name="tracking" maxlength="200" value="'+esc(r.tracking||"")+'"></label></div><label>Notes<input name="note" maxlength="1000" value="'+esc(r.note||"")+'"></label><div class="actions"><button type="submit" class="btn primary">Save shipping record</button><button class="btn" type="button" data-reseller-action="sale" data-id="'+esc(r.id)+'">Order costs</button></div></form></details></article>';
-  }).join(""):'<p class="muted">No matching open orders.</p>';
+  }).join(""):'<p class="muted">No matching orders.</p>';
+  syncShippingSelection();
   const ps=$("#prep-search").value.toLowerCase(),pc=$("#prep-category").value,pf=$("#prep-filter").value;
   const ready=sellerWorkflowData.preparation.filter(r=>(!pc||r.category===pc)&&(!pf||r.stage===pf)&&(!ps||[r.title,r.sku,r.location].join(" ").toLowerCase().includes(ps)));
   prep.innerHTML=ready.length?ready.map(r=>'<form class="workflow-card" data-workflow-kind="prep" data-id="'+esc(r.id)+'"><h3>'+esc(r.title)+'</h3><p class="muted">'+esc([r.category,r.sku,r.location,"Qty "+r.quantity].filter(Boolean).join(" · "))+'</p><label>Stage<select name="stage">'+opt("inspect","Inspect / clean",r.stage)+(r.category==="bag"?opt("restore","Restoration",r.stage):"")+opt("photograph","Photograph",r.stage)+opt("ready","Ready to list",r.stage)+'</select></label><label>Notes<input name="note" maxlength="1000" value="'+esc(r.note||"")+'"></label><div class="actions"><button class="btn primary" type="submit">Save stage</button>'+(r.category==="bag"?'<button class="btn" type="button" data-reseller-action="item" data-id="'+esc(r.id)+'">Restoration details</button>':'')+'</div></form>').join(""):'<p class="muted">No matching unlisted physical stock.</p>';
+  for(const form of [...ships.querySelectorAll("[data-workflow-kind]"),...prep.querySelectorAll("[data-workflow-kind]")]){
+    const draft=workflowDrafts.get(workflowDraftKey(form));
+    if(!draft)continue;
+    for(const [key,value] of Object.entries(draft)){
+      const field=form.elements.namedItem(key);
+      if(field)field.value=value;
+    }
+  }
 }
 async function openSellerWorkflow(mode,id) {
   if (mode==="review") {
@@ -8757,6 +8904,20 @@ async function openSellerWorkflow(mode,id) {
     target?.scrollIntoView({block:"start",behavior:"smooth"});
   }
 }
+function syncShippingSelection() {
+  const boxes = $$(".shipping-select");
+  const selected = boxes.filter(box=>box.checked).length;
+  const count = $("#shipping-selection-count");
+  if (count) count.textContent = selected + " selected";
+  const all = $("#shipping-select-all");
+  if (all) { all.disabled = !boxes.length; all.checked = Boolean(boxes.length) && selected === boxes.length; all.indeterminate = selected > 0 && selected < boxes.length; }
+  $$("[data-shipping-batch]").forEach(button=>{button.disabled = selected === 0;});
+}
+$("#shipping-select-all")?.addEventListener("change", event=>{
+  $$(".shipping-select").forEach(box=>{box.checked=event.target.checked;});
+  syncShippingSelection();
+});
+document.addEventListener("change",e=>{if(e.target.matches(".shipping-select"))syncShippingSelection();});
 document.addEventListener("input",e=>{
   if (["shipping-search","shipping-filter","shipping-channel","prep-search","prep-filter","prep-category"].includes(e.target.id)) renderSellerWorkflows();
 });
@@ -8767,8 +8928,9 @@ document.addEventListener("click",async e=>{
     if(dismiss){await api("/api/app/workflows/dismiss/"+encodeURIComponent(dismiss.dataset.dismissTask),{method:"PUT",body:"{}"});await today();}
     if(quick||batch){
       const stage=quick?.dataset.stage||batch.dataset.shippingBatch,kind=quick?.dataset.quickWorkflow||"shipping";
-      const ids=quick?[quick.dataset.id]:$(".shipping-select:checked").map(e=>e.value);
+      const ids=quick?[quick.dataset.id]:$$(".shipping-select:checked").map(e=>e.value);
       if(!ids.length)return flash("Select orders first.",true);
+      if(ids.some(id=>workflowDrafts.has((state.me?.workspace?.id||"")+":"+kind+":"+id)))return flash("Save the edited workflow records before changing their stage.",true);
       if(kind==="shipping"&&!window.confirm(stage==="dispatched"?"Confirm physical dispatch of "+ids.length+" order(s).":"Confirm payment and packing of "+ids.length+" order(s)."))return;
       const button=quick||batch;button.disabled=true;
       try{await api(batch?"/api/app/workflows/shipping/batch":"/api/app/workflows/"+kind+"/"+encodeURIComponent(ids[0]),{method:batch?"POST":"PUT",body:JSON.stringify({stage,confirm:true,...(batch?{ids}:{} )})});if(state.view==="today")await today();else await loadSellerWorkflows();}finally{button.disabled=false;}
@@ -8794,6 +8956,7 @@ document.addEventListener("submit",async e=>{
   button.disabled=true;
   try {
     await api("/api/app/workflows/"+kind+"/"+encodeURIComponent(form.dataset.id),{method:"PUT",body:JSON.stringify(values)});
+    workflowDrafts.delete(workflowDraftKey(form));
     await loadSellerWorkflows();flash("Local workflow updated.");
-  } catch(error){flash(error.message,true);button.disabled=false;}
+  } catch(error){flash(error.message,true);}finally{button.disabled=false;}
 });

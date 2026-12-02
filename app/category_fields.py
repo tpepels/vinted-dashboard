@@ -47,9 +47,7 @@ def edit_attribute(attributes: dict | None, field: str, value: str | None) -> di
     if value and len(value) > 500:
         raise ValueError("Field value is limited to 500 characters")
     if field.startswith("custom:"):
-        name = field.removeprefix("custom:").strip()
-        if not name or len(name) > 48 or any(ord(char) < 32 for char in name):
-            raise ValueError("Custom field name must contain 1–48 printable characters")
+        name = validate_custom_name(field.removeprefix("custom:"))
         custom = attrs.get("custom_fields")
         custom = dict(custom) if isinstance(custom, dict) else {}
         if value:
@@ -69,3 +67,70 @@ def edit_attribute(attributes: dict | None, field: str, value: str | None) -> di
     else:
         raise ValueError("Unknown inventory field")
     return attrs
+
+
+def validate_custom_name(value: str) -> str:
+    name = value.strip()
+    if not name or len(name) > 48 or any(ord(char) < 32 or ord(char) == 127 for char in name):
+        raise ValueError("Custom field name must contain 1–48 printable characters")
+    return name
+
+
+def rename_custom_attribute(attributes, old, new):
+    """Return a changed copy, or None if the item did not contain the field."""
+    attrs = dict(attributes or {})
+    fields = attrs.get("custom_fields")
+    if not isinstance(fields, dict) or old not in fields:
+        return None
+    fields = dict(fields)
+    if new and new in fields and fields[new] != fields[old]:
+        raise ValueError("The replacement field already has a different value")
+    value = fields.pop(old)
+    if new:
+        fields[new] = value
+    attrs["custom_fields"] = fields
+    return attrs
+
+
+def rename_custom_preferences(preferences, old, new):
+    """Rewrite definitions, column order, visibility and widths in all saved layouts."""
+    import copy
+
+    result = copy.deepcopy(preferences or {})
+    before = "attr:custom:" + old
+    after = "attr:custom:" + new if new else None
+
+    def rewrite_keys(values, previous, replacement):
+        return list(dict.fromkeys(replacement if v == previous else v
+                                  for v in values if v != previous or replacement is not None))
+
+    def rewrite_widths(widths):
+        if before in widths:
+            value = widths.pop(before)
+            if after is not None:
+                widths.setdefault(after, value)
+
+    def rewrite_layout(layout):
+        if not isinstance(layout, dict):
+            return
+        if isinstance(layout.get("customNames"), list):
+            layout["customNames"] = rewrite_keys(layout["customNames"], old, new)
+        for key in ("order", "shown", "hidden"):
+            if isinstance(layout.get(key), list):
+                layout[key] = rewrite_keys(layout[key], before, after)
+        if isinstance(layout.get("widths"), dict):
+            rewrite_widths(layout["widths"])
+        # A conflicting visibility preference is resolved in favour of hiding.
+        if isinstance(layout.get("shown"), list):
+            hidden = set(layout.get("hidden") or [])
+            layout["shown"] = [key for key in layout["shown"] if key not in hidden]
+
+    for user in result.values():
+        for table in user.values():
+            for layout in (table.get("layouts") or {}).values():
+                rewrite_layout(layout)
+            for view in (table.get("views") or {}).values():
+                rewrite_layout(view.get("layout"))
+                if isinstance(view.get("widths"), dict):
+                    rewrite_widths(view["widths"])
+    return result

@@ -1,7 +1,7 @@
 (() => {
-if (globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ === 21) return;
-globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ = 21;
-const BRIDGE_CONTENT_PROTOCOL=21;
+if (globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ === 22) return;
+globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ = 22;
+const BRIDGE_CONTENT_PROTOCOL=22;
 // Keep these bounded presets identical in the background and content contexts.
 const AGE_RECOVERY_PRESETS=Object.freeze({
   normal:Object.freeze({budget:3,spacing:6000}),
@@ -100,7 +100,22 @@ function listingMetadata(raw){
   };
   return Object.fromEntries(Object.entries(values).filter(([,value])=>value!=null&&value!==""));
 }
-function imageUrls(raw){const rows=[];for(const group of[first(raw,"photos","item_photos","images"),raw?.photo]){if(!group)continue;for(const entry of(Array.isArray(group)?group:[group])){if(!entry)continue;const url=typeof entry==="string"?entry:first(entry,"full_size_url","large_url","url","image_url");if(url&&!rows.includes(String(url)))rows.push(String(url))}}return rows}
+function imageUrls(raw){
+  // The cover and gallery can coexist, and the first gallery field can be
+  // empty or contain only a preview. Prefer the fullest ordered gallery
+  // rather than duplicating different resolutions of the same cover.
+  let best=[];
+  for(const group of [raw?.photos,raw?.item_photos,raw?.images,raw?.photo]){
+    const urls=[];
+    for(const entry of(Array.isArray(group)?group:[group])){
+      if(!entry)continue;
+      const url=typeof entry==="string"?entry:first(entry,"full_size_url","large_url","url","image_url","contentUrl");
+      if(typeof url==="string"&&/^https:\/\//i.test(url)&&!urls.includes(url))urls.push(url);
+    }
+    if(urls.length>best.length)best=urls;
+  }
+  return best;
+}
 function listFrom(payload,keys){if(Array.isArray(payload))return payload;if(!payload||typeof payload!=="object")return[];for(const k of keys)if(Array.isArray(payload[k]))return payload[k];const d=payload.data;if(Array.isArray(d))return d;if(d&&typeof d==="object")for(const k of keys)if(Array.isArray(d[k]))return d[k];return[]}
 function closed(v){const s=String(v||"").toLowerCase().replaceAll("-","_").replaceAll(" ","_");return["cancelled","canceled","completed","complete","closed","finished","refunded","failed"].some(x=>s.includes(x))}
 function listingStatus(raw,forced){if(raw?.is_reserved)return"reserved";if(raw?.is_hidden)return"hidden";if(raw?.is_draft)return"draft";if(raw?.is_closed||raw?.is_sold)return"sold";if(forced)return forced==="closed"?"sold":forced;const s=String(first(raw,"state","item_status","listing_status")||"").toLowerCase();return["sold","reserved","hidden","draft"].includes(s)?s:"active"}
@@ -114,6 +129,10 @@ function favouriteItemRow(raw){
 }
 // Separate bounded detail cache: never mix favourites with the user's wardrobe.
 // Prefer the currently viewed item; only fetch a few additional pages per sync.
+function favouriteDetailNeedsRefresh(record, now=Date.now()){
+  return !record||Number(record.retryAt||0)<=now||
+    (record.galleryVersion!==2&&(record.images||[]).length<=1);
+}
 async function enrichFavouriteDetails(rows,reason,{budget=3,spacing=6000,deadline=Date.now()+60000,checkpoint=async()=>{},priorityId=null}={}){
   const key="vintedFavouriteDetailsV1";
   let cache={};
@@ -122,7 +141,7 @@ async function enrichFavouriteDetails(rows,reason,{budget=3,spacing=6000,deadlin
   const pending=[];
   function apply(row,detail,fresh=false){
     row.metadata=fresh?{...(row.metadata||{}),...(detail.metadata||{})}:{...(detail.metadata||{}),...(row.metadata||{})};
-    if(detail.images?.length){row.image_urls=[...new Set([...detail.images,...(row.image_urls||[])])];row.image_url=row.image_urls[0]}
+    if(detail.images?.length&&detail.images.length>=(row.image_urls||[]).length){row.image_urls=[...new Set(detail.images)];row.image_url=row.image_urls[0]}
     if(detail.created&&!row.listed_at){row.listed_at=detail.created;row.listed_at_source="vinted_page"}
     if(detail.age&&!hasListingAge(row))applyPageAge(row,detail.age,"vinted_page_uploaded");
     row.detail_complete=Boolean(detail.full);
@@ -130,10 +149,10 @@ async function enrichFavouriteDetails(rows,reason,{budget=3,spacing=6000,deadlin
   function remember(row,detail){
     const previous=cache[row.id]||{};
     const record={metadata:{...(previous.metadata||{}),...detail.metadata},
-      images:detail.images?.length?detail.images:previous.images||[],
+      images:detail.images?.length>=(previous.images||[]).length&&detail.images?.length?detail.images:previous.images||[],
       created:detail.created||previous.created||null,
       age:detail.age?ageObservation(detail.age):previous.age||null,
-      full:detail.source==="next_page"||Boolean(previous.full),retryAt:Date.now()+7*86400000};
+      full:detail.source==="next_page"||Boolean(previous.full),galleryVersion:2,retryAt:Date.now()+7*86400000};
     cache[row.id]=record;apply(row,record,true);
   }
   for(const row of rows){
@@ -150,7 +169,7 @@ async function enrichFavouriteDetails(rows,reason,{budget=3,spacing=6000,deadlin
         }
       }catch{}
     }
-    if(!old||Number(old.retryAt||0)<=Date.now()||row.id===visible)pending.push(row);
+    if(favouriteDetailNeedsRefresh(old)||row.id===visible||row.id===priorityId)pending.push(row);
   }
   // Persist the cache-enriched list before starting slow detail requests.
   pending.sort((a,b)=>Number(b.id===(priorityId||visible))-Number(a.id===(priorityId||visible)));
@@ -166,7 +185,7 @@ async function enrichFavouriteDetails(rows,reason,{budget=3,spacing=6000,deadlin
       await checkpoint([row]);
     }catch(error){
       if(isAccessError(error)){blocked=true;rateLimited=isRateLimitError(error);break}
-      cache[row.id]={...(cache[row.id]||{}),retryAt:Date.now()+86400000};
+      cache[row.id]={...(cache[row.id]||{}),galleryVersion:2,retryAt:Date.now()+86400000};
     }
   }
   const entries=Object.entries(cache);
@@ -176,6 +195,23 @@ async function enrichFavouriteDetails(rows,reason,{budget=3,spacing=6000,deadlin
   return{blocked,rateLimited,attempted};
 }
 
+function orderContents(raw){
+  for(const name of ["items","bundle_items","transaction_items"]){
+    const entries=raw?.[name];
+    if(!Array.isArray(entries)||!entries.length||entries.length>1000)continue;
+    const rows=entries.map(entry=>{
+      const item=first(entry,"item","listing","product")||entry;
+      const itemId=idOf(first(entry,"item_id","listing_id")||item);
+      const title=String(first(item,"title","name")||first(entry,"item_title","title")||"").trim();
+      const rawQty=first(entry,"quantity","item_count");
+      const quantity=rawQty==null?1:Number(rawQty);
+      return (itemId||title)&&Number.isInteger(quantity)&&quantity>=1&&quantity<=1000
+        ?{item_id:itemId||null,title,quantity}:null;
+    });
+    if(rows.every(Boolean)&&rows.reduce((n,r)=>n+r.quantity,0)<=1000)return rows;
+  }
+  return [];
+}
 function orderQuantity(raw){
   // Only accept explicit item counts or actual bundle item arrays.
   // Avoid inferring from a single product field: bundles may have a cover item.
@@ -197,7 +233,7 @@ function orderQuantity(raw){
   const count=Number(rawQty);
   return Number.isInteger(count)&&count>=1&&count<=1000?count:null;
 }
-function orderRow(raw,direction){const [price,currency]=money(first(raw,"price","total_price","total","amount"));const lifecycle=String(first(raw,"transaction_user_status","state")||"").toLowerCase().trim().replaceAll(" ","_").replaceAll("-","_");const status=String(first(raw,"status")||lifecycle||"open").toLowerCase().trim().replaceAll(" ","_").replaceAll("-","_");const thread=first(raw,"conversation_id","thread_id");const oid=first(raw,"id","transaction_id","order_id")||thread;const item=first(raw,"item","transaction_item","listing","item_snapshot");const itemId=idOf(first(raw,"item_id","listing_id")||item);let url=first(raw,"url","web_url","link");if(!url&&thread)url=`${location.origin}/inbox/${thread}`;else if(url)url=new URL(String(url),location.origin).href;return{id:String(oid||""),thread_id:String(thread||""),item_id:itemId,direction,quantity:orderQuantity(raw),title:String(first(raw,"title","item_title","name")||first(item,"title","name")||"Vinted order"),counterparty:nameOf(first(raw,"opposite_user","other_user","user")),total_cents:price,currency,status,lifecycle_status:lifecycle||status,is_closed:closed(lifecycle||status),tracking_code:first(raw,"tracking_code","tracking_number","shipment_tracking_code"),updated_at:stamp(first(raw,"updated_at","date","created_at","created_at_ts")),vinted_url:url||null}}
+function orderRow(raw,direction){const [price,currency]=money(first(raw,"price","total_price","total","amount"));const lifecycle=String(first(raw,"transaction_user_status","state")||"").toLowerCase().trim().replaceAll(" ","_").replaceAll("-","_");const status=String(first(raw,"status")||lifecycle||"open").toLowerCase().trim().replaceAll(" ","_").replaceAll("-","_");const thread=first(raw,"conversation_id","thread_id");const oid=first(raw,"id","transaction_id","order_id")||thread;const item=first(raw,"item","transaction_item","listing","item_snapshot");const itemId=idOf(first(raw,"item_id","listing_id")||item);let url=first(raw,"url","web_url","link");if(!url&&thread)url=`${location.origin}/inbox/${thread}`;else if(url)url=new URL(String(url),location.origin).href;return{id:String(oid||""),thread_id:String(thread||""),item_id:itemId,direction,quantity:orderQuantity(raw),contents:orderContents(raw),title:String(first(raw,"title","item_title","name")||first(item,"title","name")||"Vinted order"),counterparty:nameOf(first(raw,"opposite_user","other_user","user")),total_cents:price,currency,status,lifecycle_status:lifecycle||status,is_closed:closed(lifecycle||status),tracking_code:first(raw,"tracking_code","tracking_number","shipment_tracking_code"),updated_at:stamp(first(raw,"updated_at","date","created_at","created_at_ts")),vinted_url:url||null}}
 function notificationRow(raw){let body=first(raw,"body","text","message","description");if(body&&typeof body==="object")body=first(body,"text","value");body=String(body||"");const title=String(first(raw,"title","subject","heading")||body||"Vinted notification");let url=first(raw,"link","url","deep_link","target_url");if(url)url=new URL(String(url),location.origin).href;let category="other",item_id=null,item_title=null,actor=null;if(String(url||"").includes("/want_it/")){category="favorite";item_id=String(url).match(/\/items\/(\d+)/)?.[1]||null;const m=body.match(/^(.+?) adicionou o teu (.+?) aos seus favoritos\.?$/i)||body.match(/^(.+?) added your (.+?) to (?:their|his|her) favou?rites\.?$/i);if(m){actor=m[1].trim();item_title=m[2].trim()}}return{id:String(first(raw,"id","notification_id")||""),kind:String(first(raw,"entry_type","type","notification_type","event_type")||"notification"),category,item_id,item_title,actor,title,body,occurred_at:stamp(first(raw,"updated_at","created_at","created_at_ts","timestamp")),read:Boolean(first(raw,"is_read","read","seen")||first(raw,"read_at","seen_at")),url:url||null}}
 
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -341,7 +377,7 @@ function embeddedJsonObject(source,start){
 function itemPageData(html,id){
   if(typeof html!=="string"||html.length<40)return null;
   const expected=String(id);
-  let chosen=null,source=null;
+  let chosen=null,source=null,pageImages=[];
   // Prefer the item represented in the Next.js React Server Component
   // payload, whose object shape resembles the original JSON API.
   const pieces=[];
@@ -354,6 +390,8 @@ function itemPageData(html,id){
   for(const match of hydration.matchAll(keys)){
     const raw=embeddedJsonObject(hydration,match.index+match[0].lastIndexOf("{"));
     if(!raw||String(first(raw,"id","item_id")||"")!==expected)continue;
+    const gallery=imageUrls(raw);
+    if(gallery.length>pageImages.length)pageImages=gallery;
     if(!chosen||Object.keys(raw).length>Object.keys(chosen).length){
       chosen=raw;source="next_page";
     }
@@ -380,7 +418,7 @@ function itemPageData(html,id){
     }catch{}
   }
   let metadata=chosen?listingMetadata(chosen):{};
-  let images=chosen?imageUrls(chosen):[];
+  let images=pageImages;
   let created=chosen?listingTimestamp(chosen):null;
   if(product){
     if(!metadata.description&&typeof product.description==="string")
@@ -395,7 +433,9 @@ function itemPageData(html,id){
       if(author)metadata.author=metaText(author);
     }
     const photos=[].concat(product.image||[]).map(x=>typeof x==="string"?x:first(x,"url","contentUrl")).filter(x=>typeof x==="string"&&/^https:\/\//i.test(x));
-    if(!images.length)images=photos;
+    const productId=String(first(product,"url","@id")||"").match(/\/items\/(\d+)/)?.[1];
+    const gallery=[...new Set(photos)];
+    if(!images.length||(productId===expected&&gallery.length>images.length))images=gallery;
     if(!source)source="json_ld";
   }
   if(!source||(!Object.keys(metadata).length&&!images.length&&!created))return null;
@@ -788,7 +828,7 @@ async function collectVintedData(reason="periodic",serverEvidence={},speed="norm
   if(favouriteItems.length&&!optionalAccessBlocked){
     let cached={};
     try{cached=(await chrome.storage.local.get(["vintedFavouriteDetailsV1"])).vintedFavouriteDetailsV1||{}}catch{}
-    if(favouriteItems.some(row=>!cached[row.id]||Number(cached[row.id].retryAt||0)<=Date.now()||row.id===priorityId)){
+    if(favouriteItems.some(row=>favouriteDetailNeedsRefresh(cached[row.id])||row.id===priorityId)){
       const preset=AGE_RECOVERY_PRESETS[recoverySpeed(speed)];
       favouriteReserve=Math.max(1,Math.floor(preset.budget/3));
     }

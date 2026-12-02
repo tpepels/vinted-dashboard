@@ -32,6 +32,9 @@ def reconcile_sourcing_purchase(session, sale):
     if len(candidates) != 1:
         return False
     source = candidates[0]
+    manual = (source.assessment or {}).get("manual_purchase_id")
+    if manual:
+        return manual == str(sale.id) and (sale.extra or {}).get("reseller_source_id") == str(source.id)
     item = session.get(models.InventoryItem, source.inventory_id)
     if item is None or item.workspace_id != sale.workspace_id or item.currency != sale.currency:
         return False
@@ -45,12 +48,22 @@ def reconcile_sourcing_purchase(session, sale):
         models.Sale.workspace_id == sale.workspace_id,
         models.Sale.channel_account_id == sale.channel_account_id,
         models.Sale.direction == "buy",
+        models.Sale.extra["item_external_id"].as_string() == external,
         models.Sale.id != sale.id,
-    )).scalars()
-    if any(usable_purchase(row) and str((row.extra or {}).get("item_external_id") or "") == external for row in other):
+    )).scalars().all()
+    if any(usable_purchase(row) for row in other):
+        # A second order can arrive after the first was automatically linked.
+        # Withdraw only automatic attribution; preserve independently known
+        # inventory relations and let the user resolve the purchase explicitly.
+        for row in [sale, *other]:
+            extra = dict(row.extra or {})
+            if extra.get("reseller_source_id") == str(source.id) and extra.get("reseller_source_link_mode") != "manual":
+                extra.pop("reseller_source_id", None)
+                extra.pop("reseller_source_link_mode", None)
+                row.extra = extra
         return False
     sale.inventory_item_id = item.id
-    sale.extra = {**(sale.extra or {}), "reseller_source_id": str(source.id)}
+    sale.extra = {**(sale.extra or {}), "reseller_source_id": str(source.id), "reseller_source_link_mode": "automatic"}
     return True
 
 
@@ -64,6 +77,7 @@ def reconcile_existing_purchases(session, source):
         models.Sale.workspace_id == source.workspace_id,
         models.Sale.channel_account_id == favourite.channel_account_id,
         models.Sale.direction == "buy",
+        models.Sale.extra["item_external_id"].as_string() == favourite.external_id,
     )).scalars()
     for sale in purchases:
         if str((sale.extra or {}).get("item_external_id") or "") == favourite.external_id:
