@@ -18,7 +18,8 @@ def test_recommendations_require_observations_and_respect_cost():
     assert recommendation(30, point(0, 3, 0), None, DEFAULT_STRATEGY, 1000, 500, True, NOW)["kind"] == "exposure"
 
 def test_content_observation_and_change_comparison():
-    assert "photos" not in content_fingerprints({"image_urls":["https://a/b?token=1"]}, {})
+    partial = content_fingerprints({"image_urls":["https://a/b?token=1"]}, {})
+    assert "photos" not in partial and "cover_photo" in partial
     a = content_fingerprints({"detail_complete":True,"image_urls":["https://a/b?token=1"]}, {"description":"a"})
     b = content_fingerprints({"detail_complete":True,"image_urls":["https://a/b?token=2"]}, {"description":"b"})
     assert a["photos"] == b["photos"] and a["description"] != b["description"]

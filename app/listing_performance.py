@@ -17,8 +17,12 @@ def content_fingerprints(row, metadata):
         result["title"] = digest(" ".join(str(row["title"]).split()))
     if "description" in metadata and metadata["description"] is not None:
         result["description"] = digest(" ".join(str(metadata["description"]).split()))
-    if row.get("detail_complete") and row.get("image_urls"):
-        photos = [urlsplit(str(url)).path for url in row["image_urls"] if url]
+    photo_urls = row.get("image_urls") or []
+    cover = row.get("image_url") or (photo_urls[0] if photo_urls else None)
+    if cover:
+        result["cover_photo"] = digest(urlsplit(str(cover)).path)
+    if row.get("detail_complete") and photo_urls:
+        photos = [urlsplit(str(url)).path for url in photo_urls if url]
         if photos:
             result["photos"] = digest(photos)
     return result
@@ -30,9 +34,9 @@ def recommendation(age, latest, baseline, strategy, price, cost, same_currency, 
     views, favs = latest.views, latest.favourites
     recent_days = (latest.captured_at - baseline.captured_at).total_seconds() / 86400 if baseline else 0
     gain = (views - baseline.views if baseline and views is not None and baseline.views is not None
-            and views >= baseline.views and recent_days >= 3 else None)
+            and views >= baseline.views and 3 <= recent_days <= 10 else None)
     fav_gain = (favs - baseline.favourites if baseline and favs is not None
-                and baseline.favourites is not None and recent_days >= 3 else None)
+                and baseline.favourites is not None and 3 <= recent_days <= 10 else None)
     evidence = {"recent_views": gain, "observed_days": round(recent_days, 1) if gain is not None else None,
                 "views_known": views is not None, "favourites_known": favs is not None}
     def result(kind, label, reason, priority, proposed=None):

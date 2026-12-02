@@ -100,7 +100,7 @@ def operational_tasks(session, workspace_id, states, shipping, prep, now):
             continue
         try:
             when = datetime.fromisoformat(change["at"])
-            if when < now-timedelta(days=14) or change["after"] >= change["before"] or fav.price_cents != change["after"]:
+            if when.tzinfo is None or when > now or when < now-timedelta(days=14) or change["after"] >= change["before"] or fav.price_cents != change["after"]:
                 continue
         except (ValueError, KeyError, TypeError):
             continue
@@ -117,7 +117,8 @@ def visible_tasks(tasks, states, now):
         if task["kind"] in {"listing", "prep", "price_drop"}:
             local = states.get("snooze:" + task["id"], {})
             try:
-                if local.get("until") and datetime.fromisoformat(local["until"]) > now:
+                until = datetime.fromisoformat(local["until"]) if local.get("until") else None
+                if until and until.tzinfo and until > now:
                     continue
             except (TypeError, ValueError):
                 pass

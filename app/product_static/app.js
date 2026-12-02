@@ -899,7 +899,14 @@ async function init() {
   try {
     const previousIdentity = state.me?.user?.id + ":" + state.me?.workspace?.id;
     state.me = await api("/api/auth/me");
-    if (previousIdentity !== state.me?.user?.id + ":" + state.me?.workspace?.id) clearListingFeeds();
+    if (previousIdentity !== state.me?.user?.id + ":" + state.me?.workspace?.id) {
+      clearListingFeeds();
+      reviewListingId=null; reviewRows=[]; reviewHistorySequence++;
+      sellerWorkflowSequence++; sellerWorkflowData={shipping:[],preparation:[]};
+      $("#listing-history-card")?.classList.add("hidden");
+      if ($("#listing-intervention-form")) $("#listing-intervention-form").reset();
+      renderSellerWorkflows();
+    }
     const workspaceKey = state.me?.workspace?.id || state.me?.workspace?.slug || "default";
     if (state.stockWorkspaceKey !== workspaceKey) {
       resetStockIntakeRuntime();
@@ -1399,12 +1406,17 @@ function renderTodayWorkQueue(rows, total) {
   $$(".today-nav").forEach((button) => {
     button.onclick = async () => {
       const view = button.dataset.view;
-      if (["shipping","open_sales","prep","listing"].includes(button.dataset.kind)) {
+      if (["shipping","prep","listing"].includes(button.dataset.kind)) {
         const mode = button.dataset.kind === "prep" ? "prep" : button.dataset.kind === "listing" ? "review" : "shipping";
         await openSellerWorkflow(mode,button.dataset.target);
         return;
       }
       await selectView(view);
+      if (button.dataset.kind === "open_sales" && view === "sales") {
+        activateWorkspaceTab("sales","shipping");
+        $("#shipping-filter").value="dispatched";
+        await loadSellerWorkflows();
+      }
       if (button.dataset.kind === "purchase_cost" && view === "sales") {
         activateWorkspaceTab("sales", "costs");
         renderPurchaseCostSuggestions();
@@ -6511,9 +6523,9 @@ function renderListingChanges(data) {
 }
 async function loadListingHistory(listingId) {
   try {
-    const request = ++reviewHistorySequence;
+    const request = ++reviewHistorySequence, workspace = state.me?.workspace?.id;
     const data = await api("/api/app/listings/" + listingId + "/history?days=365");
-    if (request !== reviewHistorySequence) return;
+    if (request !== reviewHistorySequence || workspace !== state.me?.workspace?.id) return;
     reviewListingId = listingId;
     renderListingChanges(data);
     $("#listing-history-title").textContent = data.listing.title;
@@ -8618,9 +8630,9 @@ init();
 // Mobile-friendly local operations. Never change remote order state.
 let sellerWorkflowData = {shipping:[],preparation:[]}, sellerWorkflowSequence = 0;
 async function loadSellerWorkflows() {
-  const request = ++sellerWorkflowSequence;
+  const request = ++sellerWorkflowSequence, workspace = state.me?.workspace?.id;
   const data = await api("/api/app/workflows");
-  if (request !== sellerWorkflowSequence) return;
+  if (request !== sellerWorkflowSequence || workspace !== state.me?.workspace?.id) return;
   sellerWorkflowData = data;
   const channel=$("#shipping-channel");
   if (channel) {

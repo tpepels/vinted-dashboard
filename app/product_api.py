@@ -4589,16 +4589,19 @@ def today(context: RequestContext = Depends(require_context)):
         open_sales = shipping_rows(session, context.workspace.id, workflow_states)
         prep = preparation_rows(session, context.workspace.id, workflow_states)
         work_queue.extend(operational_tasks(session, context.workspace.id, workflow_states, open_sales, prep, now))
-        if open_sales:
-            count = len(open_sales)
+        status_only = [row for row in open_sales if row["stage"] == "dispatched" or row["remote_sent"]]
+        # The aggregate is a navigation shortcut; individual unshipped orders
+        # are represented exactly once as actionable shipping tasks.
+        if status_only:
+            count = len(status_only)
             work_queue.append(
                 {
                     "id": "sales:open",
                     "kind": "open_sales",
                     "priority": 100,
-                    "title": f'{count} sold order' + ("" if count == 1 else "s") + " still open",
+                    "title": f'{count} dispatched order' + ("" if count == 1 else "s") + " still open",
                     "label": "Check order status",
-                    "detail": "Review payment, shipment or transaction status.",
+                    "detail": "Review marketplace delivery or transaction status.",
                     "view": "sales",
                 }
             )
