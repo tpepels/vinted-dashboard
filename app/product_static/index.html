@@ -855,21 +855,23 @@
         <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="connections-activity-panel" data-workspace-tab="activity">Recent activity</button>
         </div>
         <div id="connections-marketplaces-panel" class="dashboard-tab-panel" role="tabpanel" data-workspace-panel="connections:marketplaces">
-        <div class="card">
+        <div class="card marketplace-directory">
           <div class="card-head inline-head connections-simple-head">
             <h2>Choose a marketplace</h2>
             <button id="connections-refresh" class="btn" type="button">Refresh</button>
           </div>
+          <div class="marketplace-directory-body">
           <div class="connections-shortcuts">
-            <button id="connections-inventory" class="btn primary" type="button">Choose a book to sell</button>
+            <button id="connections-inventory" class="btn primary" type="button">Choose an item to sell</button>
             <button id="connections-reconcile" class="btn" type="button">Check stock across marketplaces</button>
           </div>
           <p id="connection-health-summary" class="connections-health-summary" role="status" aria-live="polite">Checking marketplace connections…</p>
-          <div id="connector-grid" class="connector-grid"></div>
+          <div id="connector-grid" class="connector-grid marketplace-card-grid"></div>
           <details id="other-marketplaces" class="connections-other-markets">
-            <summary>Connect another marketplace (<span id="other-marketplaces-count">0</span> available)</summary>
-            <div id="connector-other-grid" class="connector-grid"></div>
+            <summary><span>Connect another marketplace (<span id="other-marketplaces-count">0</span> available)</span></summary>
+            <div id="connector-other-grid" class="connector-grid marketplace-card-grid"></div>
           </details>
+          </div>
         </div>
         <details id="biblio-compare-panel" class="card connection-task-panel hidden">
           <summary><span><strong>Check what is actually on BIBLIO</strong><small>Compare your dashboard with an inventory file downloaded from BIBLIO</small></span></summary>
@@ -934,7 +936,7 @@
         <div class="connector-page-top">
           <button id="connector-page-back" class="btn" type="button">← All marketplaces</button>
           <div class="connector-page-title">
-            <h2 id="connector-page-heading">Marketplace</h2>
+            <div class="marketplace-heading"><span id="connector-page-logo" aria-hidden="true"></span><h2 id="connector-page-heading">Marketplace</h2></div>
             <p id="connector-page-description" class="muted">Choose what you want to do with this marketplace.</p>
           </div>
           <button id="connector-page-refresh" class="btn" type="button">Refresh status</button>
