@@ -24,15 +24,13 @@ from pydantic import BaseModel, Field, StrictInt
 from sqlalchemy import and_, func, select, update
 from sqlalchemy.orm import aliased, defer
 
-from app import billing, db, jobs, listing_assistant, models, publishing, stock_intake, store_stock_audit
+from app import billing, db, jobs, listing_assistant, models, stock_intake, store_stock_audit
 from app.category_fields import edit_attribute, public_table_attributes
-from app.biblio_pause import biblio_paused_until, set_biblio_pause
 from app.stock_relations import record_physical_quantity, confirm_physical_relation, is_physical, is_provisional
 from app.diagnostics import build_bundle, recent_logs, redact_text
 from app.bridge_package import extension_source_version
 from app.vinted_publication import recover_publication_evidence
 from app import vinted_favourites as favourite_exports
-from app.connectors.biblio_format import parse_biblio_inventory
 from app.connectors.development import contract as marketplace_contract
 from app.marketplace_operations import (
     queue_operation, retry_operation, serialize as serialize_marketplace_operation,
@@ -71,18 +69,10 @@ from app.constants import (
 )
 from app.connectors.base import Capability, connector_catalog
 from app.connectors.hosted import (
-    biblio_configured,
-    _workspace_or_env_biblio_values,
-    biblio_pending_changes,
-    biblio_photo_file_signature,
     _trusted_vinted_image_url,
-    biblio_upload_profile,
     exchange_etsy_authorization_code,
     ebay_configured,
     has_credentials as has_workspace_connector_credentials,
-    import_biblio_workspace,
-    verify_biblio_workspace,
-    test_biblio_workspace,
     test_ebay_workspace,
     test_bigcommerce_workspace,
     test_depop_workspace,
@@ -166,9 +156,6 @@ ETSY_OAUTH_SCOPES = ("listings_r", "transactions_r")
 ETSY_OAUTH_CALLBACK_PATH = "/api/app/connectors/etsy/oauth/callback"
 
 CONNECTOR_PREFILL_KEYS: dict[str, tuple[str, ...]] = {
-    Channel.BIBLIO: (
-        "username", "filename_prefix", "upload_profile", "allow_plain_ftp", "auto_sync",
-    ),
     Channel.EBAY: ("client_id", "site_id", "compatibility_level"),
     Channel.ETSY: ("keystring", "shop_id", "order_days", "currency"),
     Channel.WOOCOMMERCE: ("store_url", "order_days", "currency"),
@@ -184,10 +171,6 @@ ETSY_OAUTH_TTL = timedelta(minutes=10)
 def _etsy_oauth_redirect_uri() -> str | None:
     origin = public_app_origin()
     return f"{origin}{ETSY_OAUTH_CALLBACK_PATH}" if origin else None
-
-
-def _biblio_configured_for_workspace(workspace: models.Workspace) -> bool:
-    return biblio_configured(workspace.id)
 
 
 def _etsy_oauth_authorized(values: dict[str, Any]) -> bool:
@@ -307,40 +290,6 @@ class QuickListingCreateRequest(BaseModel):
     notes: str | None = None
     photo_count: int = 0
     analysis_used: bool = False
-
-
-class BiblioPublishRequest(BaseModel):
-    source_listing_id: uuid.UUID | None = None
-    book_id: str | None = None
-    title: str | None = None
-    author: str | None = None
-    description: str | None = None
-    isbn: str | None = None
-    subtitle: str | None = None
-    publisher: str | None = None
-    edition: str | None = None
-    binding: str | None = None
-    language: str | None = None
-    pages: int | None = Field(default=None, ge=0)
-    publish_date: str | None = None
-    condition: str | None = None
-    publication_place: str | None = None
-    first_edition: bool | None = None
-    signed: bool | None = None
-    dust_jacket_present: bool | None = None
-    dust_jacket_condition: str | None = None
-    dust_jacket_description: str | None = None
-    illustrator: str | None = None
-    keywords: str | None = None
-    catalog_1: str | None = None
-    catalog_2: str | None = None
-    catalog_3: str | None = None
-    catalog_4: str | None = None
-    catalog_5: str | None = None
-    catalog_6: str | None = None
-    catalog_7: str | None = None
-    catalog_8: str | None = None
-    price_cents: int | None = Field(default=None, ge=0)
 
 
 class CrossListPublishRequest(BaseModel):
@@ -507,24 +456,10 @@ def _effective_item_ask(item: models.InventoryItem, listings: list[models.Channe
 
 
 def _serialize_item(item: models.InventoryItem, listings: list[models.ChannelListing] | None = None) -> dict[str, Any]:
-    rows = [
-        row for row in list(listings or [])
-        if not (row.channel == Channel.BIBLIO
-                and dict(row.extra or {}).get("dashboard_removed"))
-    ]
+    rows = list(listings or [])
     attributes = dict(item.attributes or {})
     default_price = attributes.get("default_price_cents")
     effective_ask, effective_ask_source = _effective_item_ask(item, rows)
-    vinted_source = next(
-        (
-            row
-            for row in rows
-            if row.channel == Channel.VINTED
-            and row.status == ListingStatus.ACTIVE
-        ),
-        None,
-    ) or next((row for row in rows if row.channel == Channel.VINTED), None)
-    biblio_publishable = publishing.is_biblio_book_candidate(item, vinted_source)
     cost, cost_source = effective_item_cost(item, item.workspace.settings)
     if item.cost_cents is None and cost_source == "default_listing":
         attributes["cost_source"] = "default_listing"
@@ -554,8 +489,6 @@ def _serialize_item(item: models.InventoryItem, listings: list[models.ChannelLis
         "notes": item.notes,
         "status": item.status,
         "attributes": attributes,
-        "biblio_publishable": biblio_publishable,
-        "biblio_source_listing_id": str(vinted_source.id) if vinted_source else None,
         "created_at": item.created_at.isoformat() if item.created_at else None,
         "updated_at": item.updated_at.isoformat() if item.updated_at else None,
         "listings": [
@@ -571,22 +504,6 @@ def _serialize_item(item: models.InventoryItem, listings: list[models.ChannelLis
                 "url": row.url,
                 "quantity": row.quantity,
                 "last_seen_at": row.last_seen_at.isoformat() if row.last_seen_at else None,
-                "biblio_sync": (
-                    {
-                        "state": dict(row.extra or {}).get("publish_state"),
-                        "queued_at": dict(row.extra or {}).get("publish_queued_at"),
-                        "started_at": dict(row.extra or {}).get("publish_started_at"),
-                        "completed_at": dict(row.extra or {}).get("publish_completed_at"),
-                        "error": dict(row.extra or {}).get("publish_error"),
-                        "inventory_synced_at": dict(row.extra or {}).get("inventory_synced_at"),
-                        "photo_state": dict(row.extra or {}).get("photo_sync_state"),
-                        "photo_count": dict(row.extra or {}).get("photo_count"),
-                        "photo_synced_at": dict(row.extra or {}).get("photo_synced_at"),
-                        "photo_error": dict(row.extra or {}).get("photo_sync_error"),
-                    }
-                    if row.channel == Channel.BIBLIO
-                    else None
-                ),
             }
             for row in rows
         ],
@@ -972,15 +889,8 @@ def listings(
     now = datetime.now(timezone.utc)
     for listing, snapshot in rows:
         extra = {**(listing.extra or {}), **publication_by_id.get(listing.id, {})}
-        if listing.channel == Channel.BIBLIO and extra.get("dashboard_removed"):
-            continue
         linked_item = item_by_id.get(listing.inventory_item_id)
         linked_attrs = dict(linked_item.attributes or {}) if linked_item is not None else {}
-        biblio_enrichment = (
-            dict(extra.get("bibliographic_enrichment") or {})
-            if isinstance(extra.get("bibliographic_enrichment"), dict)
-            else {}
-        )
         result.append(
             {
                 "id": str(listing.id),
@@ -994,33 +904,6 @@ def listings(
                 ),
                 "table_attributes": public_table_attributes(linked_attrs),
                 "condition": linked_item.condition if linked_item else None,
-                "biblio_publishable": (
-                    publishing.is_biblio_book_candidate(
-                        item_by_id[listing.inventory_item_id],
-                        listing if listing.channel == Channel.VINTED else None,
-                    )
-                    if listing.inventory_item_id in item_by_id
-                    else False
-                ),
-                "biblio_gate": (
-                    "link_required"
-                    if listing.channel == Channel.VINTED and not listing.inventory_item_id
-                    else (
-                        "ready"
-                        if listing.channel == Channel.VINTED
-                        and listing.inventory_item_id in item_by_id
-                        and publishing.is_biblio_book_candidate(
-                            item_by_id[listing.inventory_item_id],
-                            listing,
-                        )
-                        else (
-                            "book_review"
-                            if listing.channel == Channel.VINTED
-                            and listing.inventory_item_id in item_by_id
-                            else None
-                        )
-                    )
-                ),
                 "channel": listing.channel,
                 "external_id": listing.external_id,
                 "external_sku": listing.external_sku,
@@ -1041,67 +924,6 @@ def listings(
                 "favourites": snapshot.favourites if snapshot else None,
                 "snapshot_at": (
                     snapshot.captured_at.isoformat() if snapshot else None
-                ),
-                "biblio_details": (
-                    {
-                        "source": "local_submission",
-                        "remote_verified": bool(extra.get("remote_verified")),
-                        "remote_verified_at": extra.get("remote_verified_at"),
-                        "remote_verified_source": extra.get("remote_verified_source"),
-                        "remote_verified_status": extra.get("remote_verified_status"),
-                        "remote_matches_local": extra.get("remote_matches_local"),
-                        "remote_mismatch_fields": list(extra.get("remote_mismatch_fields") or []),
-                        "remote_verification_stale": bool(extra.get("remote_verification_stale")),
-                        "remote_stale_since": extra.get("remote_stale_since"),
-                        "remote_missing_at": extra.get("remote_missing_at"),
-                        "author": extra.get("author") or linked_attrs.get("author"),
-                        "isbn": extra.get("isbn") or linked_attrs.get("isbn"),
-                        "description": extra.get("description") or linked_attrs.get("description") or (
-                            linked_item.notes if linked_item is not None else None
-                        ),
-                        "subtitle": biblio_enrichment.get("subtitle") or linked_attrs.get("subtitle"),
-                        "publisher": biblio_enrichment.get("publisher") or linked_attrs.get("publisher"),
-                        "edition": biblio_enrichment.get("edition") or linked_attrs.get("edition"),
-                        "binding": (
-                            biblio_enrichment.get("binding")
-                            or linked_attrs.get("binding")
-                            or linked_attrs.get("physical_format")
-                        ),
-                        "language": biblio_enrichment.get("language") or linked_attrs.get("language"),
-                        "publish_date": (
-                            biblio_enrichment.get("publish_date")
-                            or linked_attrs.get("publish_date")
-                            or linked_attrs.get("publication_date")
-                            or linked_attrs.get("publication_year")
-                        ),
-                        "pages": (
-                            biblio_enrichment.get("pages")
-                            or linked_attrs.get("pages")
-                            or linked_attrs.get("number_of_pages")
-                        ),
-                        "condition": (
-                            biblio_enrichment.get("condition")
-                            or (linked_item.condition if linked_item is not None else None)
-                        ),
-                    }
-                    if listing.channel == Channel.BIBLIO
-                    else None
-                ),
-                "biblio_sync": (
-                    {
-                        "state": extra.get("publish_state"),
-                        "queued_at": extra.get("publish_queued_at"),
-                        "started_at": extra.get("publish_started_at"),
-                        "completed_at": extra.get("publish_completed_at"),
-                        "error": extra.get("publish_error"),
-                        "inventory_synced_at": extra.get("inventory_synced_at"),
-                        "photo_state": extra.get("photo_sync_state"),
-                        "photo_count": extra.get("photo_count"),
-                        "photo_synced_at": extra.get("photo_synced_at"),
-                        "photo_error": extra.get("photo_sync_error"),
-                    }
-                    if listing.channel == Channel.BIBLIO
-                    else None
                 ),
             }
         )
@@ -1722,78 +1544,6 @@ def _cross_list_destination_status(
                 "action": "vestiaire" if status != "not_writable" else None,
                 "configured": True, "writable": False, "manual": manual}
 
-    if channel == Channel.BIBLIO:
-        configured = _biblio_configured_for_workspace(workspace)
-        try:
-            biblio = publishing.build_biblio_candidate(
-                session,
-                workspace.id,
-                item_id,
-                source_listing_id=(
-                    uuid.UUID(candidate["source"]["listing_id"])
-                    if candidate.get("source", {}).get("listing_id")
-                    else None
-                ),
-                enrich_isbn=False,
-            )
-        except ValueError as exc:
-            detail = str(exc)
-            if detail == "Only book inventory can be published to BIBLIO":
-                return {
-                    "channel": channel,
-                    "display_name": info["display_name"],
-                    "status": "review",
-                    "reason": (
-                        "BIBLIO only accepts books. Confirm this item is a book, "
-                        "then review the BIBLIO fields without leaving Cross-list."
-                    ),
-                    "action": "biblio_classify",
-                    "configured": configured,
-                    "writable": True,
-                }
-            return {
-                "channel": channel,
-                "display_name": info["display_name"],
-                "status": "review",
-                "reason": detail,
-                "action": "biblio",
-                "configured": configured,
-                "writable": True,
-            }
-        if existing is not None:
-            status, reason, action = (
-                "listed",
-                "Already listed on BIBLIO. Open the book preflight to update it from the current Vinted/master data.",
-                "biblio",
-            )
-        elif not configured:
-            status, reason, action = (
-                "connect",
-                "Connect BIBLIO before publishing.",
-                "connect",
-            )
-        elif biblio.get("missing"):
-            status, reason, action = (
-                "needs_fields",
-                "Missing: " + ", ".join(str(value) for value in biblio["missing"]),
-                "biblio",
-            )
-        else:
-            status, reason, action = (
-                "ready",
-                "Ready to publish from the linked Vinted/master data.",
-                "biblio",
-            )
-        return {
-            "channel": channel,
-            "display_name": info["display_name"],
-            "status": status,
-            "reason": reason,
-            "action": action,
-            "configured": configured,
-            "writable": True,
-        }
-
     if existing is not None:
         return {
             "channel": channel,
@@ -1895,11 +1645,6 @@ def item_marketplace_status(
                 models.ChannelListing.inventory_item_id == item_id,
             ).order_by(models.ChannelListing.channel, models.ChannelListing.external_id)
         ).scalars().all()
-        listings = [
-            row for row in listings
-            if not (row.channel == Channel.BIBLIO
-                    and dict(row.extra or {}).get("dashboard_removed"))
-        ]
         listing_ids = [row.id for row in listings]
         operation_filter = MarketplaceOperation.inventory_item_id == item_id
         if listing_ids:
@@ -1930,11 +1675,6 @@ def item_marketplace_status(
         for listing in listings:
             extra = dict(listing.extra or {})
             recent = related_ops.get(listing.id, [])
-            is_biblio = listing.channel == Channel.BIBLIO
-            verified = bool(extra.get("remote_verified")) if is_biblio else False
-            stale = bool(extra.get("remote_verification_stale")) if is_biblio else False
-            match = extra.get("remote_matches_local") if is_biblio else None
-            photo_state = str(extra.get("photo_sync_state") or "") if is_biblio else ""
             is_store_stock = listing.channel in {Channel.WOOCOMMERCE, Channel.SHOPIFY, Channel.WIX}
             latest_stock_check = extra.get("stock_last_checked_at") or extra.get("stock_synced_at")
             stock_check_quantity = extra.get("stock_last_remote_quantity")
@@ -1960,11 +1700,6 @@ def item_marketplace_status(
                 or (listing.channel in {Channel.WOOCOMMERCE, Channel.SHOPIFY, Channel.WIX} and bool(extra.get("price_last_checked_at")) and (
                     extra.get("price_last_master_cents") != (item.attributes or {}).get("default_price_cents")
                     or extra.get("price_last_remote_cents") != (item.attributes or {}).get("default_price_cents")
-                ))
-                or (is_biblio and (
-                    stale or (verified and match is False)
-                    or photo_state == "error" or bool(extra.get("photo_sync_error"))
-                    or str(extra.get("publish_state") or "") == "error"
                 ))
             )
             close_check = extra.get("close_check") or {}
@@ -1998,23 +1733,11 @@ def item_marketplace_status(
                 "link_source": extra.get("master_link_source"),
                 "last_operation": serialize_marketplace_operation(recent[0]) if recent else None,
                 "attention": needs_attention,
-                "verification": (
-                    "stale" if stale else
-                    "matches" if verified and match is True else
-                    "differs" if verified and match is False else
-                    "compared" if verified else "not_verified"
-                ) if is_biblio else stock_verification,
-                "verified_at": (
-                    extra.get("remote_verified_at") if is_biblio
-                    else latest_stock_check if is_store_stock else None
-                ),
+                "verification": stock_verification,
+                "verified_at": latest_stock_check if is_store_stock else None,
                 "remote_stock_quantity": (
                     stock_check_quantity if type(stock_check_quantity) is int else None
                 ) if is_store_stock else None,
-                "photo_state": photo_state if is_biblio else None,
-                "photo_error": redact_text(str(extra.get("photo_sync_error") or ""))[:500] if is_biblio else None,
-                "photo_count": len(extra.get("image_urls") or []) if is_biblio else None,
-                "can_inspect_photos": is_biblio and bool(listing.external_id),
                 "can_open_remote": bool(listing.url),
                 "price_verification": (
                     "not_checked" if not extra.get("price_last_checked_at")
@@ -2098,9 +1821,9 @@ def item_marketplace_status(
             ],
             "notes": {
                 "publish": "Use Publish to other marketplaces to review required fields and supported destinations.",
-                "update": "Edit the physical item first. BIBLIO supports sending changed records; other channels need a supported edit adapter.",
+                "update": "Edit the physical item first, then use a supported marketplace edit adapter.",
                 "close": "Closing another marketplace listing must follow stock/sale reconciliation. A manual remote close is not inferred from this page.",
-                "verify": "BIBLIO requires a downloaded seller inventory file or a direct marketplace check to verify publication.",
+                "verify": "Use a supported read-only marketplace check to verify publication.",
             },
         }
 
@@ -3907,7 +3630,6 @@ def cross_list_preview(
                 source_listing_id=source_listing_id,
             )
             destination_order = {
-                Channel.BIBLIO: 0,
                 Channel.WOOCOMMERCE: 1,
                 Channel.SHOPIFY: 2,
                 Channel.WIX: 3,
@@ -3993,11 +3715,6 @@ def cross_list_publish(
     context: RequestContext = Depends(require_write_context),
 ):
     channel = channel.strip().lower()
-    if channel == Channel.BIBLIO:
-        raise HTTPException(
-            status_code=400,
-            detail="Use the BIBLIO book preflight for BIBLIO publishing.",
-        )
     if channel not in cross_listing.DIRECT_CREATE_CHANNELS:
         raise HTTPException(
             status_code=400,
@@ -4042,262 +3759,6 @@ def cross_list_publish(
         return {**result, "operation_id": str(operation_id)}
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-@router.get("/api/app/connectors/biblio/dashboard-postings")
-def biblio_dashboard_postings(context: RequestContext = Depends(require_context)):
-    """List local BIBLIO records, including intentionally removed copies."""
-    with db.session_scope() as session:
-        rows = session.execute(select(
-            models.ChannelListing, models.InventoryItem,
-        ).join(
-            models.InventoryItem, models.InventoryItem.id == models.ChannelListing.inventory_item_id,
-        ).where(
-            models.ChannelListing.workspace_id == context.workspace.id,
-            models.ChannelListing.channel == Channel.BIBLIO,
-            models.InventoryItem.workspace_id == context.workspace.id,
-        ).order_by(
-            models.ChannelListing.last_seen_at.desc(),
-        ).limit(2000)).all()
-        return {
-            "postings": [{
-                "book_id": listing.external_id,
-                "inventory_item_id": str(item.id),
-                "title": listing.title or item.title,
-                "dashboard_removed": bool(dict(listing.extra or {}).get("dashboard_removed")),
-                "dashboard_status": listing.status,
-                "photo_count": len((listing.extra or {}).get("image_urls") or []),
-                "photo_state": (listing.extra or {}).get("photo_sync_state"),
-                "remote_missing": "missing_from_biblio_active_inventory" in (
-                    (listing.extra or {}).get("remote_mismatch_fields") or []
-                ) and not bool((listing.extra or {}).get("remote_verification_stale")),
-            } for listing, item in rows],
-        }
-
-
-class BiblioLocalRemoveRequest(BaseModel):
-    book_id: str = Field(min_length=1, max_length=200)
-
-
-@router.post("/api/app/inventory/{item_id}/marketplaces/biblio/remove-local")
-def remove_biblio_listing_locally(
-    item_id: uuid.UUID,
-    payload: BiblioLocalRemoveRequest,
-    context: RequestContext = Depends(require_write_context),
-):
-    """Hide one dashboard listing without touching BIBLIO or master stock.
-
-    The original listing record and remote ID remain available for a safe
-    re-add. A running/pending FTP worker cannot race this local operation.
-    """
-    with db.session_scope() as session:
-        item = session.get(models.InventoryItem, item_id)
-        if item is None or item.workspace_id != context.workspace.id:
-            raise HTTPException(status_code=404, detail="Inventory item not found")
-        matches = session.execute(select(models.ChannelListing).where(
-            models.ChannelListing.workspace_id == context.workspace.id,
-            models.ChannelListing.inventory_item_id == item_id,
-            models.ChannelListing.channel == Channel.BIBLIO,
-            models.ChannelListing.external_id == payload.book_id,
-        )).scalars().all()
-        if not matches:
-            raise HTTPException(status_code=404, detail="BIBLIO dashboard listing not found")
-        if len(matches) != 1:
-            raise HTTPException(status_code=409, detail="BIBLIO Book ID is ambiguous")
-        listing = matches[0]
-        if dict(listing.extra or {}).get("dashboard_removed"):
-            return {"ok": True, "already_removed": True, "book_id": listing.external_id}
-        # A newly added book normally has one delayed photo-only pickup
-        # queued for the next day. Cancelling that *specific future job* is
-        # safe; a queued immediate/full or already-running FTP job is not.
-        now = utcnow()
-        jobs_active = session.execute(select(BackgroundJob).where(
-            BackgroundJob.workspace_id == context.workspace.id,
-            BackgroundJob.job_type == "biblio_sync",
-            BackgroundJob.status.in_(["queued", "running"]),
-        )).scalars().all()
-        for job in jobs_active:
-            job_payload = dict(job.payload or {})
-            is_future_follow_up = (
-                job.status == "queued"
-                and job.available_at is not None
-                and job.available_at > now
-                and job_payload.get("automatic_photo_retry") is True
-                and str(job_payload.get("listing_id") or "") == str(listing.id)
-                and job_payload.get("photos_only") is True
-            )
-            if not is_future_follow_up:
-                raise HTTPException(
-                    status_code=409,
-                    detail="A BIBLIO transfer is queued or running. Wait for it to finish before removing the local listing.",
-                )
-        # All outstanding jobs are now known to be future pickups of this
-        # listing. Conditional status update fails closed if a worker won
-        # the claim concurrently.
-        for job in jobs_active:
-            updated = session.execute(update(BackgroundJob).where(
-                BackgroundJob.id == job.id,
-                BackgroundJob.workspace_id == context.workspace.id,
-                BackgroundJob.status == "queued",
-                BackgroundJob.available_at > now,
-            ).values(status="cancelled", completed_at=now)).rowcount
-            if updated != 1:
-                raise HTTPException(
-                    status_code=409,
-                    detail="A scheduled photo job just started. Refresh after it finishes.",
-                )
-            operation = session.execute(select(MarketplaceOperation).where(
-                MarketplaceOperation.workspace_id == context.workspace.id,
-                MarketplaceOperation.job_id == job.id,
-                MarketplaceOperation.status == "queued",
-            )).scalar_one_or_none()
-            if operation is not None:
-                operation.status = "cancelled"
-                operation.verification = "no_remote_changes"
-                operation.active_key = None
-                operation.completed_at = now
-        # Session autoflush may be disabled: the following active-operation
-        # check must see the cancellation we just recorded.
-        session.flush()
-        ops_active = session.execute(select(MarketplaceOperation.id).where(
-            MarketplaceOperation.workspace_id == context.workspace.id,
-            MarketplaceOperation.channel == Channel.BIBLIO,
-            MarketplaceOperation.status.in_(["queued", "running"]),
-        ).limit(1)).first()
-        if ops_active:
-            raise HTTPException(
-                status_code=409,
-                detail="Another BIBLIO transfer is queued or running. Wait for it before removing the dashboard listing.",
-            )
-        extra = dict(listing.extra or {})
-        extra["dashboard_removed"] = True
-        extra["dashboard_removed_at"] = now.isoformat()
-        extra["dashboard_removed_by"] = str(context.user.id)
-        listing.extra = extra
-        listing.status = ListingStatus.INACTIVE
-        listing.quantity = 0
-        session.add(MarketplaceOperation(
-            workspace_id=context.workspace.id,
-            inventory_item_id=item_id,
-            channel_listing_id=listing.id,
-            channel=Channel.BIBLIO,
-            operation_type="local_remove",
-            target_key=f"{listing.id}:local_remove",
-            status="succeeded",
-            verification="no_remote_changes",
-            result={"book_id": listing.external_id, "action": "dashboard_only",
-                    "no_remote_changes": True},
-            completed_at=now,
-        ))
-        return {
-            "ok": True, "already_removed": False, "book_id": listing.external_id,
-            "remote_changed": False,
-            "note": "Hidden from dashboard views. The existing BIBLIO seller listing was not deleted.",
-        }
-
-
-@router.get("/api/app/inventory/{item_id}/publish/biblio")
-def biblio_publish_preview(
-    item_id: uuid.UUID,
-    source_listing_id: uuid.UUID | None = None,
-    context: RequestContext = Depends(require_context),
-):
-    try:
-        with db.session_scope() as session:
-            candidate = publishing.build_biblio_candidate(
-                session,
-                context.workspace.id,
-                item_id,
-                source_listing_id=source_listing_id,
-                enrich_isbn=True,
-            )
-    except ValueError as exc:
-        detail = str(exc)
-        status_code = 404 if detail == "Inventory item not found" else 400
-        raise HTTPException(status_code=status_code, detail=detail) from exc
-    configured = _biblio_configured_for_workspace(context.workspace)
-    return {
-        **candidate,
-        "configured": configured,
-        "upload_profile": biblio_upload_profile(context.workspace.id),
-        "publish_ready": configured and bool(candidate.get("ready")),
-        "action": "update" if candidate.get("already_listed") else "publish",
-    }
-
-
-@router.post("/api/app/inventory/{item_id}/publish/biblio")
-def biblio_publish(
-    item_id: uuid.UUID,
-    payload: BiblioPublishRequest,
-    context: RequestContext = Depends(require_write_context),
-):
-    if not _biblio_configured_for_workspace(context.workspace):
-        raise HTTPException(
-            status_code=400,
-            detail="Connect BIBLIO in Connections before publishing.",
-        )
-    try:
-        with db.session_scope() as session:
-            candidate = publishing.build_biblio_candidate(
-                session,
-                context.workspace.id,
-                item_id,
-                source_listing_id=payload.source_listing_id,
-                enrich_isbn=True,
-            )
-            overrides = payload.model_dump(exclude_none=True)
-            overrides.pop("source_listing_id", None)
-            if overrides:
-                candidate = publishing.apply_biblio_overrides(candidate, overrides)
-            candidate = publishing.validate_biblio_candidate(
-                session,
-                context.workspace.id,
-                item_id,
-                candidate,
-            )
-            if candidate.get("missing"):
-                raise ValueError(
-                    "BIBLIO listing is missing: "
-                    + ", ".join(str(value) for value in candidate["missing"])
-                )
-            workspace = session.get(models.Workspace, context.workspace.id)
-            if workspace is None:
-                raise ValueError("Workspace does not exist")
-            listing = publishing.upsert_biblio_listing(
-                session,
-                workspace,
-                item_id,
-                candidate,
-            )
-            listing_id = str(listing.id)
-        with db.session_scope() as session:
-            queued_listing = session.get(models.ChannelListing, uuid.UUID(listing_id))
-            operation, created = queue_operation(
-                session, context.workspace.id, "biblio",
-                "update" if candidate.get("already_listed") else "publish",
-                listing_id, job_type="biblio_sync",
-                payload={"listing_id": listing_id},
-                inventory_item_id=item_id,
-                channel_listing_id=uuid.UUID(listing_id),
-            )
-            job_id, operation_id = operation.job_id, operation.id
-            if queued_listing is not None and queued_listing.workspace_id == context.workspace.id:
-                extra = dict(queued_listing.extra or {})
-                extra["publish_job_id"] = str(job_id)
-                extra["publish_state"] = "queued"
-                extra["publish_queued_at"] = utcnow().isoformat()
-                queued_listing.extra = extra
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {
-        "ok": True,
-        "listing_id": listing_id,
-        "job_id": str(job_id),
-        "operation_id": str(operation_id),
-        "already_queued": not created,
-        "queued": True,
-        "candidate": candidate,
-    }
 
 
 @router.post("/api/app/inventory/{item_id}/link")
@@ -5879,30 +5340,7 @@ def marketplace_operations_list(
         rows = session.execute(
             query.order_by(MarketplaceOperation.created_at.desc(), MarketplaceOperation.id.desc()).limit(limit)
         ).scalars().all()
-        # Activity buttons must identify the actual book, not ask the seller to
-        # guess which operation "One listing" refers to. Only linked records
-        # from this workspace are eligible.
-        biblio_listing_ids = {
-            row.channel_listing_id for row in rows
-            if row.channel == Channel.BIBLIO and row.channel_listing_id is not None
-        }
-        linked_books = {}
-        if biblio_listing_ids:
-            listings = session.execute(select(models.ChannelListing).where(
-                models.ChannelListing.workspace_id == context.workspace.id,
-                models.ChannelListing.channel == Channel.BIBLIO,
-                models.ChannelListing.id.in_(biblio_listing_ids),
-            )).scalars().all()
-            linked_books = {listing.id: listing for listing in listings}
-        operations = []
-        for row in rows:
-            operation = serialize_marketplace_operation(row)
-            book = linked_books.get(row.channel_listing_id)
-            if book is not None:
-                operation["book_id"] = book.external_id or book.external_sku
-                operation["book_title"] = book.title
-            operations.append(operation)
-        return {"operations": operations}
+        return {"operations": [serialize_marketplace_operation(row) for row in rows]}
 
 
 @router.get("/api/app/marketplace-operations/{operation_id}")
@@ -6090,13 +5528,6 @@ def connectors(context: RequestContext = Depends(require_context)):
             configured = operational = bool(extension_count)
         elif channel in {Channel.CSV, Channel.EXCEL}:
             configured = operational = True
-        elif channel == Channel.BIBLIO:
-            env_ready = bool(
-                os.getenv("BIBLIO_FTP_USERNAME", "").strip()
-                and os.getenv("BIBLIO_FTP_PASSWORD", "").strip()
-            )
-            configured = channel in stored_credentials or (is_bootstrap and env_ready)
-            operational = configured
         elif channel == Channel.EBAY:
             env_ready = bool(
                 os.getenv("EBAY_OAUTH_TOKEN", "").strip()
@@ -6148,30 +5579,11 @@ def connectors(context: RequestContext = Depends(require_context)):
                 value = raw_values.get(key)
                 if value not in (None, ""):
                     saved_values[key] = str(value)
-        if channel == Channel.BIBLIO:
-            saved_values["upload_profile"] = biblio_upload_profile(context.workspace.id)
-            # Show the effective switches even if credentials are from env.
-            if configured:
-                try:
-                    effective = _workspace_or_env_biblio_values(context.workspace.id)
-                    for key in ("auto_sync", "allow_plain_ftp"):
-                        saved_values[key] = (
-                            "true" if str(effective.get(key) or "").strip().lower()
-                            in {"1", "true", "yes", "on"} else "false"
-                        )
-                except RuntimeError:
-                    pass
-
         result.append(
             {
                 **info,
                 "configured": configured,
                 "saved_values": saved_values,
-                "biblio_upload_paused_until": (
-                    biblio_paused_until(context.workspace.id).isoformat()
-                    if channel == Channel.BIBLIO and biblio_paused_until(context.workspace.id)
-                    else None
-                ),
                 "operational": operational,
                 # 'operational' currently means credentials/authorization present,
                 # not that the credentials were tested or a sync succeeded.
@@ -6185,7 +5597,7 @@ def connectors(context: RequestContext = Depends(require_context)):
                         if account and configured else None
                     ),
                     "scope": (
-                        (account.config or {}).get("connection_check_scope", "ftp_login" if channel == Channel.BIBLIO else "read_only")
+                        (account.config or {}).get("connection_check_scope", "read_only")
                         if account and configured else None
                     ),
                 },
@@ -6200,7 +5612,6 @@ def connectors(context: RequestContext = Depends(require_context)):
                     } if channel in last_run_by_channel else None
                 ),
                 "sync_available": operational and channel in {
-                    Channel.BIBLIO,
                     Channel.EBAY,
                     Channel.ETSY,
                     Channel.WOOCOMMERCE,
@@ -6232,652 +5643,6 @@ def connectors(context: RequestContext = Depends(require_context)):
     return {"connectors": result}
 
 
-def _serialize_biblio_activity_run(run: models.ConnectorSyncRun) -> dict[str, Any]:
-    detail = dict(run.detail or {})
-    return {
-        "id": str(run.id),
-        "status": run.status,
-        "stage": detail.get("stage"),
-        "message": detail.get("message"),
-        "mode": detail.get("mode"),
-        "upload_profile": detail.get("upload_profile"),
-        "transport": detail.get("transport"),
-        "listing_id": detail.get("listing_id"),
-        "started_at": run.started_at.isoformat() if run.started_at else None,
-        "completed_at": run.completed_at.isoformat() if run.completed_at else None,
-        "active_count": run.active_count,
-        "delete_count": run.delete_count,
-        "inventory_filename": detail.get("inventory_filename"),
-        "deletes_filename": detail.get("deletes_filename"),
-        "inventory_total": detail.get("inventory_total"),
-        "inventory_uploaded": detail.get("inventory_uploaded"),
-        "deletes_total": detail.get("deletes_total"),
-        "deletes_uploaded": detail.get("deletes_uploaded"),
-        "photos_total": detail.get("photos_total"),
-        "photos_uploaded": detail.get("photos_uploaded"),
-        "photos_skipped": detail.get("photos_skipped"),
-        "photos_pending_listings": detail.get("photos_pending_listings"),
-        "photo_retry_scheduled": detail.get("photo_retry_scheduled"),
-        "photo_errors": list(detail.get("photo_errors") or []),
-        "photo_results": list(detail.get("photo_results") or []),
-        "error": run.error,
-    }
-
-
-@router.get("/api/app/connectors/biblio/activity")
-def biblio_activity(
-    limit: int = 20,
-    context: RequestContext = Depends(require_context),
-):
-    limit = max(1, min(int(limit or 20), 50))
-    with db.session_scope() as session:
-        runs = session.execute(
-            select(models.ConnectorSyncRun)
-            .where(
-                models.ConnectorSyncRun.workspace_id == context.workspace.id,
-                models.ConnectorSyncRun.channel == Channel.BIBLIO,
-                models.ConnectorSyncRun.run_type == "ftp_sync",
-            )
-            .order_by(models.ConnectorSyncRun.started_at.desc())
-            .limit(limit)
-        ).scalars().all()
-        job_rows = session.execute(
-            select(BackgroundJob)
-            .where(
-                BackgroundJob.workspace_id == context.workspace.id,
-                BackgroundJob.job_type == "biblio_sync",
-            )
-            .order_by(BackgroundJob.created_at.desc())
-            .limit(limit)
-        ).scalars().all()
-
-        listing_ids: set[uuid.UUID] = set()
-        for job in job_rows:
-            raw = dict(job.payload or {}).get("listing_id")
-            if raw:
-                try:
-                    listing_ids.add(uuid.UUID(str(raw)))
-                except ValueError:
-                    pass
-        for run in runs:
-            raw = dict(run.detail or {}).get("listing_id")
-            if raw:
-                try:
-                    listing_ids.add(uuid.UUID(str(raw)))
-                except ValueError:
-                    pass
-        listing_titles = {
-            str(row.id): row.title
-            for row in (
-                session.execute(
-                    select(models.ChannelListing).where(
-                        models.ChannelListing.workspace_id == context.workspace.id,
-                        models.ChannelListing.id.in_(listing_ids),
-                    )
-                ).scalars().all()
-                if listing_ids
-                else []
-            )
-        }
-
-        biblio_listings = session.execute(
-            select(models.ChannelListing).where(
-                models.ChannelListing.workspace_id == context.workspace.id,
-                models.ChannelListing.channel == Channel.BIBLIO,
-            )
-        ).scalars().all()
-        active_biblio = [
-            row for row in biblio_listings
-            if row.status == ListingStatus.ACTIVE and int(row.quantity or 0) > 0
-        ]
-        verified = [
-            row for row in active_biblio
-            if bool(dict(row.extra or {}).get("remote_verified"))
-        ]
-        stale_verification = [
-            row for row in active_biblio
-            if bool(dict(row.extra or {}).get("remote_verification_stale"))
-        ]
-        verified_matches = [
-            row for row in verified
-            if dict(row.extra or {}).get("remote_matches_local") is True
-        ]
-        verified_mismatches = [
-            row for row in verified
-            if dict(row.extra or {}).get("remote_matches_local") is False
-        ]
-        verified_uncompared = [
-            row for row in verified
-            if dict(row.extra or {}).get("remote_matches_local") is None
-        ]
-        photo_problem = [
-            row for row in active_biblio
-            if str(dict(row.extra or {}).get("photo_sync_state") or "")
-            in {"queued", "uploading", "retry_scheduled", "error"}
-        ]
-        publish_problem = [
-            row for row in active_biblio
-            if str(dict(row.extra or {}).get("publish_state") or "")
-            in {"queued", "uploading", "error"}
-        ]
-        verified_times = [
-            str(dict(row.extra or {}).get("remote_verified_at") or "")
-            for row in biblio_listings
-            if str(dict(row.extra or {}).get("remote_verified_at") or "")
-        ]
-        pending_changes = biblio_pending_changes(context.workspace.id)
-        health = {
-            "active_listings": len(active_biblio),
-            "inventory_changes_pending": int(pending_changes.get("inventory") or 0),
-            "deletes_pending": int(pending_changes.get("deletes") or 0),
-            "remote_verified": len(verified),
-            "remote_verified_matching": len(verified_matches),
-            "remote_verified_mismatching": len(verified_mismatches),
-            "remote_verified_uncompared": len(verified_uncompared),
-            "remote_unverified": max(0, len(active_biblio) - len(verified)),
-            "remote_verification_stale": len(stale_verification),
-            "photo_attention": len(photo_problem),
-            "publish_attention": len(publish_problem),
-            "last_remote_verification_at": max(verified_times) if verified_times else None,
-            "safety": {
-                "ftps_preferred": True,
-                "plain_ftp_requires_opt_in": True,
-                "ftp_host_locked": True,
-                "ftp_root_locked": True,
-                "ftp_host": "ftp.biblio.com",
-                "upload_profile": biblio_upload_profile(context.workspace.id),
-                "incremental_change_only": True,
-                "verification_non_destructive": True,
-                "authoritative_import_requires_opt_in": True,
-                "remote_delete_requires_sold_out": True,
-            },
-            "orders": {
-                "automation_available": False,
-                "status": "requires_biblio_enablement",
-                "detail": (
-                    "BIBLIO Bulk Order Management must be enabled on the seller account "
-                    "and its private protocol documentation supplied before order automation can be implemented safely."
-                ),
-            },
-        }
-
-    serialized_runs = []
-    for run in runs:
-        row = _serialize_biblio_activity_run(run)
-        if row.get("listing_id"):
-            row["listing_title"] = listing_titles.get(str(row["listing_id"]))
-        serialized_runs.append(row)
-
-    serialized_jobs = []
-    for job in job_rows:
-        payload = dict(job.payload or {})
-        listing_id = str(payload.get("listing_id") or "") or None
-        serialized_jobs.append(
-            {
-                "id": str(job.id),
-                "status": job.status,
-                "attempts": job.attempts,
-                "listing_id": listing_id,
-                "listing_title": listing_titles.get(listing_id) if listing_id else None,
-                "full_sync": bool(payload.get("full_sync")),
-                "photos_only": bool(payload.get("photos_only")),
-                "automatic_photo_retry": bool(payload.get("automatic_photo_retry")),
-                "available_at": job.available_at.isoformat() if job.available_at else None,
-                "created_at": job.created_at.isoformat() if job.created_at else None,
-                "locked_at": job.locked_at.isoformat() if job.locked_at else None,
-                "completed_at": job.completed_at.isoformat() if job.completed_at else None,
-                "error": job.last_error,
-            }
-        )
-
-    running_run = next(
-        (row for row in serialized_runs if row["status"] == SyncRunStatus.RUNNING),
-        None,
-    )
-    now = utcnow()
-    ready_job_ids = {
-        str(job.id)
-        for job in job_rows
-        if (
-            job.status == "running"
-            or (
-                job.status == "queued"
-                and (job.available_at is None or job.available_at <= now)
-            )
-        )
-    }
-    active_job = next(
-        (
-            row
-            for row in serialized_jobs
-            if row["id"] in ready_job_ids
-        ),
-        None,
-    )
-    current = running_run or active_job or (serialized_runs[0] if serialized_runs else None)
-    return {
-        "current": current,
-        "runs": serialized_runs,
-        "jobs": serialized_jobs,
-        "health": health,
-    }
-
-
-
-def _biblio_photo_status(workspace_id: uuid.UUID, book_id: str) -> dict[str, Any]:
-    """Local preflight; FTP completion never proves BIBLIO has processed an image."""
-    book_id = book_id.strip()
-    if not book_id or len(book_id) > 200:
-        raise HTTPException(status_code=400, detail="Invalid Book ID")
-    with db.session_scope() as session:
-        rows = session.execute(
-            select(models.ChannelListing).where(
-                models.ChannelListing.workspace_id == workspace_id,
-                models.ChannelListing.channel == Channel.BIBLIO,
-                models.ChannelListing.external_id == book_id,
-            )
-        ).scalars().all()
-        if not rows:
-            raise HTTPException(status_code=404, detail="BIBLIO Book ID not found in this workspace")
-        if len(rows) != 1:
-            raise HTTPException(status_code=409, detail="Ambiguous BIBLIO Book ID")
-        listing = rows[0]
-        extra = dict(listing.extra or {})
-        urls = [str(url).strip() for url in extra.get("image_urls") or [] if str(url).strip()][:12]
-        source = session.execute(
-            select(models.ChannelListing).where(
-                models.ChannelListing.workspace_id == workspace_id,
-                models.ChannelListing.inventory_item_id == listing.inventory_item_id,
-                models.ChannelListing.channel == Channel.VINTED,
-            )
-        ).scalars().all()
-        source_counts = [
-            len([url for url in (row.extra or {}).get("image_urls") or [] if url])
-            for row in source
-        ]
-        receipts = dict(extra.get("photo_file_receipts") or {})
-        file_progress = []
-        for index, url in enumerate(urls):
-            filename = book_id + (f"_{index}" if index else "") + ".jpg"
-            known = receipts.get(filename) == biblio_photo_file_signature(book_id, index, url)
-            file_progress.append({
-                "index": index,
-                "filename": filename,
-                "sent_to_ftp": bool(known),
-                # Public HTTPS Vinted image URL for a human comparing each
-                # file against the BIBLIO seller page; never accept new URLs.
-                "preview_url": url if _trusted_vinted_image_url(url) else None,
-            })
-        successful_transfers = sum(row["sent_to_ftp"] for row in file_progress)
-        jobs_found = session.execute(
-            select(BackgroundJob).where(
-                BackgroundJob.workspace_id == workspace_id,
-                BackgroundJob.job_type == "biblio_sync",
-            ).order_by(BackgroundJob.created_at.desc()).limit(100)
-        ).scalars().all()
-        matching_job = next(
-            (job for job in jobs_found if str(dict(job.payload or {}).get("listing_id") or "") == str(listing.id)),
-            None,
-        )
-        return {
-            "book_id": book_id,
-            "listing_id": str(listing.id),
-            "title": listing.title,
-            "active": listing.status == ListingStatus.ACTIVE and int(listing.quantity or 0) > 0,
-            "biblio_source_photos": len(urls),
-            "vinted_source_photos": max(source_counts) if source_counts else None,
-            "filenames": [
-                book_id + (f"_{index}" if index else "") + ".jpg"
-                for index in range(len(urls))
-            ],
-            "file_progress": file_progress,
-            # Private to server-side endpoint use; do not include signed URL
-            # copies in history or logs. The public preview is above.
-            "photo_source_urls": urls,
-            "successful_file_transfers": successful_transfers,
-            "unconfirmed_file_transfers": len(urls) - successful_transfers,
-            "last_ftp_photo_count": extra.get("photo_count"),
-            "last_ftp_photo_at": extra.get("photo_synced_at"),
-            "photo_state": extra.get("photo_sync_state"),
-            "photo_error": extra.get("photo_sync_error"),
-            "job": (
-                {
-                    "status": matching_job.status,
-                    "id": str(matching_job.id),
-                    "error": matching_job.last_error,
-                    "available_at": matching_job.available_at.isoformat() if matching_job.available_at else None,
-                } if matching_job else None
-            ),
-        }
-
-
-@router.get("/api/app/connectors/biblio/photo-status")
-def biblio_photo_status(book_id: str, context: RequestContext = Depends(require_context)):
-    info = _biblio_photo_status(context.workspace.id, book_id)
-    info.pop("photo_source_urls", None)
-    return info
-
-
-class BiblioRefreshPhotoSources(BaseModel):
-    book_id: str = Field(min_length=1, max_length=200)
-
-
-@router.post("/api/app/connectors/biblio/refresh-photo-sources")
-def refresh_biblio_photo_sources(
-    payload: BiblioRefreshPhotoSources,
-    context: RequestContext = Depends(require_write_context),
-):
-    """Refresh staged photos from the linked local Vinted snapshot only.
-
-    No FTP request, image download, seller-account mutation, or stock change.
-    Require exact linked Vinted identity; do not guess among multiple posts.
-    """
-    from app.connectors.hosted import BIBLIO_MAX_PHOTOS
-    with db.session_scope() as session:
-        matches = session.execute(select(models.ChannelListing).where(
-            models.ChannelListing.workspace_id == context.workspace.id,
-            models.ChannelListing.channel == Channel.BIBLIO,
-            models.ChannelListing.external_id == payload.book_id.strip(),
-        )).scalars().all()
-        if len(matches) != 1:
-            raise HTTPException(status_code=404 if not matches else 409,
-                                detail="Choose an unambiguous BIBLIO book in this workspace")
-        target = matches[0]
-        extra = dict(target.extra or {})
-        if extra.get("dashboard_removed") or target.status != ListingStatus.ACTIVE:
-            raise HTTPException(status_code=409, detail="BIBLIO dashboard posting is not active")
-        linked = session.execute(select(models.ChannelListing).where(
-            models.ChannelListing.workspace_id == context.workspace.id,
-            models.ChannelListing.channel == Channel.VINTED,
-            models.ChannelListing.inventory_item_id == target.inventory_item_id,
-        )).scalars().all()
-        expected_source = str(extra.get("source_listing_id") or "").strip()
-        if expected_source:
-            sources = [row for row in linked if str(row.id) == expected_source]
-        else:
-            sources = linked
-        if len(sources) != 1:
-            raise HTTPException(
-                status_code=409,
-                detail="Choose the exact linked Vinted listing before refreshing BIBLIO photos.",
-            )
-        source_urls = (sources[0].extra or {}).get("image_urls") or []
-        if not isinstance(source_urls, list):
-            raise HTTPException(status_code=409, detail="Vinted source photos are unavailable")
-        urls = [
-            str(url).strip() for url in source_urls
-            if str(url or "").strip() and _trusted_vinted_image_url(str(url))
-        ][:BIBLIO_MAX_PHOTOS]
-        if not urls:
-            raise HTTPException(status_code=409, detail="No trusted Vinted photos available in the dashboard")
-        earlier = list(extra.get("image_urls") or [])
-        changed = earlier != urls
-        if changed:
-            extra["image_urls"] = urls
-            extra["image_source"] = Channel.VINTED
-            extra["source_channel"] = Channel.VINTED
-            extra["source_listing_id"] = str(sources[0].id)
-            extra["photo_sync_state"] = "queued"
-            # Old per-file receipts remain valid *only* for the exact same
-            # filename/source pair. Do not erase proof for unchanged images.
-            target.extra = extra
-        return {
-            "ok": True, "changed": changed,
-            "previous_count": len(earlier), "staged_count": len(urls),
-            "remote_changed": False,
-            "note": "Updated dashboard source images only. No FTP files were sent.",
-        }
-
-
-class BiblioTargetedPhotoRetry(BaseModel):
-    book_id: str = Field(min_length=1, max_length=200)
-    failed_only: bool = False
-    # Positions from the current staged photo set, chosen by the seller after
-    # checking which pictures are actually missing from BIBLIO.
-    photo_indices: list[StrictInt] | None = None
-
-
-@router.post("/api/app/connectors/biblio/retry-listing-photos")
-def biblio_retry_listing_photos(
-    payload: BiblioTargetedPhotoRetry,
-    context: RequestContext = Depends(require_write_context),
-):
-    if not _biblio_configured_for_workspace(context.workspace):
-        raise HTTPException(status_code=400, detail="BIBLIO FTP is not configured")
-    info = _biblio_photo_status(context.workspace.id, payload.book_id)
-    if not info["active"]:
-        raise HTTPException(status_code=409, detail="Listing is not active with stock available")
-    if not info["biblio_source_photos"] and not info["vinted_source_photos"]:
-        raise HTTPException(status_code=409, detail="No source photographs available; refresh Vinted first")
-    if payload.photo_indices is not None:
-        chosen = payload.photo_indices
-        if (payload.failed_only or not chosen or len(chosen) > 12
-                or len(set(chosen)) != len(chosen)
-                or any(type(index) is not int or index < 0
-                       or index >= len(info["file_progress"]) for index in chosen)):
-            raise HTTPException(
-                status_code=422,
-                detail="Select one or more valid photo positions from the latest inspection.",
-            )
-    if payload.failed_only and (
-        not info["photo_error"]
-        or not info["successful_file_transfers"]
-        or not info["unconfirmed_file_transfers"]
-    ):
-        raise HTTPException(
-            status_code=409,
-            detail="No verifiable partial photo transfer. Use Resend all photos for this book to check unconfirmed publication.",
-        )
-    try:
-        with db.session_scope() as session:
-            operation, created = queue_operation(
-                session, context.workspace.id, "biblio", "photos",
-                str(info["listing_id"]), job_type="biblio_sync",
-                payload={
-                    "listing_id": info["listing_id"],
-                    "photos_only": True,
-                    "force_photos": not payload.failed_only and payload.photo_indices is None,
-                    **({"failed_photos_only": True} if payload.failed_only else {}),
-                    **({
-                        "photo_indices": payload.photo_indices,
-                        "photo_expected_signatures": {
-                            str(index): biblio_photo_file_signature(
-                                info["book_id"], index,
-                                info["photo_source_urls"][index],
-                            )
-                            for index in payload.photo_indices
-                        },
-                    } if payload.photo_indices is not None else {}),
-                },
-                channel_listing_id=uuid.UUID(str(info["listing_id"])),
-            )
-            job_id, operation_id = operation.job_id, operation.id
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    info.pop("photo_source_urls", None)
-    return {"ok": True, "job_id": str(job_id), "operation_id": str(operation_id),
-            "already_queued": not created, **info}
-
-
-
-class BiblioRetryInventoryRequest(BaseModel):
-    book_id: str = Field(min_length=1, max_length=200)
-
-
-@router.post("/api/app/connectors/biblio/retry-listing-inventory")
-def biblio_retry_listing_inventory(
-    payload: BiblioRetryInventoryRequest,
-    context: RequestContext = Depends(require_write_context),
-):
-    """Resend the details of one existing book using its unchanged Book ID.
-
-    No photos, other books, inventory deletion, or Vinted mutation. This is a
-    deliberate seller action after checking BIBLIO's processing history.
-    """
-    if not _biblio_configured_for_workspace(context.workspace):
-        raise HTTPException(status_code=400, detail="BIBLIO FTP is not configured")
-    with db.session_scope() as session:
-        matches = session.execute(select(models.ChannelListing).where(
-            models.ChannelListing.workspace_id == context.workspace.id,
-            models.ChannelListing.channel == Channel.BIBLIO,
-            models.ChannelListing.external_id == payload.book_id.strip(),
-        )).scalars().all()
-        if len(matches) != 1:
-            raise HTTPException(
-                status_code=404 if not matches else 409,
-                detail="Choose an unambiguous BIBLIO Book ID in this workspace",
-            )
-        listing = matches[0]
-        if (listing.status != ListingStatus.ACTIVE
-                or int(listing.quantity or 0) <= 0
-                or dict(listing.extra or {}).get("dashboard_removed")):
-            raise HTTPException(status_code=409, detail="Only active dashboard books with stock can be retried")
-        jobs_in_flight = session.execute(select(BackgroundJob).where(
-            BackgroundJob.workspace_id == context.workspace.id,
-            BackgroundJob.job_type == "biblio_sync",
-            BackgroundJob.status.in_(["queued", "running"]),
-        )).scalars().all()
-        if any(
-            not dict(job.payload or {}).get("listing_id")
-            or str(dict(job.payload or {}).get("listing_id")) == str(listing.id)
-            for job in jobs_in_flight
-        ):
-            raise HTTPException(status_code=409, detail="An upload for this book or all books is already queued")
-        try:
-            operation, created = queue_operation(
-                session, context.workspace.id, "biblio", "sync",
-                str(listing.id), job_type="biblio_sync",
-                payload={"listing_id": str(listing.id), "force_inventory": True},
-                inventory_item_id=listing.inventory_item_id,
-                channel_listing_id=listing.id,
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        return {
-            "ok": True, "book_id": listing.external_id, "already_queued": not created,
-            "job_id": str(operation.job_id), "operation_id": str(operation.id),
-            "note": "One book's inventory details queued. BIBLIO processing is not yet verified.",
-        }
-
-
-@router.post("/api/app/connectors/biblio/full-sync")
-def enqueue_biblio_full_sync(
-    context: RequestContext = Depends(require_write_context),
-):
-    if not _biblio_configured_for_workspace(context.workspace):
-        raise HTTPException(status_code=400, detail="BIBLIO FTP is not configured")
-    try:
-        with db.session_scope() as session:
-            operation, created = queue_operation(
-                session, context.workspace.id, "biblio", "sync", "all",
-                job_type="biblio_sync",
-                payload={"full_sync": True, "force_photos": True},
-            )
-            job_id, operation_id = operation.job_id, operation.id
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return {"ok": True, "job_id": str(job_id), "operation_id": str(operation_id),
-            "queued": True, "already_queued": not created}
-
-
-@router.post("/api/app/connectors/biblio/retry-photos")
-def enqueue_biblio_photo_retry(
-    context: RequestContext = Depends(require_write_context),
-):
-    if not _biblio_configured_for_workspace(context.workspace):
-        raise HTTPException(status_code=400, detail="BIBLIO FTP is not configured")
-    try:
-        with db.session_scope() as session:
-            operation, created = queue_operation(
-                session, context.workspace.id, "biblio", "photos", "all",
-                job_type="biblio_sync",
-                payload={"photos_only": True, "force_photos": True},
-            )
-            job_id, operation_id = operation.job_id, operation.id
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return {"ok": True, "job_id": str(job_id), "operation_id": str(operation_id),
-            "queued": True, "already_queued": not created}
-
-
-class BiblioPauseRequest(BaseModel):
-    minutes: StrictInt = Field(ge=0, le=60)
-
-
-@router.put("/api/app/connectors/biblio/upload-pause")
-def pause_biblio_uploads(
-    payload: BiblioPauseRequest,
-    context: RequestContext = Depends(require_write_context),
-):
-    """Pause queued BIBLIO sends for one hour, with automatic worker resumption.
-
-    An in-progress transfer cannot be interrupted safely. Other marketplace
-    jobs are unaffected. This never changes Vinted-triggered auto-sync.
-    """
-    if payload.minutes not in (0, 60):
-        raise HTTPException(status_code=422, detail="Pause for one hour or resume now")
-    if not _biblio_configured_for_workspace(context.workspace):
-        raise HTTPException(status_code=400, detail="Set up BIBLIO first")
-    until = set_biblio_pause(context.workspace, payload.minutes)
-    released = jobs.release_paused_biblio_jobs(context.workspace.id) if until is None else 0
-    return {
-        "ok": True,
-        "paused_until": until.isoformat() if until else None,
-        "resumed_queued_jobs": released,
-        "note": (
-            "BIBLIO jobs already running may finish; queued sends resume automatically at expiry."
-            if until else "Queued BIBLIO uploads may proceed. Automatic sync remains unchanged."
-        ),
-    }
-
-
-class BiblioPreferencesRequest(BaseModel):
-    auto_sync: bool | None = None
-    allow_plain_ftp: bool | None = None
-
-
-@router.patch("/api/app/connectors/biblio/preferences")
-def save_biblio_preferences(
-    payload: BiblioPreferencesRequest,
-    context: RequestContext = Depends(require_write_context),
-):
-    """Save BIBLIO switches without resetting remote connection health.
-
-    For a bootstrap installation, copy environment credentials into the
-    encrypted workspace store so an explicit off value overrides env defaults.
-    """
-    if payload.auto_sync is None and payload.allow_plain_ftp is None:
-        raise HTTPException(status_code=400, detail="Choose a BIBLIO setting to change")
-    try:
-        fallback = _workspace_or_env_biblio_values(context.workspace.id)
-    except RuntimeError as exc:
-        raise HTTPException(status_code=400, detail="Set up BIBLIO credentials first") from exc
-    with db.session_scope() as session:
-        row = session.execute(select(ConnectorCredential).where(
-            ConnectorCredential.workspace_id == context.workspace.id,
-            ConnectorCredential.channel == Channel.BIBLIO,
-        )).scalar_one_or_none()
-        values = decrypt_json(row.encrypted_payload) if row else fallback
-        if payload.auto_sync is not None:
-            values["auto_sync"] = "true" if payload.auto_sync else "false"
-        if payload.allow_plain_ftp is not None:
-            values["allow_plain_ftp"] = "true" if payload.allow_plain_ftp else "false"
-        if row is None:
-            session.add(ConnectorCredential(
-                workspace_id=context.workspace.id,
-                channel=Channel.BIBLIO,
-                encrypted_payload=encrypt_json(values),
-            ))
-        else:
-            row.encrypted_payload = encrypt_json(values)
-    return {
-        "ok": True,
-        "auto_sync": str(values.get("auto_sync") or "").lower() in {"1", "true", "yes", "on"},
-        "allow_plain_ftp": str(values.get("allow_plain_ftp") or "").lower() in {"1", "true", "yes", "on"},
-        "note": "Automatic Vinted-triggered sync is separate from manual uploads and queued photo follow-ups.",
-    }
-
-
 @router.put("/api/app/connectors/{channel}/credentials")
 def save_connector_credentials(
     channel: str,
@@ -6903,38 +5668,7 @@ def save_connector_credentials(
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
         merged = {**existing, **cleaned}
-        if channel == Channel.BIBLIO:
-            if not str(merged.get("username") or "").strip() or not str(merged.get("password") or "").strip():
-                raise HTTPException(status_code=400, detail="BIBLIO needs username and password")
-            requested_host = str(merged.get("host") or "ftp.biblio.com").strip().lower().rstrip(".")
-            if requested_host not in {"", "ftp.biblio.com"}:
-                raise HTTPException(
-                    status_code=400,
-                    detail="BIBLIO FTP host is fixed to ftp.biblio.com",
-                )
-            requested_profile = str(merged.get("upload_profile") or "extended").strip().lower()
-            if requested_profile not in {"core", "extended"}:
-                raise HTTPException(
-                    status_code=400,
-                    detail="BIBLIO upload profile must be core or extended",
-                )
-            merged["host"] = "ftp.biblio.com"
-            merged["allow_plain_ftp"] = (
-                "true"
-                if str(merged.get("allow_plain_ftp") or "").strip().lower()
-                in {"1", "true", "yes", "on"}
-                else "false"
-            )
-            merged["auto_sync"] = (
-                "true"
-                if str(merged.get("auto_sync") or "").strip().lower()
-                in {"1", "true", "yes", "on"}
-                else "false"
-            )
-            # Extended is canonical. Promote legacy saved "core" values when
-            # connector settings are next saved.
-            merged["upload_profile"] = "extended"
-        elif channel == Channel.EBAY:
+        if channel == Channel.EBAY:
             direct = bool(str(merged.get("oauth_token") or "").strip())
             refreshable = all(
                 str(merged.get(key) or "").strip()
@@ -7289,7 +6023,6 @@ def check_connector_read_access(
     channels are never dispatched through a generic protocol fallback.
     """
     tests = {
-        Channel.BIBLIO: test_biblio_workspace,
         Channel.EBAY: test_ebay_workspace,
         Channel.ETSY: test_etsy_workspace,
         Channel.WOOCOMMERCE: test_woocommerce_workspace,
@@ -7366,9 +6099,6 @@ def check_connector_read_access(
     return {
         "ok": True, "status": "passed", "scope": scope,
         "detail": (
-            "BIBLIO FTP login and directory access confirmed. "
-            "No file was uploaded; remote book and photo publication were not tested."
-            if channel == Channel.BIBLIO else
             "eBay active listing read access confirmed. Order imports and listing edits were not tested."
             if channel == Channel.EBAY else
             "Marketplace catalog and order read access confirmed. "
@@ -7383,7 +6113,6 @@ def enqueue_connector_sync(
     context: RequestContext = Depends(require_write_context),
 ):
     if channel not in {
-        Channel.BIBLIO,
         Channel.EBAY,
         Channel.ETSY,
         Channel.WOOCOMMERCE,
@@ -7396,13 +6125,6 @@ def enqueue_connector_sync(
         raise HTTPException(status_code=400, detail="This connector has no server-side sync job")
     bootstrap = context.workspace.slug == os.getenv("BOOTSTRAP_WORKSPACE_SLUG", "personal")
     stored = has_workspace_connector_credentials(context.workspace.id, channel)
-    if channel == Channel.BIBLIO:
-        env_ready = bool(
-            os.getenv("BIBLIO_FTP_USERNAME", "").strip()
-            and os.getenv("BIBLIO_FTP_PASSWORD", "").strip()
-        )
-        if not stored and not (bootstrap and env_ready):
-            raise HTTPException(status_code=400, detail="BIBLIO FTP is not configured")
     if channel == Channel.EBAY:
         env_ready = bool(
             os.getenv("EBAY_OAUTH_TOKEN", "").strip()
@@ -7456,69 +6178,6 @@ def enqueue_connector_sync(
         "ok": True, "job_id": str(job_id), "operation_id": str(operation_id),
         "queued": True, "already_queued": not created,
     }
-
-
-@router.post("/api/app/connectors/biblio/verify")
-async def biblio_workspace_verify(
-    file: UploadFile = File(...),
-    context: RequestContext = Depends(require_write_context),
-):
-    content = await file.read()
-    try:
-        text = content.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        try:
-            text = content.decode("latin-1")
-        except UnicodeDecodeError as exc:
-            raise HTTPException(status_code=400, detail="Could not decode BIBLIO inventory file") from exc
-    try:
-        rows = parse_biblio_inventory(text, currency="EUR")
-        result = verify_biblio_workspace(
-            context.workspace.id,
-            rows,
-            filename=file.filename or "BIBLIO inventory",
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"ok": True, **result}
-
-
-@router.post("/api/app/connectors/biblio/import")
-async def biblio_workspace_import(
-    file: UploadFile = File(...),
-    authoritative: bool = Form(False),
-    context: RequestContext = Depends(require_write_context),
-):
-    content = await file.read()
-    try:
-        text = content.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        try:
-            text = content.decode("latin-1")
-        except UnicodeDecodeError as exc:
-            raise HTTPException(status_code=400, detail="Could not decode BIBLIO inventory file") from exc
-    try:
-        rows = parse_biblio_inventory(text, currency="EUR")
-        result = import_biblio_workspace(
-            context.workspace.id,
-            rows,
-            filename=file.filename or "BIBLIO inventory",
-            authoritative=bool(authoritative),
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"ok": True, **result}
-
-
-@router.post("/api/app/connectors/biblio/test")
-def biblio_workspace_test(
-    context: RequestContext = Depends(require_write_context),
-):
-    try:
-        return test_biblio_workspace(context.workspace.id)
-    except RuntimeError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
 
 
 def _diagnostics_snapshot(workspace_id: uuid.UUID) -> dict[str, Any]:

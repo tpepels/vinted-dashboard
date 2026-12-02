@@ -24,7 +24,7 @@ TERMINAL = frozenset({"succeeded", "needs_verification", "failed", "attention", 
 SUPPORTED_TYPES = frozenset({"sync", "publish", "update", "photos", "close", "verify"})
 # Replaying a remote write after a timeout can duplicate a listing or FTP
 # photograph. Only explicit read-only importer handlers are generically safe
-# to requeue; BIBLIO uploads and all photograph writes use targeted recovery.
+# to requeue; external writes require targeted recovery.
 SAFE_IMPORT_CHANNELS = frozenset({
     "ebay", "etsy", "woocommerce", "shopify", "bigcommerce",
     "squarespace", "wix", "depop",
@@ -107,23 +107,6 @@ def queue_operation(
     if existing is not None:
         requested = dict(payload or {})
         stored = dict(existing.job_payload or {})
-        if (
-            channel == "biblio"
-            and operation_type == "photos"
-            and existing.status == "queued"
-            and stored.get("automatic_photo_retry")
-            and (requested.get("force_photos") or requested.get("failed_photos_only")
-                 or requested.get("photo_indices"))
-            and existing.job_type == job_type
-        ):
-            # A user retry must not be blocked for ~26 hours by the
-            # scheduled low-priority photo pickup. Promote that SAME job.
-            job = session.get(BackgroundJob, existing.job_id)
-            if job is not None and job.status == "queued":
-                existing.job_payload = requested
-                job.payload = {**requested, "operation_id": str(existing.id)}
-                job.available_at = utcnow()
-                return existing, False
         if existing.job_type != job_type or stored != requested:
             raise ValueError("Another operation on this listing is still active")
         return existing, False
@@ -204,25 +187,6 @@ def complete_operation(operation_id: uuid.UUID, result: dict[str, Any] | None = 
             # began. Do not label an intentionally skipped close "sent".
             op.status = "cancelled"
             op.verification = "not_checked"
-        elif op.channel == "biblio" and op.operation_type in {"sync", "publish", "update", "photos"}:
-            pending_photos = int((result or {}).get("photos_total") or 0) - int(
-                (result or {}).get("photos_uploaded") or 0
-            )
-            if (result or {}).get("photo_errors") or pending_photos > 0:
-                op.status = "attention"
-                op.verification = "manual_required"
-                op.last_error = "BIBLIO reported missing or failed photo transfers; inspect per-file FTP results"
-                safe["photos_missing_or_failed"] = max(0, pending_photos)
-            elif op.operation_type == "sync" and not any(
-                int((result or {}).get(key) or 0) for key in (
-                    "active", "deletes", "photos_uploaded"
-                )
-            ):
-                op.status = "succeeded"
-                op.verification = "no_remote_changes"
-            else:
-                op.status = "needs_verification"
-                op.verification = "manual_required"
         elif op.operation_type in {"publish", "update", "photos", "close"}:
             # FTP/API acceptance alone cannot prove remote publication.
             op.status = "needs_verification"
@@ -337,17 +301,6 @@ def recovery_instruction(op: MarketplaceOperation) -> dict[str, str] | None:
             "kind": "retry_import", "label": "Retry data import",
             "detail": "This reads marketplace data again. It does not publish, edit or close listings.",
         }
-    if op.channel == "biblio" and op.operation_type == "photos":
-        return {
-            "kind": "biblio_photos", "label": "Inspect book photos",
-            "detail": "Check individual transfer results and the BIBLIO listing. "
-                      "Use the book's photo-repair controls rather than repeating an uncertain upload.",
-        }
-    if op.channel == "biblio":
-        return {
-            "kind": "biblio_compare", "label": "Compare BIBLIO inventory",
-            "detail": "Check BIBLIO's own inventory export and transfer results before sending anything again.",
-        }
     if op.inventory_item_id:
         return {
             "kind": "inspect_item", "label": "Review linked item",
@@ -367,8 +320,8 @@ def retry_operation(session: Session, workspace_id: uuid.UUID, operation_id: uui
     if not can_retry_operation(op):
         raise ValueError(
             "Automatic retry is only available for failed read-only imports. "
-            "This operation cannot be retried automatically; inspect BIBLIO "
-            "transfers or the remote listing before another upload."
+            "This operation cannot be retried automatically; inspect "
+            "the remote listing before another write."
         )
     if not op.job_type:
         raise ValueError("Operation has no retry handler")

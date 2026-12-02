@@ -41,64 +41,6 @@ def _check_workspace_write_access(workspace_id: uuid.UUID | None, job_type: str)
             )
 
 
-def _sync_biblio(payload: dict, workspace_id: uuid.UUID | None) -> dict:
-    from app.connectors.hosted import sync_biblio_workspace
-
-    resolved_workspace = _require_workspace("biblio_sync", workspace_id)
-    raw_listing_id = payload.get("listing_id")
-    listing_id = uuid.UUID(str(raw_listing_id)) if raw_listing_id else None
-    result = sync_biblio_workspace(
-        resolved_workspace,
-        listing_id=listing_id,
-        full_sync=bool(payload.get("full_sync")),
-        force_inventory=bool(payload.get("force_inventory")),
-        force_photos=bool(payload.get("force_photos")),
-        photos_only=bool(payload.get("photos_only")),
-        failed_photos_only=bool(payload.get("failed_photos_only")),
-        **({
-            "photo_indices": payload["photo_indices"],
-            "photo_expected_signatures": payload.get("photo_expected_signatures"),
-        } if "photo_indices" in payload else {}),
-        **({"automatic_photo_follow_up": True}
-           if payload.get("automatic_photo_retry") else {}),
-    )
-
-    # BIBLIO explicitly ignores an image if it is picked up before the
-    # matching listing becomes active. New inventory uploads therefore get
-    # one durable delayed photo-only retry. If a manual retry succeeds first,
-    # the delayed job becomes a no-op because force_photos is deliberately
-    # false.
-    if not payload.get("photos_only"):
-        delay_seconds = max(
-            0,
-            int(os.getenv("BIBLIO_PHOTO_RETRY_DELAY_SECONDS", "93600")),
-        )
-        for raw_id in result.get("deferred_photo_retry_listing_ids") or []:
-            from app import db
-            from app.marketplace_operations import queue_operation
-            try:
-                with db.session_scope() as session:
-                    queue_operation(
-                        session, resolved_workspace, "biblio", "photos", str(raw_id),
-                        job_type="biblio_sync",
-                        payload={
-                            "listing_id": str(raw_id),
-                            "photos_only": True,
-                            "force_photos": False,
-                            "automatic_photo_retry": True,
-                        },
-                        channel_listing_id=uuid.UUID(str(raw_id)),
-                        delay_seconds=delay_seconds,
-                    )
-            except ValueError:
-                # A manual photo job may already be queued or executing.
-                # Follow-up scheduling cannot turn a successful FTP send into
-                # another expensive/duplicate inventory upload.
-                logger.info("BIBLIO photo follow-up already active for %s", raw_id)
-
-    return result
-
-
 def _sync_ebay(_payload: dict, workspace_id: uuid.UUID | None) -> dict:
     from app.connectors.hosted import sync_ebay_workspace
 
@@ -171,7 +113,6 @@ def _noop(_payload: dict, _workspace_id: uuid.UUID | None) -> None:
 
 
 _JOB_HANDLERS = {
-    "biblio_sync": _sync_biblio,
     "ebay_sync": _sync_ebay,
     "etsy_sync": _sync_etsy,
     "woocommerce_sync": _sync_woocommerce,
@@ -188,8 +129,6 @@ _JOB_HANDLERS = {
 
 def handle(job: dict) -> dict | None:
     job_type = str(job.get("job_type") or "")
-    if job_type == "biblio_sync":
-        return {"skipped": True, "reason": "BIBLIO integration removed"}
     handler = _JOB_HANDLERS.get(job_type)
     if handler is None:
         raise RuntimeError(f"Unknown background job type: {job_type}")
@@ -206,55 +145,6 @@ def handle(job: dict) -> dict | None:
         payload = {**payload, "job_id": job["id"]}
     return handler(payload, workspace_id)
 
-
-
-def _biblio_job_held_or_skipped(job: dict) -> bool:
-    """Handle a disabled auto-sync or a timed BIBLIO pause before remote I/O.
-
-    Return True if the job was completed without uploading or deferred without
-    counting an attempt. This must run before begin_operation().
-    """
-    if job.get("job_type") != "biblio_sync":
-        return False
-    # Retired integration: drain historical queued uploads without contacting
-    # BIBLIO. Mark related operations terminal so nothing remains stuck.
-    jobs.complete(job["id"])
-    operation_id = (job.get("payload") or {}).get("operation_id")
-    if operation_id:
-        from app.marketplace_operations import fail_operation
-        fail_operation(
-            uuid.UUID(str(operation_id)),
-            "BIBLIO integration removed; queued transfer cancelled",
-            will_retry=False,
-        )
-    logger.info("cancelled retired BIBLIO job %s", job["id"])
-    return True
-    from app.biblio_pause import biblio_paused_until
-    from app.connectors.hosted import biblio_auto_sync_enabled
-
-    workspace_id = uuid.UUID(str(job["workspace_id"]))
-    raw_payload = dict(job.get("payload") or {})
-    actual_payload = {
-        k: v for k, v in raw_payload.items()
-        if k != jobs.BIBLIO_PAUSE_MARKER
-    }
-    # The extension queues auto-sync as an empty payload, unlike manually
-    # submitted listing/photo operations. Respect the latest saved preference
-    # even when the job predates the preference change.
-    if not actual_payload and not biblio_auto_sync_enabled(workspace_id):
-        jobs.complete(job["id"])
-        logger.info("BIBLIO auto-sync job %s skipped: setting is off", job["id"])
-        return True
-
-    until = biblio_paused_until(workspace_id)
-    if until is not None:
-        jobs.defer_without_attempt(job["id"], until)
-        logger.info("BIBLIO job %s deferred until %s", job["id"], until.isoformat())
-        return True
-    if jobs.BIBLIO_PAUSE_MARKER in raw_payload:
-        jobs.clear_biblio_pause_marker(job["id"])
-        job["payload"] = actual_payload
-    return False
 
 
 def run_forever() -> None:
@@ -287,9 +177,6 @@ def run_forever() -> None:
         )
         operation_id = (job.get("payload") or {}).get("operation_id")
         try:
-            if _biblio_job_held_or_skipped(job):
-                continue
-
             if operation_id:
                 from app.marketplace_operations import begin_operation
                 if not begin_operation(uuid.UUID(str(operation_id)), uuid.UUID(job["id"])):
@@ -318,31 +205,6 @@ def run_forever() -> None:
                         )
                     except Exception:
                         logger.exception("could not record cross-channel action failure")
-            elif (
-                job.get("job_type") == "biblio_sync"
-                and str(exc) == "BIBLIO FTP sync failed"
-            ):
-                result = jobs.retry(job["id"], str(exc))
-                if result.get("will_retry"):
-                    payload = job.get("payload") or {}
-                    raw_listing_id = payload.get("listing_id")
-                    if raw_listing_id:
-                        try:
-                            from app.connectors.hosted import _set_biblio_listing_states
-                            if payload.get("photos_only"):
-                                _set_biblio_listing_states(
-                                    uuid.UUID(str(job["workspace_id"])),
-                                    [str(raw_listing_id)],
-                                    photo_state="queued",
-                                )
-                            else:
-                                _set_biblio_listing_states(
-                                    uuid.UUID(str(job["workspace_id"])),
-                                    [str(raw_listing_id)],
-                                    publish_state="queued",
-                                )
-                        except Exception:
-                            logger.exception("could not mark BIBLIO job for retry")
             else:
                 jobs.fail(job["id"], str(exc))
             if operation_id:
@@ -352,7 +214,6 @@ def run_forever() -> None:
                         uuid.UUID(str(operation_id)), str(exc),
                         will_retry=bool(result.get("will_retry")) if (
                             job.get("job_type") == "cross_channel_close"
-                            or (job.get("job_type") == "biblio_sync" and str(exc) == "BIBLIO FTP sync failed")
                         ) else False,
                     )
                 except Exception:

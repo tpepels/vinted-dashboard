@@ -29,7 +29,7 @@ from app.connectors.workspace_sync import (
 
 
 ACTION_TYPE = "close_listing"
-REMOTE_CHANNELS = {Channel.EBAY}  # BIBLIO integration retired.
+REMOTE_CHANNELS = {Channel.EBAY}
 OPEN_LISTING_STATUSES = {
     ListingStatus.ACTIVE,
     getattr(ListingStatus, "RESERVED", "reserved"),
@@ -553,11 +553,6 @@ def execute_action(action_id: uuid.UUID) -> dict[str, Any]:
 
         detail = close_ebay_workspace_listing(workspace_id, external_id)
         terminal_status = ListingStatus.ENDED
-    elif channel == Channel.BIBLIO:
-        from app.connectors.hosted import close_biblio_workspace_listing
-
-        detail = close_biblio_workspace_listing(workspace_id, action.channel_listing_id)
-        terminal_status = ListingStatus.SOLD
     else:
         raise RuntimeError(f"Unsupported remote close channel: {channel}")
 
@@ -568,18 +563,6 @@ def execute_action(action_id: uuid.UUID) -> dict[str, Any]:
         if listing is not None:
             listing.status = terminal_status
             listing.quantity = 0
-            if channel == Channel.BIBLIO and detail.get("inventory_signature"):
-                # Commit the SOLD state and the exact remote delete signature
-                # together. If the process dies before this transaction, the
-                # close action can safely retry; it cannot leave an ACTIVE
-                # local row carrying a SOLD remote signature that would be
-                # re-added by the next incremental sync.
-                extra = dict(listing.extra or {})
-                extra["inventory_sync_signature"] = str(detail["inventory_signature"])
-                extra["inventory_synced_at"] = completed_at.isoformat()
-                extra["publish_state"] = "ftp_uploaded"
-                extra["publish_completed_at"] = completed_at.isoformat()
-                listing.extra = extra
         action.status = "success"
         action.completed_at = completed_at
         action.last_error = None

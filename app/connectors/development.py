@@ -37,10 +37,8 @@ OPERATIONS = (
 # Each code uses I=implemented, P=partial, M=manual, B=blocked,
 # N=missing, in exactly the order in OPERATIONS.
 # Conservative: an import endpoint is not a publish/update endpoint, and a
-# successful FTP upload is not proof BIBLIO made a photo visible.
 COVERAGE = {
     Channel.VINTED:       "IIMM PMIPPP".replace(" ", ""),
-    Channel.BIBLIO:       "IPIIPIBPPP",
     Channel.EBAY:         "IINNPINPPP",
     Channel.ETSY:         "IINN PMIN PP".replace(" ", ""),
     Channel.WOOCOMMERCE:  "IIIP PPIP PP".replace(" ", ""),
@@ -65,7 +63,6 @@ SYNC_FUNCTIONS = {
     Channel.DEPOP: "app.connectors.hosted.sync_depop_workspace",
 }
 PUBLISH_FUNCTIONS = {
-    Channel.BIBLIO: "app.publishing.upsert_biblio_listing; app.connectors.hosted.sync_biblio_workspace",
     Channel.WOOCOMMERCE: "app.connectors.hosted.create_woocommerce_workspace_listing",
     Channel.SHOPIFY: "app.connectors.hosted.create_shopify_workspace_listing",
     Channel.WIX: "app.connectors.hosted.create_wix_workspace_listing",
@@ -79,12 +76,6 @@ NOTES = {
     (Channel.VINTED, "publish"): "Create/update through Vinted is deliberately not automated.",
     (Channel.VINTED, "close"): "Closing requires manual acknowledgement; no unattended Vinted action.",
     (Channel.VINTED, "stock"): "Stock is reconciled locally; remote Vinted changes are manual.",
-    (Channel.BIBLIO, "read_listings"): "Seller inventory is imported from a user-provided BIBLIO file; there is no automatic remote fetch.",
-    (Channel.BIBLIO, "photos"): "FTP sends named JPEGs and reports individual transfers; BIBLIO's processed-photo count cannot be queried.",
-    (Channel.BIBLIO, "read_orders"): "BIBLIO Bulk Order Management requires separate enablement and private documentation.",
-    (Channel.BIBLIO, "stock"): "Quantity changes are written through inventory FTP; actual remote processing is not confirmed.",
-    (Channel.BIBLIO, "verify"): "Manual seller inventory download can verify listing fields, not live image attachments.",
-    (Channel.BIBLIO, "reconcile"): "A sale from another linked channel can queue a BIBLIO sold/delete record; BIBLIO sales are not imported automatically.",
     (Channel.EBAY, "read_orders"): "No eBay seller-order importer exists yet, despite the earlier coarse capability flag.",
     (Channel.EBAY, "close"): "EndItem is available when a linked item sells elsewhere; not a general edit/publish adapter.",
     (Channel.EBAY, "stock"): "Can end a sold-out item; routine quantity updates are not implemented.",
@@ -139,20 +130,14 @@ def contract() -> dict:
                 evidence = "app.connectors.hosted.update_woocommerce_workspace_stock"
             elif key == "stock" and channel == Channel.WOOCOMMERCE:
                 evidence = "app.product_api.update_woocommerce_item_stock; remote GET -> PUT -> GET"
-            elif key == "update" and channel == Channel.BIBLIO:
-                evidence = "app.connectors.hosted.sync_biblio_workspace (signature-based incremental FTP)"
             elif key == "close" and channel == Channel.WOOCOMMERCE:
                 evidence = "app.product_api.unpublish_woocommerce_item_after_sale; app.connectors.woocommerce_close"
             elif key == "close" and channel == Channel.SHOPIFY:
                 evidence = "app.product_api.unpublish_shopify_item_after_sale; app.connectors.shopify_close"
-            elif key == "close" and channel in {Channel.BIBLIO, Channel.EBAY}:
+            elif key == "close" and channel == Channel.EBAY:
                 evidence = "app.cross_channel.execute_action; app.connectors.hosted.close_" + channel + "_workspace_listing"
-            elif key == "photos" and channel == Channel.BIBLIO:
-                evidence = "app.connectors.hosted.sync_biblio_workspace; app.product_api.biblio_retry_listing_photos"
             elif key == "reconcile":
                 evidence = "app.cross_channel.reconcile_sale_state"
-            elif key == "read_listings" and channel == Channel.BIBLIO:
-                evidence = "app.connectors.hosted.import_biblio_workspace"
             elif channel == Channel.VINTED and key in {"read_listings", "read_orders"}:
                 evidence = "app.bridge_api.extension_browser_sync; app.workspace_ingest.record_workspace_snapshot"
             operations[key] = {
