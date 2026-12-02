@@ -4645,86 +4645,117 @@ class WorkflowInput(BaseModel):
 
 
 @router.get("/api/app/workflows")
-def seller_workflows(context: RequestContext = Depends(require_context)):
+def seller_workflows(include_closed: bool=False, context: RequestContext = Depends(require_context)):
     with db.session_scope() as session:
         states = states_for(session, context.workspace.id)
-        return {"shipping": shipping_rows(session, context.workspace.id, states),
+        return {"shipping": shipping_rows(session, context.workspace.id, states, include_closed=include_closed),
                 "preparation": preparation_rows(session, context.workspace.id, states)}
+
+
+def _apply_workflow(session,workspace_id,kind,target,payload,now):
+    if kind in {"shipping", "prep"}:
+        try:
+            identity = uuid.UUID(target)
+        except ValueError:
+            raise HTTPException(422, "Invalid task identity")
+        states = states_for(session, workspace_id)
+        if kind == "shipping":
+            rows = shipping_rows(session, workspace_id, states)
+            valid = {"pending", "packed", "dispatched"}
+            if payload.stage == "dispatched" and not payload.confirm:
+                raise HTTPException(422, "Confirm physical dispatch first")
+            if payload.deadline:
+                try:
+                    parsed = datetime.strptime(payload.deadline, "%Y-%m-%d")
+                    if parsed.strftime("%Y-%m-%d") != payload.deadline:
+                        raise ValueError()
+                except ValueError:
+                    raise HTTPException(422, "Invalid shipping deadline")
+        else:
+            rows = preparation_rows(session, workspace_id, states)
+            valid = {"inspect", "restore", "photograph", "ready"}
+        row = next((r for r in rows if r["id"] == str(identity)), None)
+        if row is None:
+            raise HTTPException(404, "Task is no longer available")
+        if payload.stage not in valid:
+            raise HTTPException(422, "Invalid workflow stage")
+        if kind == "prep" and payload.stage == "restore" and row["category"] != "bag":
+            raise HTTPException(422, "Restoration stage is for bags")
+        if kind == "prep" and row["category"] == "bag":
+            repair = session.execute(select(RestorationRecord).where(
+                RestorationRecord.workspace_id == workspace_id, RestorationRecord.item_id == identity)).scalar_one_or_none()
+            try:
+                validate_preparation_stage(payload.stage, (repair.data if repair else {}).get("tasks", []))
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+        if kind=="shipping" and payload.stage=="packed" and not row["ready"] and not payload.confirm:
+            raise HTTPException(422,"Confirm payment and shipping requirements before packing")
+        if kind == "shipping" and row["remote_sent"] and payload.stage != "dispatched":
+            raise HTTPException(409, "Marketplace already reports shipment")
+        key = kind + ":" + str(identity)
+        data = {**(states.get(key) or {}),"stage":payload.stage}
+        for field in ("note","deadline","carrier","tracking"):
+            if field in payload.model_fields_set and (field=="note" or kind=="shipping"):
+                data[field]=getattr(payload,field) or None
+    elif kind in {"snooze","dismiss"}:
+        prefix, _, identity = target.partition(":")
+        if prefix not in {"listing", "prep", "drop", "source"} or len(target) > 190:
+            raise HTTPException(422, "Task cannot be snoozed")
+        try:
+            ident = uuid.UUID(identity.split(":", 1)[0])
+        except ValueError:
+            raise HTTPException(422, "Invalid task identity")
+        model = {"listing":models.ChannelListing, "prep":models.InventoryItem, "drop":models.VintedFavourite, "source":SourcingAssessment}[prefix]
+        obj = session.get(model, ident)
+        if obj is None or obj.workspace_id != workspace_id or (prefix=="source" and obj.kind!="source"):
+            raise HTTPException(404, "Task not found")
+        if kind=="dismiss" and prefix!="drop":
+            raise HTTPException(422,"Only a specific price-drop event can be dismissed")
+        key = kind + ":" + target
+        data = {"until": (now + timedelta(days=payload.days)).isoformat()} if kind=="snooze" else {"dismissed_at":now.isoformat()}
+    else:
+        raise HTTPException(422, "Unknown workflow")
+    record = session.get(SellerWorkflowState, (workspace_id, key))
+    if record is None:
+        record = SellerWorkflowState(workspace_id=workspace_id, task_key=key)
+        session.add(record)
+    record.data = data
+    record.updated_at = now
+    return {"saved": True, "data": data}
+
+
+
+def _lock_workflow_workspace(session,workspace_id):
+    session.execute(update(models.Workspace).where(models.Workspace.id == workspace_id)
+                    .values(updated_at=models.Workspace.updated_at))
+
+
+class WorkflowBatchInput(BaseModel):
+    ids: list[uuid.UUID] = Field(min_length=1,max_length=100)
+    stage: str
+    confirm: bool = False
+
+
+@router.post("/api/app/workflows/shipping/batch")
+def batch_shipping(payload: WorkflowBatchInput, context: RequestContext=Depends(require_write_context)):
+    if len(set(payload.ids))!=len(payload.ids):
+        raise HTTPException(422,"Duplicate order selected")
+    with db.session_scope() as session:
+        ws=context.workspace.id
+        _lock_workflow_workspace(session,ws)
+        now=datetime.now(timezone.utc)
+        for identity in payload.ids:
+            _apply_workflow(session,ws,"shipping",str(identity),WorkflowInput(stage=payload.stage,confirm=payload.confirm),now)
+        return {"updated":len(payload.ids)}
 
 
 @router.put("/api/app/workflows/{kind}/{target:path}")
 def update_seller_workflow(kind: str, target: str, payload: WorkflowInput,
                            context: RequestContext = Depends(require_write_context)):
-    workspace_id = context.workspace.id
-    now = datetime.now(timezone.utc)
     with db.session_scope() as session:
-        # Serialize writes to this workspace, including concurrent first inserts.
-        session.execute(update(models.Workspace).where(models.Workspace.id == workspace_id)
-                        .values(updated_at=models.Workspace.updated_at))
-        if kind in {"shipping", "prep"}:
-            try:
-                identity = uuid.UUID(target)
-            except ValueError:
-                raise HTTPException(422, "Invalid task identity")
-            states = states_for(session, workspace_id)
-            if kind == "shipping":
-                rows = shipping_rows(session, workspace_id, states)
-                valid = {"pending", "packed", "dispatched"}
-                if payload.stage == "dispatched" and not payload.confirm:
-                    raise HTTPException(422, "Confirm physical dispatch first")
-                if payload.deadline:
-                    try:
-                        parsed = datetime.strptime(payload.deadline, "%Y-%m-%d")
-                        if parsed.strftime("%Y-%m-%d") != payload.deadline:
-                            raise ValueError()
-                    except ValueError:
-                        raise HTTPException(422, "Invalid shipping deadline")
-            else:
-                rows = preparation_rows(session, workspace_id, states)
-                valid = {"inspect", "restore", "photograph", "ready"}
-            row = next((r for r in rows if r["id"] == str(identity)), None)
-            if row is None:
-                raise HTTPException(404, "Task is no longer available")
-            if payload.stage not in valid:
-                raise HTTPException(422, "Invalid workflow stage")
-            if kind == "prep" and payload.stage == "restore" and row["category"] != "bag":
-                raise HTTPException(422, "Restoration stage is for bags")
-            if kind == "prep" and row["category"] == "bag":
-                repair = session.execute(select(RestorationRecord).where(
-                    RestorationRecord.workspace_id == workspace_id, RestorationRecord.item_id == identity)).scalar_one_or_none()
-                try:
-                    validate_preparation_stage(payload.stage, (repair.data if repair else {}).get("tasks", []))
-                except ValueError as exc:
-                    raise HTTPException(422, str(exc)) from exc
-            if kind == "shipping" and row["remote_sent"] and payload.stage != "dispatched":
-                raise HTTPException(409, "Marketplace already reports shipment")
-            key = kind + ":" + str(identity)
-            data = {"stage": payload.stage, "note": payload.note}
-            if kind == "shipping":
-                data.update(deadline=payload.deadline or None, carrier=payload.carrier, tracking=payload.tracking)
-        elif kind == "snooze":
-            prefix, _, identity = target.partition(":")
-            if prefix not in {"listing", "prep", "drop", "source"} or len(target) > 190:
-                raise HTTPException(422, "Task cannot be snoozed")
-            try:
-                ident = uuid.UUID(identity.split(":", 1)[0])
-            except ValueError:
-                raise HTTPException(422, "Invalid task identity")
-            model = {"listing":models.ChannelListing, "prep":models.InventoryItem, "drop":models.VintedFavourite, "source":SourcingAssessment}[prefix]
-            obj = session.get(model, ident)
-            if obj is None or obj.workspace_id != workspace_id or (prefix=="source" and obj.kind!="source"):
-                raise HTTPException(404, "Task not found")
-            key = "snooze:" + target
-            data = {"until": (now + timedelta(days=payload.days)).isoformat()}
-        else:
-            raise HTTPException(422, "Unknown workflow")
-        record = session.get(SellerWorkflowState, (workspace_id, key))
-        if record is None:
-            record = SellerWorkflowState(workspace_id=workspace_id, task_key=key)
-            session.add(record)
-        record.data = data
-        record.updated_at = now
-        return {"saved": True, "data": data}
+        ws=context.workspace.id
+        _lock_workflow_workspace(session,ws)
+        return _apply_workflow(session,ws,kind,target,payload,datetime.now(timezone.utc))
 
 
 @router.get("/api/app/cross-channel-actions")

@@ -1338,6 +1338,8 @@ function todayWorkControls(row) {
       + '" data-kind="' + esc(row.kind || "") + '" data-target="' + esc(row.target_id || row.listing_id || "") + '">' + esc(row.label || "Open") + "</button>"
     );
   }
+  if(row.next_stage)controls.unshift('<button type="button" class="btn primary" data-quick-workflow="'+esc(row.kind)+'" data-id="'+esc(row.target_id)+'" data-stage="'+esc(row.next_stage)+'">'+esc(row.next_stage==="packed"?"Pack":row.next_stage==="dispatched"?"Dispatch":row.next_stage==="ready"?"Ready to list":"Inspected")+'</button>');
+  if(row.can_dismiss)controls.push('<button type="button" class="btn" data-dismiss-task="'+esc(row.id)+'">Dismiss</button>');
   if (row.can_snooze) controls.push('<button class="btn" type="button" data-snooze-task="'+esc(row.id)+'">Tomorrow</button>');
   return controls.join("");
 }
@@ -1458,6 +1460,7 @@ function renderTodayWorkQueue(rows, total) {
     button.onclick = async () => {
       const view = button.dataset.view;
       if (button.dataset.kind === "source" && globalThis.ResellerTools) { await globalThis.ResellerTools.openSource(button.dataset.target); return; }
+      if (button.dataset.kind==="price_drop") { await selectView("sourcing",{tab:"favourites"}); document.querySelector('[data-reseller-action="assess"][data-id="'+CSS.escape(button.dataset.target)+'"]')?.click();return; }
       if (button.dataset.kind === "duplicates" && globalThis.ResellerTools) { await globalThis.ResellerTools.openDuplicates(); return; }
       if (["shipping","prep","listing"].includes(button.dataset.kind)) {
         const mode = button.dataset.kind === "prep" ? "prep" : button.dataset.kind === "listing" ? "review" : "shipping";
@@ -8696,7 +8699,7 @@ init();
 let sellerWorkflowData = {shipping:[],preparation:[]}, sellerWorkflowSequence = 0;
 async function loadSellerWorkflows() {
   const request = ++sellerWorkflowSequence, workspace = state.me?.workspace?.id;
-  const data = await api("/api/app/workflows");
+  const data = await api("/api/app/workflows?include_closed=true");
   if (request !== sellerWorkflowSequence || workspace !== state.me?.workspace?.id) return;
   sellerWorkflowData = data;
   const channel=$("#shipping-channel");
@@ -8715,14 +8718,14 @@ function renderSellerWorkflows() {
   const rows=sellerWorkflowData.shipping.filter(r=>{
     const stage=r.remote_sent?"dispatched":r.stage;
     return (!channel||channel===r.channel)&&(!search||[r.title,r.sku,r.order_id,r.location].join(" ").toLowerCase().includes(search))
-      &&(!filter||(filter==="todo"?stage!=="dispatched":filter===stage));
+      &&(filter==="history"?r.closed:!r.closed&&(!filter||(filter==="todo"?stage!=="dispatched":filter===stage)));
   });
   const opt=(value,label,selected)=>'<option value="'+esc(value)+'"'+(selected===value?' selected':'')+'>'+esc(label)+'</option>';
   ships.innerHTML=rows.length?rows.map(r=>{
     const stage=r.remote_sent?"dispatched":r.stage;
-    return '<form class="workflow-card" data-workflow-kind="shipping" data-id="'+esc(r.id)+'"><h3>'+esc(r.title)+'</h3><p class="muted">'+esc([r.channel,r.order_id,r.sku,r.location].filter(Boolean).join(" · "))+'</p><p><strong>Marketplace:</strong> '+esc(r.lifecycle_status||r.status||"Unknown")+'</p>'
+    return '<article class="shipping-row"><div class="shipping-row-summary">'+(!r.closed&&!r.remote_sent&&stage!=="dispatched"?'<input type="checkbox" class="shipping-select" value="'+esc(r.id)+'" aria-label="Select '+esc(r.title)+'">':"")+'<div class="shipping-title"><strong>'+esc(r.title)+'</strong><span class="sub">'+esc([r.channel,r.order_id,r.sku,r.quantity!=null?"Qty "+r.quantity+(["manual","marketplace"].includes(r.quantity_source)?"":" (estimated)"):"Quantity unknown"].filter(Boolean).join(" · "))+'</span></div><span>'+esc(r.location||"—")+'</span><span>'+esc(r.deadline||"No deadline")+'</span><span class="pill">'+esc(r.closed?"Closed":stage==="packed"?"Packed":stage==="dispatched"?"Dispatched":"Pending")+'</span>'+(!r.closed&&stage!=="dispatched"?'<button type="button" class="btn primary" data-quick-workflow="shipping" data-id="'+esc(r.id)+'" data-stage="'+(stage==="packed"?"dispatched":"packed")+'">'+(stage==="packed"?"Dispatch":r.ready?"Pack":"Verify & pack")+'</button>':"")+'</div><details><summary>Order details</summary><form class="workflow-card" data-workflow-kind="shipping" data-id="'+esc(r.id)+'"><p><strong>Marketplace:</strong> '+esc(r.lifecycle_status||r.status||"Unknown")+'</p>'
       +(!r.ready&&!r.remote_sent&&stage==="pending"?'<p class="muted">Verify payment and shipping requirements before packing.</p>':'')
-      +'<div class="form-grid"><label>Local stage<select name="stage">'+opt("pending","Pending",stage)+opt("packed","Packed",stage)+opt("dispatched","Dispatched",stage)+'</select></label><label>Ship by<input name="deadline" type="date" value="'+esc(r.deadline||"")+'"></label><label>Carrier<input name="carrier" maxlength="100" value="'+esc(r.carrier||"")+'"></label><label>Tracking<input name="tracking" maxlength="200" value="'+esc(r.tracking||"")+'"></label></div><label>Notes<input name="note" maxlength="1000" value="'+esc(r.note||"")+'"></label><div class="actions"><button type="submit" class="btn primary">Save shipping record</button><button class="btn" type="button" data-reseller-action="sale" data-id="'+esc(r.id)+'">Order costs</button></div></form>';
+      +'<div class="form-grid"><label>Local stage<select name="stage">'+opt("pending","Pending",stage)+opt("packed","Packed",stage)+opt("dispatched","Dispatched",stage)+'</select></label><label>Ship by<input name="deadline" type="date" value="'+esc(r.deadline||"")+'"></label><label>Carrier<input name="carrier" maxlength="100" value="'+esc(r.carrier||"")+'"></label><label>Tracking<input name="tracking" maxlength="200" value="'+esc(r.tracking||"")+'"></label></div><label>Notes<input name="note" maxlength="1000" value="'+esc(r.note||"")+'"></label><div class="actions"><button type="submit" class="btn primary">Save shipping record</button><button class="btn" type="button" data-reseller-action="sale" data-id="'+esc(r.id)+'">Order costs</button></div></form></details></article>';
   }).join(""):'<p class="muted">No matching open orders.</p>';
   const ps=$("#prep-search").value.toLowerCase(),pc=$("#prep-category").value,pf=$("#prep-filter").value;
   const ready=sellerWorkflowData.preparation.filter(r=>(!pc||r.category===pc)&&(!pf||r.stage===pf)&&(!ps||[r.title,r.sku,r.location].join(" ").toLowerCase().includes(ps)));
@@ -8741,16 +8744,27 @@ async function openSellerWorkflow(mode,id) {
     filter.value=""; $(mode==="shipping"?"#shipping-search":"#prep-search").value="";
     $(mode==="shipping"?"#shipping-channel":"#prep-category").value="";
     renderSellerWorkflows();
-    document.querySelector('[data-workflow-kind="'+mode+'"][data-id="'+CSS.escape(id)+'"]')?.scrollIntoView({block:"start",behavior:"smooth"});
+    const target=document.querySelector('[data-workflow-kind="'+mode+'"][data-id="'+CSS.escape(id)+'"]');
+    if(target?.closest("details"))target.closest("details").open=true;
+    target?.scrollIntoView({block:"start",behavior:"smooth"});
   }
 }
 document.addEventListener("input",e=>{
   if (["shipping-search","shipping-filter","shipping-channel","prep-search","prep-filter","prep-category"].includes(e.target.id)) renderSellerWorkflows();
 });
 document.addEventListener("click",async e=>{
-  const open=e.target.closest("[data-workflow-open]"), snooze=e.target.closest("[data-snooze-task]");
+  const open=e.target.closest("[data-workflow-open]"), snooze=e.target.closest("[data-snooze-task]"), quick=e.target.closest("[data-quick-workflow]"), batch=e.target.closest("[data-shipping-batch]"),dismiss=e.target.closest("[data-dismiss-task]");
   try {
     if(open)await openSellerWorkflow(open.dataset.workflowOpen);
+    if(dismiss){await api("/api/app/workflows/dismiss/"+encodeURIComponent(dismiss.dataset.dismissTask),{method:"PUT",body:"{}"});await today();}
+    if(quick||batch){
+      const stage=quick?.dataset.stage||batch.dataset.shippingBatch,kind=quick?.dataset.quickWorkflow||"shipping";
+      const ids=quick?[quick.dataset.id]:$(".shipping-select:checked").map(e=>e.value);
+      if(!ids.length)return flash("Select orders first.",true);
+      if(kind==="shipping"&&!window.confirm(stage==="dispatched"?"Confirm physical dispatch of "+ids.length+" order(s).":"Confirm payment and packing of "+ids.length+" order(s)."))return;
+      const button=quick||batch;button.disabled=true;
+      try{await api(batch?"/api/app/workflows/shipping/batch":"/api/app/workflows/"+kind+"/"+encodeURIComponent(ids[0]),{method:batch?"POST":"PUT",body:JSON.stringify({stage,confirm:true,...(batch?{ids}:{} )})});if(state.view==="today")await today();else await loadSellerWorkflows();}finally{button.disabled=false;}
+    }
     if(snooze) {
       snooze.disabled=true;
       await api("/api/app/workflows/snooze/"+encodeURIComponent(snooze.dataset.snoozeTask),{method:"PUT",body:JSON.stringify({days:1})});
@@ -8763,6 +8777,8 @@ document.addEventListener("submit",async e=>{
   if(!kind)return;
   e.preventDefault();
   const values=Object.fromEntries(new FormData(form)),button=form.querySelector('button[type="submit"]');
+  if(kind==="shipping"&&values.stage==="packed")values.confirm=window.confirm("Confirm payment and packing.");
+  if(kind==="shipping"&&values.stage==="packed"&&!values.confirm)return;
   if(kind==="shipping"&&values.stage==="dispatched"){
     if(!window.confirm("Confirm that the package was physically dispatched. This is a local record only."))return;
     values.confirm=true;

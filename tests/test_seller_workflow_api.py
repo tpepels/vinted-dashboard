@@ -113,3 +113,20 @@ def test_table_preferences_are_personal_and_persisted(monkeypatch):
     me=client.get("/api/auth/me").json()
     assert me["workspace"]["settings"]["reseller_table_preferences"][me["user"]["id"]]["inventory"]["category"]=="bag"
     assert not other.get("/api/auth/me").json()["workspace"]["settings"].get("reseller_table_preferences")
+
+
+def test_shipping_batch_is_atomic_and_preserves_tracking(monkeypatch):
+    monkeypatch.setattr("app.product_api.rate_limiter.check", lambda *args, **kwargs: None)
+    client, headers=register("batch-shipping@example.test")
+    item=add_item(client,headers,"SHIP-1","book")
+    with db.session_scope() as session:
+        ws=session.get(models.InventoryItem,item).workspace_id
+        sale=models.Sale(workspace_id=ws,inventory_item_id=item,channel="vinted",external_order_id="BATCH1",direction="sell",status="paid",lifecycle_status="paid",is_closed=False,occurred_at=NOW)
+        session.add(sale);session.flush();identity=str(sale.id)
+    assert client.put("/api/app/workflows/shipping/"+identity,headers=headers,json={"stage":"pending","carrier":"CTT","tracking":"123"}).status_code==200
+    response=client.post("/api/app/workflows/shipping/batch",headers=headers,json={"ids":[identity,"00000000-0000-4000-8000-000000000001"],"stage":"packed","confirm":True})
+    assert response.status_code==404
+    assert client.get("/api/app/workflows").json()["shipping"][0]["stage"]=="pending"
+    assert client.post("/api/app/workflows/shipping/batch",headers=headers,json={"ids":[identity],"stage":"packed","confirm":True}).status_code==200
+    row=client.get("/api/app/workflows").json()["shipping"][0]
+    assert (row["stage"],row["carrier"],row["tracking"])==("packed","CTT","123")
