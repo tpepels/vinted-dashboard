@@ -60,15 +60,13 @@ cd ~/media-stack/vinted-dashboard
 bash scripts/upgrade.sh --compose-dir ~/media-stack
 ```
 
-For a deeper post-upgrade check that also logs in to BIBLIO FTP and reads the
-current eBay seller inventory:
+For a deeper post-upgrade check that reads the current eBay seller inventory:
 
 ```bash
 bash scripts/upgrade.sh --compose-dir ~/media-stack --live-connectors
 ```
 
-The live connector smoke check never uploads a BIBLIO file and never changes an
-eBay listing. eBay's active inventory is read and the resulting snapshot is
+The live connector smoke check never changes an eBay listing. eBay's active inventory is read and the resulting snapshot is
 stored locally.
 
 ## Manual operational checks
