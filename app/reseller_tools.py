@@ -5,6 +5,7 @@ import base64
 import csv
 import hashlib
 import io
+import json
 import re
 import unicodedata
 import uuid
@@ -274,6 +275,47 @@ def _unit_extras(item, expenses):
     if len(relevant)!=len(expenses):
         return None,None
     return cost_allocation(relevant,1)
+
+
+class TableLayout(BaseModel):
+    order: list[str] = Field(default_factory=list,max_length=150)
+    hidden: list[str] = Field(default_factory=list,max_length=150)
+    shown: list[str] = Field(default_factory=list,max_length=150)
+    customNames: list[Annotated[str,Field(min_length=1,max_length=48)]] = Field(default_factory=list,max_length=50)
+    widths: dict[str, Annotated[StrictInt,Field(ge=48,le=1200)]] = Field(default_factory=dict)
+
+
+class SavedTableView(BaseModel):
+    category: str = ""
+    filters: dict[str,str] = Field(default_factory=dict)
+    layout: TableLayout = Field(default_factory=TableLayout)
+    widths: dict[str,Annotated[StrictInt,Field(ge=48,le=1200)]] = Field(default_factory=dict)
+
+
+class TablePreferences(BaseModel):
+    category: str = ""
+    activeView: str = ""
+    layouts: dict[str,TableLayout] = Field(default_factory=dict)
+    views: dict[str,SavedTableView] = Field(default_factory=dict)
+
+
+@router.put("/table-preferences/{kind}")
+def save_table_preferences(kind: Literal["inventory","listing","favourite","sales"], payload: TablePreferences, context: RequestContext = Depends(require_write_context)):
+    value=payload.model_dump(mode="json")
+    if len(payload.views)>50 or len(payload.layouts)>30 or len(json.dumps(value))>150000:
+        raise HTTPException(422,"Table preferences exceed storage limits")
+    with db.session_scope() as session:
+        ws=context.workspace.id
+        _lock(session,ws)
+        workspace=session.get(models.Workspace,ws)
+        settings=dict(workspace.settings or {})
+        all_views=dict(settings.get("reseller_table_preferences") or {})
+        personal=dict(all_views.get(str(context.user.id)) or {})
+        personal[kind]=value
+        all_views[str(context.user.id)]=personal
+        settings["reseller_table_preferences"]=all_views
+        workspace.settings=settings
+        return {"saved":True}
 
 
 @router.post("/calculate")

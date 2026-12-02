@@ -856,7 +856,7 @@ async function api(url, options = {}) {
   if (!response.ok) {
     throw new Error(body?.detail || body || ("HTTP " + response.status));
   }
-  if (!["GET", "HEAD"].includes(method) && path.startsWith("/api/app/") && !["/api/app/reseller/calculate","/api/app/reseller/bundle"].includes(path)) invalidateListingFeeds();
+  if (!["GET", "HEAD"].includes(method) && path.startsWith("/api/app/") && !["/api/app/reseller/calculate","/api/app/reseller/bundle"].includes(path) && !path.startsWith("/api/app/reseller/table-preferences/")) invalidateListingFeeds();
   return body;
 }
 
@@ -8588,6 +8588,7 @@ async function settings() {
   $("#settings-name").value = data.workspace.name;
   const bookCost = (data.workspace.settings?.default_listing_cost_cents ?? data.workspace.settings?.default_book_cost_cents);
   $("#settings-listing-cost").value = bookCost == null ? "" : (bookCost / 100).toFixed(2);
+  $("#settings-bundle-discount").value=Number(data.workspace.settings?.bundle_discount_bps||0)/100;
   renderBillingLock(data.billing);
   $("#delete-workspace-slug").textContent = data.workspace.slug;
   $("#delete-workspace-confirm").value = "";
@@ -8677,6 +8678,7 @@ $("#settings-form").onsubmit = async (event) => {
       body: JSON.stringify({
         name: $("#settings-name").value.trim(),
         default_listing_cost_cents: cost === "" ? null : Math.round(Number(cost) * 100),
+        bundle_discount_bps: Math.round(Number($("#settings-bundle-discount").value||0)*100),
       }),
     });
     state.me.workspace = result.workspace;

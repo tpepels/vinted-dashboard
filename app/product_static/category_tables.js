@@ -1,5 +1,5 @@
 /* Category views, named layouts and narrow inline stock edits.
- * Only UI preferences (not marketplace rows or credentials) are persisted locally.
+ * Workspace/user layouts sync to the server; browser storage is an offline fallback.
  */
 globalThis.CategoryTables = (() => {
   "use strict";
@@ -15,7 +15,7 @@ globalThis.CategoryTables = (() => {
     pages:"Pages", brand:"Brand", model:"Model", material:"Material", colour:"Colour", measurements:"Measurements",
     hardware:"Hardware", serial_number:"Serial / date code", authenticity_status:"Authentication notes",
     size:"Size", barcode:"Barcode", condition:"Condition",
-    restoration_stage:"Restoration",repair_cost_cents:"Repair cost",target_price_cents:"Target price",expected_profit_cents:"Expected margin",
+    restoration_stage:"Restoration",repair_cost_cents:"Repair cost",target_price_cents:"Target price",expected_profit_cents:"Expected profit",actual_investment_cents:"Investment",acquisition_cents:"Acquisition",
   };
   const fields = {
     book:["author","isbn","publisher","edition","language","binding","subtitle","publish_date","publication_year","pages"],
@@ -23,8 +23,8 @@ globalThis.CategoryTables = (() => {
     clothing:["brand","size","material","colour","measurements"],
   };
   const initialVisible = {
-    book:["author","isbn","publisher","edition","language"],
-    bag:["brand","model","material","colour","condition"],
+    book:["author","isbn","edition"],
+    bag:["brand","model","condition"],
     clothing:["brand","size","material","colour"],
   };
   const sessions = new Map(), boundHosts = new WeakSet();
@@ -38,6 +38,20 @@ globalThis.CategoryTables = (() => {
   }
   function write(runtime) {
     try { localStorage.setItem(runtime.key, JSON.stringify(runtime.preferences)); } catch (_) {}
+    if(!runtime.me?.user?.id||!runtime.me?.workspace?.id||typeof api!=="function")return;
+    const value=JSON.parse(JSON.stringify(runtime.preferences));
+    const settings=runtime.me.workspace.settings ||= {};
+    const all=settings.reseller_table_preferences ||= {};
+    (all[runtime.me.user.id] ||= {})[runtime.kind]=value;
+    clearTimeout(runtime.saveTimer);
+    const epoch=typeof resellerSessionEpoch==="number"?resellerSessionEpoch:null;
+    runtime.saveTimer=setTimeout(()=>{
+      if(typeof resellerSessionEpoch==="number"&&resellerSessionEpoch!==epoch)return;
+      runtime.pendingSave=(runtime.pendingSave||Promise.resolve()).catch(()=>{}).then(()=>{
+        if(typeof resellerSessionEpoch==="number"&&resellerSessionEpoch!==epoch)return;
+        return api("/api/app/reseller/table-preferences/"+runtime.kind,{method:"PUT",body:JSON.stringify(value)});
+      }).catch(e=>{if(typeof flash==="function")flash("Could not sync table view: "+e.message,true);});
+    },250);
   }
   function currentCategory(runtime) { return runtime.select.value; }
   function currentLayout(runtime) {
@@ -58,14 +72,14 @@ globalThis.CategoryTables = (() => {
     const key = preferencesKey(kind, identity);
     let runtime = sessions.get(kind);
     if (!runtime || runtime.key !== key || runtime.select !== select) {
-      const prefs = read(key);
+      const prefs = JSON.parse(JSON.stringify(me?.workspace?.settings?.reseller_table_preferences?.[me?.user?.id]?.[kind] || read(key)));
       if (select.options.length === 1) {
         const source = byId("item-category");
         if (source) for (const option of source.options) select.append(option.cloneNode(true));
       }
       select.value = String(prefs.category || "");
       if (!Array.from(select.options).some(option => option.value === select.value)) select.value = "";
-      runtime = {kind,key,select,host,preferences:prefs,rerender,definitions:[],callbacks:{}};
+      runtime = {kind,key,select,host,me,preferences:prefs,rerender,definitions:[],callbacks:{}};
       sessions.set(kind,runtime);
       const saved = object(prefs.views)[prefs.activeView];
       if (saved && saved.category === select.value) {
@@ -80,7 +94,7 @@ globalThis.CategoryTables = (() => {
         runtime.rerender();
       };
     }
-    runtime.rerender = rerender;
+    runtime.me=me;runtime.rerender = rerender;
     mountControls(runtime);
     return select.value;
   }
@@ -259,7 +273,7 @@ globalThis.CategoryTables = (() => {
         setLayout(runtime,{...layout,customNames:[...names],shown:[...shown],hidden});
         runtime.rerender();
       }));
-      contents.push(custom,node("p","Click a stock field to edit it. Column preferences and saved views stay in this browser; item values are stored on the server.","muted"));
+      contents.push(custom,node("p","Click a stock field to edit it. Saved views sync to your workspace.","muted"));
     }
     details.replaceChildren(...contents); details.open=wasOpen;
   }
@@ -311,7 +325,8 @@ globalThis.CategoryTables = (() => {
     if(bodyRows.length!==rows.length)return html;
     const base=Array.from(header.cells).map((cell,i)=>{
       const label=cell.textContent.trim() || "Select";
-      const d={key:"base:"+label,label,defaultVisible:true,pinned:i<config[kind].pinned,
+      const hiddenDefaults=kind==="inventory"&&category?new Set(category==="bag"?["Category","Qty","Cost","Margin"]:["Category"]):new Set();
+      const d={key:"base:"+label,label,defaultVisible:!hiddenDefaults.has(label),pinned:i<config[kind].pinned,
         required:i<config[kind].pinned || label==="Actions"};
       cell.dataset.columnKey=d.key; cell.dataset.baseIndex=String(i);
       if(kind==="inventory" && callbacks.edit && label==="Location")
@@ -320,12 +335,12 @@ globalThis.CategoryTables = (() => {
     });
     const extraFields=[...(fields[category]||[])];
     if(category && kind==="inventory") extraFields.push("condition","barcode");
-    const computed = new Set(["restoration_stage","repair_cost_cents","target_price_cents","expected_profit_cents"]);
+    const computed = new Set(["restoration_stage","repair_cost_cents","target_price_cents","expected_profit_cents","actual_investment_cents","acquisition_cents"]);
     if(category==="bag" && kind==="inventory") extraFields.push(...computed);
-    const custom=kind==="favourite" ? [] : customFields(rows,layout.customNames);
+    const custom=kind==="favourite" ? [] : customFields(rows,[...new Set(Object.values(object(runtime.preferences.layouts)).flatMap(l=>l.customNames||[]))]);
     const extras=[...new Set([...extraFields,...custom.map(name=>"custom:"+name)])].map(key=>{
       const label=labels[key] || key.replace(/^custom:/,"");
-      const d={key:"attr:"+key,label,defaultVisible:(initialVisible[category]||[]).includes(key) || (kind==="inventory" && ["restoration_stage","expected_profit_cents"].includes(key)),
+      const d={key:"attr:"+key,label,defaultVisible:(initialVisible[category]||[]).includes(key) || (kind==="inventory" && ["restoration_stage","expected_profit_cents","actual_investment_cents","acquisition_cents"].includes(key)),
         pinned:false,required:false};
       const th=node("th",label);th.dataset.columnKey=d.key;header.append(th);
       bodyRows.forEach((tr,i)=>{
@@ -360,7 +375,7 @@ globalThis.CategoryTables = (() => {
   function bulkFields() {
     const runtime=sessions.get("inventory");
     if (!runtime) return [];
-    return runtime.definitions.filter(d=>d.key.startsWith("attr:") && !["attr:condition","attr:restoration_stage","attr:repair_cost_cents","attr:target_price_cents","attr:expected_profit_cents"].includes(d.key))
+    return runtime.definitions.filter(d=>d.key.startsWith("attr:") && !["attr:condition","attr:restoration_stage","attr:repair_cost_cents","attr:target_price_cents","attr:expected_profit_cents","attr:actual_investment_cents","attr:acquisition_cents"].includes(d.key))
       .map(d=>({key:d.key.slice(5),label:d.label}));
   }
   return {category,resetCategory,markup,resolveLayout,customFields,valueOf,preferencesKey,bulkFields};

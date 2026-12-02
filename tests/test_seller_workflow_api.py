@@ -101,3 +101,15 @@ def test_restoration_stage_is_shared_and_unfinished_repairs_block_ready(monkeypa
     assert detail["restoration"]["stage"]=="ready"
     inventory=client.get("/api/app/inventory").json()["items"]
     assert next(i for i in inventory if i["id"]==str(bag))["reseller_fields"]["restoration_stage"]=="ready"
+
+
+def test_table_preferences_are_personal_and_persisted(monkeypatch):
+    monkeypatch.setattr("app.product_api.rate_limiter.check", lambda *args, **kwargs: None)
+    client, headers = register("table-prefs-owner@example.test")
+    other, _ = register("table-prefs-other@example.test")
+    path="/api/app/reseller/table-preferences/inventory"
+    response=client.put(path,headers=headers,json={"category":"bag","layouts":{"bag":{"hidden":["base:Category"],"customNames":["Leather grade"]}}})
+    assert response.status_code==200,response.text
+    me=client.get("/api/auth/me").json()
+    assert me["workspace"]["settings"]["reseller_table_preferences"][me["user"]["id"]]["inventory"]["category"]=="bag"
+    assert not other.get("/api/auth/me").json()["workspace"]["settings"].get("reseller_table_preferences")

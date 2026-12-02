@@ -464,6 +464,7 @@ class SettingsRequest(BaseModel):
     name: str | None = None
     settings: dict[str, Any] | None = None
     default_listing_cost_cents: int | None = Field(default=None, ge=0, le=10_000_000)
+    bundle_discount_bps: int | None = Field(default=None,ge=0,le=10000)
     # Older clients may still submit the previous field until they refresh.
     default_book_cost_cents: int | None = Field(default=None, ge=0, le=10_000_000)
 
@@ -7604,6 +7605,8 @@ def update_settings(
             workspace.name = payload.name.strip()[:200]
         if payload.settings is not None:
             workspace.settings = payload.settings
+        if "bundle_discount_bps" in payload.model_fields_set:
+            workspace.settings={**(workspace.settings or {}),"bundle_discount_bps":payload.bundle_discount_bps or 0}
         if {"default_listing_cost_cents", "default_book_cost_cents"} & payload.model_fields_set:
             prefs = dict(workspace.settings or {})
             # Migrate existing stored book-setting values whenever the user saves.
