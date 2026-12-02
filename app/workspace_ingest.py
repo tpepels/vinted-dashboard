@@ -848,6 +848,20 @@ def record_workspace_snapshot(
             quantity = order.get("quantity")
             if type(quantity) is int and 1 <= quantity <= 1000:
                 extra["quantity"] = quantity
+            contents = order.get("contents")
+            if isinstance(contents, list) and 0 < len(contents) <= 1000:
+                cleaned = []
+                for entry in contents:
+                    if not isinstance(entry, dict):
+                        break
+                    item_id = str(entry.get("item_id") or "").strip()[:200]
+                    title = str(entry.get("title") or "").strip()[:500]
+                    qty = entry.get("quantity")
+                    if not (item_id or title) or type(qty) is not int or not 1 <= qty <= 1000:
+                        break
+                    cleaned.append({"item_id": item_id or None, "title": title, "quantity": qty})
+                if len(cleaned) == len(contents) and sum(r["quantity"] for r in cleaned) <= 1000:
+                    extra["order_contents"] = cleaned
             sale.extra = extra
             session.flush()
             reconcile_sale_state(
