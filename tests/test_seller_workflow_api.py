@@ -130,3 +130,78 @@ def test_shipping_batch_is_atomic_and_preserves_tracking(monkeypatch):
     assert client.post("/api/app/workflows/shipping/batch",headers=headers,json={"ids":[identity],"stage":"packed","confirm":True}).status_code==200
     row=client.get("/api/app/workflows").json()["shipping"][0]
     assert (row["stage"],row["carrier"],row["tracking"])==("packed","CTT","123")
+
+
+def test_custom_field_rename_remove_and_conflict(monkeypatch):
+    monkeypatch.setattr("app.product_api.rate_limiter.check", lambda *args, **kwargs: None)
+    client, headers=register("custom-rename-owner@example.test")
+    other, other_headers=register("custom-rename-other@example.test")
+    item=add_item(client,headers,"CUSTOM-1","bag")
+    foreign=add_item(other,other_headers,"CUSTOM-2","bag")
+    for actor,token,identity in [(client,headers,item),(other,other_headers,foreign)]:
+        assert actor.patch("/api/app/inventory/"+str(identity)+"/field",headers=token,json={"field":"custom:Grade","value":"A"}).status_code==200
+    path="/api/app/reseller/table-preferences/inventory"
+    assert client.put(path,headers=headers,json={"category":"bag","layouts":{"bag":{"customNames":["Grade"],"shown":["attr:custom:Grade"],"widths":{"attr:custom:Grade":120}}}}).status_code==200
+    change="/api/app/reseller/custom-fields/change"
+    assert client.post(change,headers=headers,json={"name":"Grade","replacement":"Condition grade"}).status_code==422
+    assert client.post(change,headers=headers,json={"name":"Grade","replacement":"Condition grade","confirm":True}).status_code==200
+    assert client.patch("/api/app/inventory/"+str(item)+"/field",headers=headers,json={"field":"custom:Conflict","value":"B"}).status_code==200
+    assert client.post(change,headers=headers,json={"name":"Condition grade","replacement":"Conflict","confirm":True}).status_code==409
+    with db.session_scope() as session:
+        assert session.get(models.InventoryItem,item).attributes["custom_fields"]=={"Condition grade":"A","Conflict":"B"}
+        assert session.get(models.InventoryItem,foreign).attributes["custom_fields"]=={"Grade":"A"}
+    me=client.get("/api/auth/me").json()
+    layout=me["workspace"]["settings"]["reseller_table_preferences"][me["user"]["id"]]["inventory"]["layouts"]["bag"]
+    assert layout["shown"]==["attr:custom:Condition grade"]
+    assert layout["widths"]=={"attr:custom:Condition grade":120}
+    assert client.post(change,headers=headers,json={"name":"Condition grade","confirm":True}).status_code==200
+    with db.session_scope() as session:
+        assert session.get(models.InventoryItem,item).attributes["custom_fields"]=={"Conflict":"B"}
+
+
+def test_explicit_purchase_reconciliation_is_workspace_scoped(monkeypatch):
+    from app.reseller_models import SourcingAssessment
+    monkeypatch.setattr("app.product_api.rate_limiter.check", lambda *args, **kwargs: None)
+    client,headers=register("manual-purchase-owner@example.test")
+    other,other_headers=register("manual-purchase-other@example.test")
+    item=add_item(client,headers,"PURCHASE-1","bag")
+    foreign=add_item(other,other_headers,"PURCHASE-2","bag")
+    with db.session_scope() as session:
+        ws=session.get(models.InventoryItem,item).workspace_id
+        other_ws=session.get(models.InventoryItem,foreign).workspace_id
+        source=SourcingAssessment(workspace_id=ws,inventory_id=item,assessment={"status":"purchased"})
+        sales=[models.Sale(workspace_id=w,channel="vinted",external_order_id=oid,direction="buy",status="completed",lifecycle_status="completed",is_closed=True,currency="EUR",total_cents=5000,occurred_at=NOW)
+               for w,oid in [(ws,"BUY-1"),(ws,"BUY-2"),(other_ws,"BUY-3")]]
+        session.add_all([source,*sales]);session.flush()
+        source_id=str(source.id); ids=[str(s.id) for s in sales]
+    path="/api/app/reseller/sourcing/"+source_id+"/purchase-links"
+    assert other.get(path).status_code==404
+    assert {r["id"] for r in client.get(path).json()["candidates"]}==set(ids[:2])
+    assert client.put(path,headers=headers,json={"sale_id":ids[0]}).status_code==422
+    assert client.put(path,headers=headers,json={"sale_id":ids[2],"confirm":True}).status_code==404
+    for identity in ids[:2]:
+        assert client.put(path,headers=headers,json={"sale_id":identity,"confirm":True}).status_code==200
+    with db.session_scope() as session:
+        assert not session.get(models.Sale,UUID(ids[0])).extra.get("reseller_source_id")
+        assert session.get(models.Sale,UUID(ids[1])).extra["reseller_source_id"]==source_id
+        assert session.get(models.Sale,UUID(ids[2])).inventory_item_id is None
+
+
+def test_shipping_bundle_contents_and_batch_selection(monkeypatch):
+    monkeypatch.setattr("app.product_api.rate_limiter.check", lambda *args, **kwargs: None)
+    client,headers=register("bundle-shipping@example.test")
+    first=add_item(client,headers,"PACK-1","book")
+    second=add_item(client,headers,"PACK-2","book")
+    with db.session_scope() as session:
+        ws=session.get(models.InventoryItem,first).workspace_id
+        session.add_all([models.ChannelListing(workspace_id=ws,inventory_item_id=i,channel="vinted",external_id=k,title=k)
+                         for i,k in [(first,"L1"),(second,"L2")]])
+        orders=[models.Sale(workspace_id=ws,channel="vinted",external_order_id=k,direction="sell",status="paid",lifecycle_status="paid",is_closed=False,occurred_at=NOW,
+            extra={"quantity":2,"order_contents":[{"item_id":"L1","title":"A","quantity":1},{"item_id":"L2","title":"B","quantity":1}]} if k=="BUNDLE" else {"quantity":2}) for k in ["BUNDLE","UNKNOWN"]]
+        session.add_all(orders);session.flush();ids=[str(o.id) for o in orders]
+    rows={r["id"]:r for r in client.get("/api/app/workflows").json()["shipping"]}
+    assert rows[ids[0]]["contents_complete"]
+    assert [r["sku"] for r in rows[ids[0]]["contents"]]==["PACK-1","PACK-2"]
+    assert not rows[ids[1]]["contents_complete"]
+    assert client.post("/api/app/workflows/shipping/batch",headers=headers,json={"ids":ids,"stage":"packed","confirm":True}).status_code==200
+    assert all(r["stage"]=="packed" for r in client.get("/api/app/workflows").json()["shipping"])
