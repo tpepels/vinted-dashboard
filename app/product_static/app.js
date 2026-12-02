@@ -8847,12 +8847,15 @@ function renderSellerWorkflows() {
       &&(filter==="history"?r.closed:!r.closed&&(!filter||(filter==="todo"?stage!=="dispatched":filter===stage)));
   });
   const opt=(value,label,selected)=>'<option value="'+esc(value)+'"'+(selected===value?' selected':'')+'>'+esc(label)+'</option>';
+  const selectedIds = new Set(Array.from(ships.querySelectorAll(".shipping-select:checked"), box=>box.value));
+  const expandedIds = new Set(Array.from(ships.querySelectorAll("details[open] [data-workflow-kind=shipping]"), form=>form.dataset.id));
   ships.innerHTML=rows.length?rows.map(r=>{
     const stage=r.remote_sent?"dispatched":r.stage;
-    return '<article class="shipping-row"><div class="shipping-row-summary">'+(!r.closed&&!r.remote_sent&&stage!=="dispatched"?'<input type="checkbox" class="shipping-select" value="'+esc(r.id)+'" aria-label="Select '+esc(r.title)+'">':"")+'<div class="shipping-title"><strong>'+esc(r.title)+'</strong><span class="sub">'+esc([r.channel,r.order_id,r.sku,r.quantity!=null?"Qty "+r.quantity+(["manual","marketplace"].includes(r.quantity_source)?"":" (estimated)"):"Quantity unknown"].filter(Boolean).join(" · "))+'</span></div><span>'+esc(r.location||"—")+'</span><span>'+esc(r.deadline||"No deadline")+'</span><span class="pill">'+esc(r.closed?"Closed":stage==="packed"?"Packed":stage==="dispatched"?"Dispatched":"Pending")+'</span>'+(!r.closed&&stage!=="dispatched"?'<button type="button" class="btn primary" data-quick-workflow="shipping" data-id="'+esc(r.id)+'" data-stage="'+(stage==="packed"?"dispatched":"packed")+'">'+(stage==="packed"?"Dispatch":r.ready?"Pack":"Verify & pack")+'</button>':"")+'</div><details><summary>Order details</summary><form class="workflow-card" data-workflow-kind="shipping" data-id="'+esc(r.id)+'"><p><strong>Marketplace:</strong> '+esc(r.lifecycle_status||r.status||"Unknown")+'</p>'
+    return '<article class="shipping-row"><div class="shipping-row-summary">'+(!r.closed&&!r.remote_sent&&stage!=="dispatched"?'<input type="checkbox" class="shipping-select" value="'+esc(r.id)+'" aria-label="Select '+esc(r.title)+'"'+(selectedIds.has(r.id)?' checked':'')+'>':'<span class="shipping-select-placeholder" aria-hidden="true"></span>')+'<div class="shipping-title"><strong>'+esc(r.title)+'</strong><span class="sub">'+esc([r.channel,r.order_id,r.sku,r.quantity!=null?"Qty "+r.quantity+(["manual","marketplace"].includes(r.quantity_source)?"":" (estimated)"):"Quantity unknown"].filter(Boolean).join(" · "))+'</span></div><span>'+esc(r.location||"—")+'</span><span>'+esc(r.deadline||"No deadline")+'</span><span class="pill">'+esc(r.closed?"Closed":stage==="packed"?"Packed":stage==="dispatched"?"Dispatched":"Pending")+'</span>'+(!r.closed&&stage!=="dispatched"?'<button type="button" class="btn primary" data-quick-workflow="shipping" data-id="'+esc(r.id)+'" data-stage="'+(stage==="packed"?"dispatched":"packed")+'">'+(stage==="packed"?"Dispatch":r.ready?"Pack":"Verify & pack")+'</button>':"")+'</div><details'+(expandedIds.has(r.id)?' open':'')+'><summary>Order details</summary><form class="workflow-card" data-workflow-kind="shipping" data-id="'+esc(r.id)+'"><p><strong>Marketplace:</strong> '+esc(r.lifecycle_status||r.status||"Unknown")+'</p>'
       +(!r.ready&&!r.remote_sent&&stage==="pending"?'<p class="muted">Verify payment and shipping requirements before packing.</p>':'')
       +'<div class="form-grid"><label>Local stage<select name="stage">'+opt("pending","Pending",stage)+opt("packed","Packed",stage)+opt("dispatched","Dispatched",stage)+'</select></label><label>Ship by<input name="deadline" type="date" value="'+esc(r.deadline||"")+'"></label><label>Carrier<input name="carrier" maxlength="100" value="'+esc(r.carrier||"")+'"></label><label>Tracking<input name="tracking" maxlength="200" value="'+esc(r.tracking||"")+'"></label></div><label>Notes<input name="note" maxlength="1000" value="'+esc(r.note||"")+'"></label><div class="actions"><button type="submit" class="btn primary">Save shipping record</button><button class="btn" type="button" data-reseller-action="sale" data-id="'+esc(r.id)+'">Order costs</button></div></form></details></article>';
-  }).join(""):'<p class="muted">No matching open orders.</p>';
+  }).join(""):'<p class="muted">No matching orders.</p>';
+  syncShippingSelection();
   const ps=$("#prep-search").value.toLowerCase(),pc=$("#prep-category").value,pf=$("#prep-filter").value;
   const ready=sellerWorkflowData.preparation.filter(r=>(!pc||r.category===pc)&&(!pf||r.stage===pf)&&(!ps||[r.title,r.sku,r.location].join(" ").toLowerCase().includes(ps)));
   prep.innerHTML=ready.length?ready.map(r=>'<form class="workflow-card" data-workflow-kind="prep" data-id="'+esc(r.id)+'"><h3>'+esc(r.title)+'</h3><p class="muted">'+esc([r.category,r.sku,r.location,"Qty "+r.quantity].filter(Boolean).join(" · "))+'</p><label>Stage<select name="stage">'+opt("inspect","Inspect / clean",r.stage)+(r.category==="bag"?opt("restore","Restoration",r.stage):"")+opt("photograph","Photograph",r.stage)+opt("ready","Ready to list",r.stage)+'</select></label><label>Notes<input name="note" maxlength="1000" value="'+esc(r.note||"")+'"></label><div class="actions"><button class="btn primary" type="submit">Save stage</button>'+(r.category==="bag"?'<button class="btn" type="button" data-reseller-action="item" data-id="'+esc(r.id)+'">Restoration details</button>':'')+'</div></form>').join(""):'<p class="muted">No matching unlisted physical stock.</p>';
@@ -8875,6 +8878,20 @@ async function openSellerWorkflow(mode,id) {
     target?.scrollIntoView({block:"start",behavior:"smooth"});
   }
 }
+function syncShippingSelection() {
+  const boxes = $$(".shipping-select");
+  const selected = boxes.filter(box=>box.checked).length;
+  const count = $("#shipping-selection-count");
+  if (count) count.textContent = selected + " selected";
+  const all = $("#shipping-select-all");
+  if (all) { all.disabled = !boxes.length; all.checked = Boolean(boxes.length) && selected === boxes.length; all.indeterminate = selected > 0 && selected < boxes.length; }
+  $$("[data-shipping-batch]").forEach(button=>{button.disabled = selected === 0;});
+}
+$("#shipping-select-all")?.addEventListener("change", event=>{
+  $$(".shipping-select").forEach(box=>{box.checked=event.target.checked;});
+  syncShippingSelection();
+});
+document.addEventListener("change",e=>{if(e.target.matches(".shipping-select"))syncShippingSelection();});
 document.addEventListener("input",e=>{
   if (["shipping-search","shipping-filter","shipping-channel","prep-search","prep-filter","prep-category"].includes(e.target.id)) renderSellerWorkflows();
 });
@@ -8885,7 +8902,7 @@ document.addEventListener("click",async e=>{
     if(dismiss){await api("/api/app/workflows/dismiss/"+encodeURIComponent(dismiss.dataset.dismissTask),{method:"PUT",body:"{}"});await today();}
     if(quick||batch){
       const stage=quick?.dataset.stage||batch.dataset.shippingBatch,kind=quick?.dataset.quickWorkflow||"shipping";
-      const ids=quick?[quick.dataset.id]:$(".shipping-select:checked").map(e=>e.value);
+      const ids=quick?[quick.dataset.id]:$$(".shipping-select:checked").map(e=>e.value);
       if(!ids.length)return flash("Select orders first.",true);
       if(kind==="shipping"&&!window.confirm(stage==="dispatched"?"Confirm physical dispatch of "+ids.length+" order(s).":"Confirm payment and packing of "+ids.length+" order(s)."))return;
       const button=quick||batch;button.disabled=true;
@@ -8913,5 +8930,5 @@ document.addEventListener("submit",async e=>{
   try {
     await api("/api/app/workflows/"+kind+"/"+encodeURIComponent(form.dataset.id),{method:"PUT",body:JSON.stringify(values)});
     await loadSellerWorkflows();flash("Local workflow updated.");
-  } catch(error){flash(error.message,true);button.disabled=false;}
+  } catch(error){flash(error.message,true);}finally{button.disabled=false;}
 });
