@@ -6,6 +6,7 @@ Revises: ce82a91f4b10
 from alembic import op
 import sqlalchemy as sa
 from types import SimpleNamespace
+import uuid
 
 revision = "d1a7c43e892b"
 down_revision = "ce82a91f4b10"
@@ -13,6 +14,13 @@ branch_labels = None
 depends_on = None
 
 CHANNEL = "biblio"
+
+
+def identity(value):
+    try:
+        return str(uuid.UUID(str(value)))
+    except (ValueError, TypeError, AttributeError):
+        return str(value)
 
 
 def purge(connection):
@@ -74,16 +82,16 @@ def purge(connection):
     job_ids = {r["job_id"] for r in op_rows if r["job_id"]}
     # Some cross-channel operations are attributed to the surviving channel,
     # but their triggering sale or action is being deleted.
-    action_strings = {str(v) for v in action_ids}
+    action_strings = {identity(v) for v in action_ids}
     for row in connection.execute(sa.select(ops)).mappings():
-        if str((row["job_payload"] or {}).get("action_id", "")) in action_strings:
+        if identity((row["job_payload"] or {}).get("action_id", "")) in action_strings:
             op_ids.add(row["id"])
             if row["job_id"]:
                 job_ids.add(row["job_id"])
     jobs = t("background_jobs")
     for row in connection.execute(sa.select(jobs)).mappings():
         payload = row["payload"] or {}
-        if row["job_type"] == CHANNEL + "_sync" or str(payload.get("action_id", "")) in action_strings or str(payload.get("operation_id", "")) in {str(v) for v in op_ids}:
+        if row["job_type"] == CHANNEL + "_sync" or identity(payload.get("action_id", "")) in action_strings or identity(payload.get("operation_id", "")) in {identity(v) for v in op_ids}:
             job_ids.add(row["id"])
 
     delete("marketplace_operations", ops.c.id.in_(op_ids))
@@ -95,10 +103,10 @@ def purge(connection):
     delete("reseller_sale_reviews", t("reseller_sale_reviews").c.sale_id.in_(sale_ids))
     delete("reseller_expenses", sa.or_(expenses.c.sale_id.in_(sale_ids), expenses.c.item_id.in_(remove_items)))
     workflows = t("seller_workflow_states")
-    task_keys = (["shipping:" + str(v) for v in sale_ids] +
-                 ["prep:" + str(v) for v in remove_items] +
-                 ["snooze:prep:" + str(v) for v in remove_items] +
-                 ["snooze:listing:" + str(v) for v in listing_ids])
+    task_keys = (["shipping:" + identity(v) for v in sale_ids] +
+                 ["prep:" + identity(v) for v in remove_items] +
+                 ["snooze:prep:" + identity(v) for v in remove_items] +
+                 ["snooze:listing:" + identity(v) for v in listing_ids])
     delete("seller_workflow_states", workflows.c.task_key.in_(task_keys))
     delete("channel_listings", listings.c.id.in_(listing_ids))
     delete("sales", sales.c.id.in_(sale_ids))
@@ -107,6 +115,9 @@ def purge(connection):
     delete("inventory_items", stock.c.id.in_(remove_items))
     runs = t("connector_sync_runs")
     delete("connector_sync_runs", sa.or_(runs.c.channel == CHANNEL, runs.c.channel_account_id.in_(account_ids)))
+    favourites = t("vinted_favourites")
+    favourite_ids = ids("vinted_favourites", favourites.c.channel_account_id.in_(account_ids))
+    connection.execute(source.update().where(source.c.favourite_id.in_(favourite_ids)).values(favourite_id=None))
     for name in ("profile_observations", "vinted_favourites"):
         delete(name, t(name).c.channel_account_id.in_(account_ids))
     credentials = t("connector_credentials")
@@ -115,7 +126,7 @@ def purge(connection):
 
     # Strip retired integration keys from surviving structured settings and
     # references, without deleting descriptions containing ordinary book terms.
-    removed = {str(v) for v in account_ids | listing_ids | sale_ids | action_ids | op_ids | job_ids | remove_items}
+    removed = {form for v in account_ids | listing_ids | sale_ids | action_ids | op_ids | job_ids | remove_items for form in (str(v), identity(v))}
     def scrub(value):
         if isinstance(value, dict):
             return {k: scrub(v) for k, v in value.items()

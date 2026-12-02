@@ -344,7 +344,6 @@ def _connector_account(workspace_slug: str | None, channel: str) -> tuple[uuid.U
 def live_connector_checks(workspace_slug: str | None = None) -> list[dict[str, Any]]:
     """Perform safe live checks.
 
-    BIBLIO uses an FTP login/PWD only; it uploads nothing.
     eBay fetches active seller inventory and updates only the local snapshot;
     it does not mutate the eBay account.
     Vinted is browser-mediated, so its check is freshness of persisted bridge
@@ -560,7 +559,7 @@ def main(argv: list[str] | None = None) -> int:
     smoke_parser.add_argument(
         "--live-connectors",
         action="store_true",
-        help="Test BIBLIO login and read eBay active inventory",
+        help="Read eBay active inventory",
     )
     smoke_parser.add_argument("--worker-timeout", type=int, default=20)
 

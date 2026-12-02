@@ -6090,7 +6090,7 @@ def check_connector_read_access(
             status_code=502,
             detail="Could not verify marketplace read access. Check credentials and permissions, then test again.",
         ) from exc
-    scope = "ftp_login" if channel == Channel.BIBLIO else "read_only"
+    scope = "read_only"
     if not record_check("passed", scope):
         raise HTTPException(
             status_code=409,

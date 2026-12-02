@@ -58,7 +58,6 @@ jobs:
         if: success() || failure()
       - run: node scripts/test_marketplace_activity_visual.js
         if: success() || failure()
-      # Retired BIBLIO-only page/evidence fixtures are historical; active connector tests remain below.
       - run: node scripts/test_table_ui.js
         if: success() || failure()
       - run: node --check app/product_static/reseller_tools.js

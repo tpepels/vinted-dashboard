@@ -152,7 +152,7 @@ class InventoryItem(TimestampMixin, Base):
 
 class ChannelAccount(TimestampMixin, Base):
     """A connected marketplace/connector account within a workspace (e.g.
-    "my eBay seller account", "my BIBLIO FTP account")."""
+    "my eBay seller account")."""
 
     __tablename__ = "channel_accounts"
 

@@ -13,7 +13,6 @@ class Channel:
 
     VINTED = "vinted"
     EBAY = "ebay"
-    BIBLIO = "biblio"
     ETSY = "etsy"
     WOOCOMMERCE = "woocommerce"
     SHOPIFY = "shopify"

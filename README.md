@@ -101,7 +101,6 @@ extension from starting, a manual reload may also be needed after rollback.
 | --- | --- |
 | Vinted | Browser-assisted inventory, favourites, orders and analytics |
 | eBay | Active listing import and supported sold-out close operations |
-| BIBLIO (retired) | Historical records only; no new automatic FTP uploads |
 | WooCommerce, Shopify, Wix | Product/order import, cross-listing and supported stock/price operations |
 | Etsy, BigCommerce, Squarespace | Listing and order import |
 | Depop | Read-only import through the approved-partner Selling API |
@@ -114,7 +113,7 @@ dashboard shows available actions and preflight requirements.
 Vestiaire: choose **Inventory → Cross-list → Vestiaire Collective**. Review the draft, download individual source photos and listing text, then submit in the Vestiaire seller app. Confirm submission and the live reference separately. Record actual sales and removals in the same panel. No remote marketplace calls or credential collection are performed; official API access must be approved separately.
 
 Vinted is read-only: the bridge does not automatically publish, relist, like
-or message on Vinted. BIBLIO is retired from normal selling workflows.
+or message on Vinted.
 
 ## Updating the server
 

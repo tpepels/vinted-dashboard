@@ -150,7 +150,7 @@ def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
 class _UnionFind:
     """Disjoint-set over ``(kind, value)`` identifier keys, used to group
     ``channel_items`` rows that share a SKU or an ISBN - even transitively,
-    e.g. a BIBLIO row carrying both its own SKU and an ISBN links any other
+    e.g. a marketplace row carrying both its own SKU and an ISBN links any other
     row matching *either* of those two values into the same item, without
     requiring every row to agree on which identifier it used."""
 
