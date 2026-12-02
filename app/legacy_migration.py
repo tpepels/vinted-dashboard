@@ -43,7 +43,8 @@ from app.constants import (
     ItemStatus,
     ListingStatus,
     SyncRunStatus,
-)
+    KNOWN_CHANNELS,
+
 from app.cross_channel import auto_link_unlinked_sales
 from app.workspace_bootstrap import (
     BOOTSTRAP_OWNER_EMAIL,
