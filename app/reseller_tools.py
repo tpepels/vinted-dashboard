@@ -25,11 +25,11 @@ from app.constants import KNOWN_ITEM_CATEGORIES
 from app.product_models import SellerWorkflowState
 from app.reseller_models import RestorationPhoto, SourcingAssessment, ExpenseRecord, SaleFinancialReview
 from app.reseller_repository import MODELS, records as domain_records, get_record, find_key, write_payload
-from app.reseller_economics import calculate_deal, bundle_totals, cost_allocation, group_finance, sale_financial_inputs, review_matches
+from app.reseller_economics import calculate_deal, bundle_totals, cost_allocation, group_finance, sale_financial_inputs, review_matches, stock_economics, effective_ask
 from app.seller_workflows import states_for, preparation_stage, validate_preparation_stage
 from app.sale_costs import sale_acquisition_cost, sale_book_quantity
 from app.stock_policy import sale_counts_as_sold
-from app.stock_relations import record_physical_quantity
+from app.stock_relations import record_physical_quantity, is_physical
 from app.vinted_analytics import listing_started_at, sale_time
 
 router = APIRouter(prefix="/api/app/reseller")
@@ -143,6 +143,8 @@ class BudgetInput(BaseModel):
 
 class ReviewInput(BaseModel):
     complete: bool
+    revenue_cents: Money | None = None
+    settlement_date: Date | None = None
 
 
 class BundleItem(BaseModel):
@@ -217,26 +219,20 @@ def _save(session, workspace_id, kind, data, *, record_id=None, subject=None, ke
 
 
 def inventory_financial_fields(session,workspace_id,items,serialized):
-    """Populate read-only bag columns from the same cost and restoration records."""
-    records=_records(session,workspace_id,["expense","restoration"])
+    """Attach shared stock economics to every category, not just bags."""
+    records=_records(session,workspace_id,["expense","restoration","source"])
     by_item,_=_expense_map([r for r in records if r.kind=="expense"])
     restorations={r.subject_id:r.data for r in records if r.kind=="restoration"}
+    sources={str(r.inventory_id):r.data for r in records if r.kind=="source" and r.inventory_id}
     stages=states_for(session,workspace_id)
     for item,row in zip(items,serialized):
-        if item.category!="bag":continue
         restoration=restorations.get(item.id,{})
-        extras,minutes=_unit_extras(item,by_item[item.id])
-        repair,_=cost_allocation([e for e in by_item[item.id] if e["category"]=="restoration" and e["currency"]==(item.currency or "EUR")],1)
         target=restoration.get("target_price_cents")
         if target is None:target=row.get("effective_ask_cents")
-        cost=row.get("cost_cents")
-        planned=restoration.get("planned_cost_cents")
-        actual=repair if by_item[item.id] else None
-        additional=extras if extras is not None else None
-        if additional is not None and planned is not None:
-            additional=max(0,additional-repair)+max(repair,planned)
-        row["reseller_fields"]={"restoration_stage":preparation_stage(stages,item.id),"repair_cost_cents":actual,
-            "target_price_cents":target,"expected_profit_cents":target-cost-additional if target is not None and cost is not None and additional is not None else None}
+        economics=stock_economics(item,by_item[item.id],restoration,sources.get(str(item.id)),price=target)
+        row["reseller_fields"]={**economics,"restoration_stage":preparation_stage(stages,item.id),
+            "repair_cost_cents":economics["repair_cents"],"target_price_cents":target}
+        row["potential_margin_cents"]=economics["expected_profit_cents"]
 
 
 def _safe_url(value):
@@ -503,10 +499,10 @@ def save_expense(payload:ExpenseInput,record_id:uuid.UUID|None=None,context:Requ
         return _serialize(row)
 
 
-def _sale_snapshot(session, workspace_id, sale, item):
+def _sale_snapshot(session, workspace_id, sale, item, review=None):
     expenses=_records(session,workspace_id,["expense"])
     by_item,by_sale=_expense_map(expenses)
-    return sale_financial_inputs(sale,item,by_item[sale.inventory_item_id],by_sale[sale.id])
+    return sale_financial_inputs(sale,item,by_item[sale.inventory_item_id],by_sale[sale.id],review)
 
 
 @router.get("/sales/{sale_id}")
@@ -517,13 +513,13 @@ def sale_tools(sale_id:uuid.UUID,context:RequestContext=Depends(require_context)
         item=session.get(models.InventoryItem,sale.inventory_item_id) if sale.inventory_item_id else None
         if item and item.workspace_id!=context.workspace.id:item=None
         records=_records(session,context.workspace.id,["expense","sale_review"],sale.id)
-        financial=_sale_snapshot(session,context.workspace.id,sale,item)
         review=next((r.data for r in records if r.kind=="sale_review"),{})
+        financial=_sale_snapshot(session,context.workspace.id,sale,item,review)
         cost,source=financial["acquisition_cents"],financial["cost_source"]
         return {"sale":{"id":str(sale.id),"title":sale.title or sale.external_order_id,"currency":sale.currency or "EUR",
                         "amount_cents":sale.total_cents,"acquisition_cents":cost,"cost_source":source},
                 "expenses":[_serialize(r) for r in records if r.kind=="expense" and r.data["scope"]=="sale"],
-                "financial":financial,"reviewed":review_matches(review,financial)}
+                "financial":financial,"review":review,"reviewed":review_matches(review,financial)}
 
 
 @router.get("/subjects")
@@ -544,10 +540,13 @@ def save_sale_review(sale_id:uuid.UUID,payload:ReviewInput,context:RequestContex
         if sale.direction!="sell":raise HTTPException(422,"Select a seller order")
         item=session.get(models.InventoryItem,sale.inventory_item_id) if sale.inventory_item_id else None
         if item and item.workspace_id!=ws:item=None
-        financial=_sale_snapshot(session,ws,sale,item)
+        if payload.settlement_date and payload.settlement_date>_now().date():
+            raise HTTPException(422,"Settlement date cannot be in the future")
+        review=payload.model_dump(mode="json")
+        financial=_sale_snapshot(session,ws,sale,item,review)
         if payload.complete and not financial["ready"]:
             raise HTTPException(422,"Confirm order quantity, actual acquisition cost and completed sale before reviewing")
-        data={"complete":payload.complete,"fingerprint":financial["fingerprint"] if payload.complete else None}
+        data={**review,"fingerprint":financial["fingerprint"] if payload.complete else None}
         return _serialize(_save(session,ws,"sale_review",data,subject=sale_id,key=str(sale_id)))
 
 
@@ -578,10 +577,7 @@ def delete_record(record_id:uuid.UUID,context:RequestContext=Depends(require_wri
 
 
 def _ask(item,listings):
-    v=(item.attributes or {}).get("default_price_cents")
-    if type(v) is int and v>=0:return v
-    candidates=[l.price_cents for l in listings if l.status=="active" and l.currency==item.currency and l.price_cents is not None]
-    return min(candidates) if candidates else None
+    return effective_ask(item,listings)[0]
 
 
 @router.post("/bundle")
@@ -597,15 +593,16 @@ def bundle(payload:BundleInput,context:RequestContext=Depends(require_context)):
         listings=defaultdict(list)
         for l in session.execute(select(models.ChannelListing).where(models.ChannelListing.workspace_id==ws,models.ChannelListing.inventory_item_id.in_(ids))).scalars():
             listings[l.inventory_item_id].append(l)
-        expenses,_=_expense_map(_records(session,ws,["expense"]))
+        expenses,_=_expense_map(domain_records(session,ws,["expense"],ids))
         rows=[]
         for selection in payload.items:
             i=items[selection.id]
             if i.status!="active" or selection.quantity>i.quantity:raise HTTPException(422,"Selected quantity is unavailable")
-            cost,source=effective_item_cost(i,i.workspace.settings)
-            extra,_=_unit_extras(i,expenses[i.id])
+            if not is_physical(i):raise HTTPException(422,"Confirm physical stock before calculating a bundle")
+            unit=stock_economics(i,expenses[i.id])
+            total=stock_economics(i,expenses[i.id],quantity=selection.quantity)
             rows.append({"id":str(i.id),"title":i.title,"quantity":selection.quantity,"ask_cents":_ask(i,listings[i.id]),
-                         "cost_cents":cost+extra if cost is not None and extra is not None else None,"cost_source":source})
+                         "cost_cents":unit["actual_investment_cents"],"total_cost_cents":total["actual_investment_cents"],"cost_source":unit["cost_source"]})
         return {"currency":next(iter(currencies)),"items":rows,**bundle_totals(rows,payload.discount_bps,payload.offer_cents,payload.fee_bps,payload.fixed_cents,payload.target_profit_cents)}
 
 
@@ -629,14 +626,17 @@ def _financial_report(session,ws,start,end):
         if when is None:
             unknown_date+=1
             continue
-        if not start<=when.date()<=end:continue
         curr=sale.currency or "EUR"
-        if sale.total_cents is not None:
-            cash.append({"date":when.date().isoformat(),"currency":curr,"kind":"sale" if sale.direction=="sell" else "purchase",
-                         "title":sale.title or sale.external_order_id,"amount_cents":sale.total_cents if sale.direction=="sell" else -sale.total_cents})
-        if not sale_counts_as_sold(sale):continue
+        review=reviewed.get(sale.id,{})
+        cash_date=Date.fromisoformat(review["settlement_date"]) if review.get("settlement_date") else when.date()
+        revenue=review.get("revenue_cents") if review.get("revenue_cents") is not None else sale.total_cents
+        if revenue is not None and start<=cash_date<=end:
+            cash.append({"date":cash_date.isoformat(),"currency":curr,"kind":"sale" if sale.direction=="sell" else "purchase",
+                         "title":sale.title or sale.external_order_id,"amount_cents":revenue if sale.direction=="sell" else -revenue,
+                         "date_source":"settlement" if review.get("settlement_date") else "order"})
+        if not start<=when.date()<=end or not sale_counts_as_sold(sale):continue
         item=items.get(sale.inventory_item_id);attrs=item.attributes or {} if item else {}
-        financial=sale_financial_inputs(sale,item,by_item[sale.inventory_item_id] if item else [],by_sale[sale.id])
+        financial=sale_financial_inputs(sale,item,by_item[sale.inventory_item_id] if item else [],by_sale[sale.id],review)
         units=financial["units"]
         acq,cost_source=financial["acquisition_cents"],financial["cost_source"]
         extra,minutes=financial["additional_cents"],financial["minutes"]
@@ -646,7 +646,7 @@ def _financial_report(session,ws,start,end):
         published=[d for l in listings.get(sale.inventory_item_id,[]) if l.channel==sale.channel and (d:=listing_started_at(l)) and d<=when]
         rows.append({"id":str(sale.id),"date":when.date().isoformat(),"title":sale.title or "Order","currency":curr,
             "category":item.category if item else "Unknown","brand":attrs.get("brand"),"author":attrs.get("author"),"publisher":attrs.get("publisher"),
-            "marketplace":sale.channel,"units":units,"revenue_cents":sale.total_cents,"acquisition_cents":acq,"cost_source":cost_source,
+            "marketplace":sale.channel,"units":units,"revenue_cents":financial["revenue_cents"],"acquisition_cents":acq,"cost_source":cost_source,
             "additional_cents":extra,"minutes":minutes,"complete":complete,"reviewed":complete,"quantity_source":financial["quantity_source"],
             "estimated":estimated,"known_margin_cents":provisional,"profit_cents":provisional if complete else None,
             "days_to_sale":round((when-max(published)).total_seconds()/86400,1) if published else None})
@@ -656,15 +656,16 @@ def _financial_report(session,ws,start,end):
             if e["scope"]=="acquisition" and expense.subject_id in linked_purchases:
                 overlapping_acquisitions.append({"id":str(expense.id),"item_id":str(expense.subject_id),"amount_cents":e["amount_cents"],"currency":e["currency"]})
                 continue
-            cash.append({"date":e["date"],"currency":e["currency"],"kind":e["scope"],"title":e["note"] or e["category"],"amount_cents":-e["amount_cents"]})
+            cash.append({"date":e["date"],"currency":e["currency"],"kind":e["scope"],"title":e["note"] or e["category"],"amount_cents":-e["amount_cents"],"date_source":"expense"})
     capital=defaultdict(lambda:{"known_cents":0,"unknown_items":0,"estimated_cents":0,"items":0})
     for i in items.values():
         if i.status!="active" or i.quantity<=0:continue
         c=capital[i.currency or "EUR"];c["items"]+=1
-        cost,source=effective_item_cost(i,i.workspace.settings);extra,_=_unit_extras(i,by_item[i.id])
-        if cost is None or extra is None:c["unknown_items"]+=1
-        elif source and source.startswith("default"):c["estimated_cents"]+=(cost+extra)*i.quantity
-        else:c["known_cents"]+=(cost+extra)*i.quantity
+        econ=stock_economics(i,by_item[i.id],quantity=i.quantity)
+        amount=econ["actual_investment_cents"]
+        if amount is None:c["unknown_items"]+=1
+        elif econ["estimated"] or not is_physical(i):c["estimated_cents"]+=amount
+        else:c["known_cents"]+=amount
     months=defaultdict(lambda:{"in_cents":0,"out_cents":0,"sourcing_cents":0})
     for entry in cash:
         key=(entry["date"][:7],entry["currency"]);m=months[key];amount=entry["amount_cents"]
@@ -675,6 +676,11 @@ def _financial_report(session,ws,start,end):
         if start.isoformat()[:7]<=key[0]<=end.isoformat()[:7]:months[key]
     month_rows=[{"month":m,"currency":c,**v,"net_cents":v["in_cents"]-v["out_cents"],"budget_cents":budgets.get((m,c))} for (m,c),v in sorted(months.items())]
     totals=group_finance(rows,"currency")
+    currencies={g["currency"] for g in totals}
+    overhead_currencies={r.currency for r in expenses if r.scope=="overhead" and start<=r.incurred_on<=end}
+    for currency in sorted(overhead_currencies-currencies):
+        totals.append({"currency":currency,"label":currency,"orders":0,"complete":0,"revenue_cents":0,"profit_cents":0,
+            "profit_per_item_cents":None,"profit_per_hour_cents":None,"median_days_to_sale":None})
     for group in totals:
         overhead=sum(r.data["amount_cents"] for r in expenses if r.data["scope"]=="overhead" and r.data["currency"]==group["currency"] and start.isoformat()<=r.data["date"]<=end.isoformat())
         group["overhead_cents"]=overhead

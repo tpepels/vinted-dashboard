@@ -312,7 +312,8 @@ def build_vinted_analytics(
         else {}
     )
 
-    records = domain_records(session,workspace_id,["expense","source"])
+    records = domain_records(session,workspace_id,["expense","source","restoration"])
+    restoration_by_item={r.subject_id:r.data for r in records if r.kind=="restoration"}
     expenses_by_item = {}
     source_records = [r for r in records if r.kind == "source"]
     sources = [r.data for r in source_records]
@@ -431,7 +432,7 @@ def build_vinted_analytics(
         )
         item = items.get(listing.inventory_item_id)
         category = item.category if item else "general"
-        floor = price_floor(item, listing.currency, expenses_by_item.get(listing.inventory_item_id, []), sources)
+        floor = price_floor(item, listing.currency, expenses_by_item.get(listing.inventory_item_id, []), sources,restoration_by_item.get(listing.inventory_item_id))
         key = comparable_key(category, item.attributes or {}) if item else None
         listing_market = {kind:market.get((key, listing.currency, kind), {}) for kind in ("sold","asking")}
         segment = _segment(

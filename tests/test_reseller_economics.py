@@ -17,3 +17,10 @@ def test_bundles_and_batch_allocation():
     result=bundle_totals([{"quantity":2,"ask_cents":1000,"cost_cents":250}],1500,None,1000,100,300)
     assert result["offer_cents"]==1700 and result["profit_cents"]==930
     assert result["minimum_offer_cents"]==1000
+
+
+def test_bundle_uses_exact_batch_cost_even_when_unit_rounds():
+    rows=[{"ask_cents":100,"cost_cents":33,"total_cost_cents":100,"quantity":3}]
+    result=bundle_totals(rows,0,None,0,0,0)
+    assert result["cost_cents"]==100
+    assert result["profit_cents"]==200

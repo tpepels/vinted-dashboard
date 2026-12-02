@@ -1,7 +1,5 @@
 """Integer-money calculators shared by sourcing, bundles and reporting."""
-from decimal import Decimal, ROUND_CEILING
 from collections import defaultdict
-from datetime import datetime, timezone
 from statistics import median
 
 
@@ -54,16 +52,77 @@ def cost_allocation(entries, units):
     return round(amounts), round(minutes)
 
 
+def effective_ask(item, listings):
+    """Same price and currency policy for inventory and bundles."""
+    default=(item.attributes or {}).get("default_price_cents")
+    if type(default) is int and default>=0:
+        return default,"default"
+    prices=[row.price_cents for row in listings if row.status=="active" and
+            (row.currency or "EUR")== (item.currency or "EUR") and row.price_cents is not None
+            and not ((row.extra or {}).get("dashboard_removed"))]
+    return (min(prices),"marketplace") if prices else (None,None)
+
+
+def stock_economics(item, expenses, restoration=None, source=None, settings=None, quantity=1, price=None, currency=None):
+    """One unit/batch cost model: actual invested capital, expected remaining
+    expenses, expected net margin and minimum selling price. No implicit FX."""
+    from app.book_costs import effective_item_cost
+    currency=currency or item.currency or "EUR"
+    cost,provenance=effective_item_cost(item,settings if settings is not None else getattr(getattr(item,"workspace",None),"settings",{}))
+    estimated=bool(provenance and provenance.startswith(("default","estimated","average")))
+    valid=(item.currency or "EUR")==currency and all(e["currency"]==currency for e in expenses)
+    if not valid or cost is None:
+        return {"acquisition_cents":cost if valid else None,"cost_source":provenance,
+                "estimated":estimated,"actual_investment_cents":None,"expected_profit_cents":None,
+                "minimum_price_cents":None,"additional_cents":None,"repair_cents":None,
+                "minutes":None,"target_price_cents":price}
+    extra,minutes=cost_allocation(expenses,quantity)
+    actual=cost*quantity+extra
+    repair,_=cost_allocation([e for e in expenses if e["category"]=="restoration"],quantity)
+    deal=(source or {}).get("deal") or {}
+    restoration=restoration or {}
+    planned_valid=not deal or deal.get("currency")==currency
+    planned=0
+    if planned_valid:
+        planned_costs={"restoration":max(deal.get("restoration_cents",0),restoration.get("planned_cost_cents") or 0),
+                       "authentication":deal.get("authentication_cents",0),
+                       "packaging":deal.get("packaging_cents",0),
+                       "seller_shipping":deal.get("seller_shipping_cents",0)}
+        for category,budget in planned_costs.items():
+            recorded,_=cost_allocation([e for e in expenses if e["category"]==category],quantity)
+            planned+=max(0,budget*quantity-recorded)
+    has_fee=any(e["category"]=="platform_fee" for e in expenses)
+    # A recorded fixed fee cannot establish the percentage fee for a future sale.
+    rate=deal.get("fee_bps",0) if planned_valid else 0
+    fixed=0 if has_fee else deal.get("fixed_fee_cents",0)*quantity if planned_valid else 0
+    target=deal.get("target_profit_cents",0)*quantity if planned_valid else 0
+    target_roi=deal.get("target_roi_bps",0) if planned_valid else 0
+    expected_cost=actual+planned+fixed
+    target=max(target,ceil_ratio(expected_cost*target_roi,10000))
+    floor=calculate_deal({"purchase_cents":expected_cost+target,"fee_bps":rate})["break_even_cents"]
+    # Price is a total for the selected quantity.
+    expected_profit=price-fee_cents(price,rate)-expected_cost if price is not None and planned_valid else None
+    return {"acquisition_cents":cost*quantity,"cost_source":provenance,"estimated":estimated,
+            "actual_investment_cents":actual,"additional_cents":extra,"repair_cents":repair,"minutes":minutes,
+            "planned_remaining_cents":planned,"expected_profit_cents":expected_profit,
+            "minimum_price_cents":floor if not estimated and planned_valid else None,"target_price_cents":price}
+
+
 def bundle_totals(items, discount_bps, offer_cents, fee_bps, fixed_cents, target_profit_cents):
     known_ask = all(row["ask_cents"] is not None for row in items)
-    known_cost = all(row["cost_cents"] is not None for row in items)
+    totals=[row.get("total_cost_cents",row["cost_cents"]*row["quantity"] if row["cost_cents"] is not None else None) for row in items]
+    known_cost=all(value is not None for value in totals)
     asking = sum(row["ask_cents"] * row["quantity"] for row in items) if known_ask else None
-    cost = sum(row["cost_cents"] * row["quantity"] for row in items) if known_cost else None
+    cost = sum(totals) if known_cost else None
     price = offer_cents if offer_cents is not None else (
         asking - fee_cents(asking, discount_bps) if asking is not None else None)
-    if price is None or cost is None:
+    if cost is None:
         return {"asking_cents": asking, "cost_cents": cost, "offer_cents": price,
                 "profit_cents": None, "minimum_offer_cents": None, "break_even_cents": None}
+    if price is None:
+        return {"asking_cents":asking,"cost_cents":cost,"offer_cents":None,"profit_cents":None,
+                "minimum_offer_cents":calculate_deal({"purchase_cents":cost+target_profit_cents,"fee_bps":fee_bps,"fixed_fee_cents":fixed_cents})["break_even_cents"],
+                "break_even_cents":calculate_deal({"purchase_cents":cost,"fee_bps":fee_bps,"fixed_fee_cents":fixed_cents})["break_even_cents"]}
     result = calculate_deal({"purchase_cents":cost,"sale_cents":price,"fee_bps":fee_bps,
                              "fixed_fee_cents":fixed_cents,"target_profit_cents":target_profit_cents})
     minimum = calculate_deal({"purchase_cents":cost+target_profit_cents,"sale_cents":price,
@@ -92,7 +151,7 @@ def group_finance(rows, key):
 
 
 
-def sale_financial_inputs(sale, item, item_expenses, order_expenses):
+def sale_financial_inputs(sale, item, item_expenses, order_expenses, review=None):
     """One reviewable snapshot. Unknown or estimated quantities never become actuals."""
     import hashlib
     import json
@@ -107,16 +166,20 @@ def sale_financial_inputs(sale, item, item_expenses, order_expenses):
     extra, minutes = cost_allocation(item_expenses, units)
     extra += sum(e["amount_cents"] for e in order_expenses)
     minutes += sum(e.get("minutes", 0) for e in order_expenses)
-    estimated = bool(cost_source and cost_source.startswith(("default", "estimated"))) or quantity_source not in {"manual", "marketplace"}
-    known = sale.total_cents is not None and acquisition is not None and not mismatch and quantity is not None
+    estimated = bool(cost_source and cost_source.startswith(("default", "estimated","average"))) or quantity_source not in {"manual", "marketplace"}
+    review=review or {}
+    revenue=review.get("revenue_cents")
+    if revenue is None:revenue=sale.total_cents
+    known = revenue is not None and acquisition is not None and not mismatch and quantity is not None
     ready = bool(known and not estimated and sale.is_closed and sale_counts_as_sold(sale))
-    details = {"sale_id": str(sale.id), "item_id": str(sale.inventory_item_id), "revenue_cents": sale.total_cents,
+    details = {"sale_id": str(sale.id), "item_id": str(sale.inventory_item_id), "revenue_cents": revenue, "marketplace_amount_cents":sale.total_cents,"settlement_date":review.get("settlement_date"),
                "currency": currency, "units": quantity, "quantity_source": quantity_source,
                "acquisition_cents": acquisition, "cost_source": cost_source, "additional_cents": None if mismatch else extra,
                "minutes": minutes, "estimated": estimated, "ready": ready,
-               "known_margin_cents": sale.total_cents-acquisition-extra if known else None,
+               "known_margin_cents": revenue-acquisition-extra if known else None,
                "status": sale.status, "lifecycle_status": sale.lifecycle_status, "closed": sale.is_closed,
-               "expenses": sorted(json.dumps(e, sort_keys=True) for e in expenses)}
+               "item_expenses":sorted(json.dumps(e, sort_keys=True) for e in item_expenses),
+               "order_expenses":sorted(json.dumps(e,sort_keys=True) for e in order_expenses)}
     fingerprint = hashlib.sha256(json.dumps(details, sort_keys=True).encode()).hexdigest()
     return {**details, "fingerprint": fingerprint}
 

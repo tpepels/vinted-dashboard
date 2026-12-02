@@ -500,26 +500,9 @@ def _serialize_workspace(workspace: models.Workspace) -> dict[str, Any]:
     }
 
 
-def _effective_item_ask(
-    item: models.InventoryItem,
-    listings: list[models.ChannelListing] | None = None,
-) -> tuple[int | None, str | None]:
-    attributes = dict(item.attributes or {})
-    default_price = attributes.get("default_price_cents")
-    if default_price is not None:
-        return int(default_price), "default"
-
-    active_prices = [
-        int(row.price_cents)
-        for row in (listings or [])
-        if row.status == ListingStatus.ACTIVE and row.price_cents is not None
-    ]
-    if not active_prices:
-        return None, None
-    # One physical item can be listed on several channels.  Use the lowest
-    # live asking price as the conservative single-stock valuation rather than
-    # double-counting the same physical item.
-    return min(active_prices), "marketplace"
+def _effective_item_ask(item: models.InventoryItem, listings: list[models.ChannelListing] | None = None):
+    from app.reseller_economics import effective_ask
+    return effective_ask(item,listings or [])
 
 
 def _serialize_item(item: models.InventoryItem, listings: list[models.ChannelListing] | None = None) -> dict[str, Any]:

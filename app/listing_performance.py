@@ -6,7 +6,7 @@ import json
 from datetime import date, timedelta
 from statistics import median
 from collections import defaultdict
-from app.reseller_economics import calculate_deal, cost_allocation
+from app.reseller_economics import stock_economics
 from urllib.parse import urlsplit
 
 
@@ -71,23 +71,10 @@ def recorded_comparables(records, now):
             for key, values in grouped.items() if values}
 
 
-def price_floor(item, listing_currency, expenses, sources):
-    """Recorded unit acquisition and expenses plus the linked sourcing fee/target assumptions."""
-    if item is None or item.cost_cents is None or item.cost_cents < 0 or not item.currency or item.currency != listing_currency:
-        return None
-    if any(e.get("currency") != listing_currency for e in expenses):
-        return None
-    extra, _ = cost_allocation(expenses, 1)
-    source = next((s for s in sources if s.get("inventory_id") == str(item.id)), None)
-    deal = (source or {}).get("deal") or {}
-    if deal and deal.get("currency") != listing_currency:
-        return None
-    # Fixed selling fees are additional; other actual expenses are already included.
-    # Avoid adding the same fee twice if it has been recorded against stock.
-    fixed = 0 if any(e.get("category") == "platform_fee" for e in expenses) else deal.get("fixed_fee_cents", 0)
-    rate = 0 if any(e.get("category") == "platform_fee" for e in expenses) else deal.get("fee_bps", 0)
-    return calculate_deal({"purchase_cents":item.cost_cents + extra + deal.get("target_profit_cents",0),
-                           "fixed_fee_cents":fixed,"fee_bps":rate})["break_even_cents"]
+def price_floor(item, listing_currency, expenses, sources, restoration=None):
+    if item is None:return None
+    source=next((s for s in sources if s.get("inventory_id")==str(item.id)),None)
+    return stock_economics(item,expenses,restoration,source,currency=listing_currency)["minimum_price_cents"]
 
 
 def recommendation(age, latest, baseline, strategy, price, cost, same_currency, now, market=None):
