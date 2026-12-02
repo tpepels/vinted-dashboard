@@ -24,7 +24,7 @@ def _stock():
         session.add(item)
         session.flush()
         record_physical_quantity(session, item, 2)
-        for channel, external in (("vinted", "V-1"), ("biblio", "B-1")):
+        for channel, external in (("vinted", "V-1"), ("ebay", "B-1")):
             session.add(models.ChannelListing(
                 workspace_id=workspace.id, inventory_item_id=item.id,
                 channel=channel, external_id=external, title=item.title,
@@ -45,7 +45,6 @@ def _stock():
         return workspace.id, item.id, sales[0].id, sales[1].id
 
 
-@pytest.mark.skip(reason="Legacy BIBLIO transfer workflow retired; covered by test_biblio_retirement.py")
 def test_refund_of_one_of_two_sales_cancels_another_sales_pending_close():
     workspace_id, item_id, first_id, second_id = _stock()
     with db.session_scope() as session:
@@ -83,14 +82,14 @@ def test_refund_of_one_of_two_sales_cancels_another_sales_pending_close():
         assert session.get(MarketplaceOperation, op_id).status == "cancelled"
         assert session.get(BackgroundJob, job_id).status == "cancelled"
 
-    # Even if an old task gets dispatched, it must not close the BIBLIO book.
+    # Even if an old task gets dispatched, it must not close the eBay book.
     result = execute_action(action_id)
     assert result["already_complete"] is True
     with db.session_scope() as session:
         listing = session.execute(
             select(models.ChannelListing).where(
                 models.ChannelListing.workspace_id == workspace_id,
-                models.ChannelListing.channel == "biblio",
+                models.ChannelListing.channel == "ebay",
             )
         ).scalar_one()
         assert listing.status == ListingStatus.ACTIVE
@@ -112,7 +111,7 @@ def test_worker_checks_authoritative_stock_before_initiating_remote_close(monkey
     def forbidden(*args, **kwargs):
         raise AssertionError("Remote close must not run when stock exists")
 
-    monkeypatch.setattr("app.connectors.hosted.close_biblio_workspace_listing", forbidden)
+    monkeypatch.setattr("app.connectors.hosted.close_ebay_workspace_listing", forbidden)
     result = execute_action(action_id)
     assert result.get("skipped")
     with db.session_scope() as session:
@@ -122,7 +121,6 @@ def test_worker_checks_authoritative_stock_before_initiating_remote_close(monkey
         assert listing.status == ListingStatus.ACTIVE
 
 
-@pytest.mark.skip(reason="Legacy BIBLIO transfer workflow retired; covered by test_biblio_retirement.py")
 def test_completed_close_that_becomes_incorrect_is_flagged_for_manual_reopening(monkeypatch):
     workspace_id, item_id, first_id, second_id = _stock()
     with db.session_scope() as session:
@@ -133,11 +131,11 @@ def test_completed_close_that_becomes_incorrect_is_flagged_for_manual_reopening(
         action_id = created[0].id
 
     monkeypatch.setattr(
-        "app.connectors.hosted.close_biblio_workspace_listing",
-        lambda *_args: {"remote": "delete_uploaded", "inventory_signature": "delete-signature"},
+        "app.connectors.hosted.close_ebay_workspace_listing",
+        lambda *_args: {"remote": "ended", "inventory_signature": "delete-signature"},
     )
     outcome = execute_action(action_id)
-    assert outcome["remote"] == "delete_uploaded"
+    assert outcome["remote"] == "ended"
     with db.session_scope() as session:
         first = session.get(models.Sale, first_id)
         item = session.get(models.InventoryItem, item_id)
@@ -149,5 +147,5 @@ def test_completed_close_that_becomes_incorrect_is_flagged_for_manual_reopening(
         assert action.detail["needs_reopen"] is True
         assert item.quantity == 1
         listing = session.get(models.ChannelListing, action.channel_listing_id)
-        assert listing.status == ListingStatus.SOLD
+        assert listing.status == ListingStatus.ENDED
         # Returning stock locally is not proof the remote listing was reopened.

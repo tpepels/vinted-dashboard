@@ -26,7 +26,7 @@ def queue(workspace_id, channel="ebay", operation_type="sync", target="all", **k
     with db.session_scope() as session:
         op, created = queue_operation(
             session, workspace_id, channel, operation_type, target,
-            job_type=("biblio_sync" if channel == "biblio" else f"{channel}_sync"),
+            job_type=f"{channel}_sync",
             **kwargs,
         )
         return op.id, op.job_id, created
@@ -66,38 +66,6 @@ def test_successful_import_is_not_claimed_as_verified_remote_publication():
     assert created and next_id != op_id
 
 
-def test_biblio_upload_transport_needs_manual_remote_verification():
-    ws = workspace()
-    op_id, job_id, _ = queue(
-        ws, channel="biblio", operation_type="sync",
-        payload={"full_sync": True},
-    )
-    assert begin_operation(op_id, job_id)
-    complete_operation(op_id, {"inventory_uploaded": 5, "photos_uploaded": 4})
-    with db.session_scope() as session:
-        result = serialize(session.get(MarketplaceOperation, op_id))
-        assert result["status"] == "needs_verification"
-        assert result["verification"] == "manual_required"
-        assert result["result"]["photos_uploaded"] == 4
-        assert not result["can_retry"]
-
-
-def test_incomplete_biblio_photo_batch_requires_attention():
-    ws = workspace()
-    operation_id, job_id, _ = queue(ws, channel="biblio", operation_type="photos", target="book-1")
-    assert begin_operation(operation_id, job_id)
-    complete_operation(operation_id, {
-        "photos_total": 5, "photos_uploaded": 4,
-        "photo_errors": ["one photo was unavailable"],
-    })
-    with db.session_scope() as session:
-        record = session.get(MarketplaceOperation, operation_id)
-        assert record.status == "attention"
-        assert record.verification == "manual_required"
-        assert record.result["photos_missing_or_failed"] == 1
-        assert "missing or failed photo" in record.last_error
-
-
 def test_retries_are_bounded_to_safe_operations_and_do_not_clone_history():
     ws = workspace()
     op_id, job_id, _ = queue(ws)
@@ -111,7 +79,7 @@ def test_retries_are_bounded_to_safe_operations_and_do_not_clone_history():
         rows = session.execute(select(MarketplaceOperation)).scalars().all()
         assert len(rows) == 1
         assert len(session.execute(select(BackgroundJob)).scalars().all()) == 2
-    op2, job2, _ = queue(ws, channel="biblio", operation_type="close", target="listing-12")
+    op2, job2, _ = queue(ws, channel="ebay", operation_type="close", target="listing-12")
     assert begin_operation(op2, job2)
     fail_operation(op2, "socket closed after upload")
     with db.session_scope() as session:
@@ -120,26 +88,6 @@ def test_retries_are_bounded_to_safe_operations_and_do_not_clone_history():
         assert not serialize(op)["can_retry"]
         with pytest.raises(ValueError, match="cannot be retried"):
             retry_operation(session, ws, op2)
-
-
-def test_delayed_biblio_photo_job_is_promoted_by_manual_request():
-    ws = workspace()
-    original, job_id, _ = queue(
-        ws, channel="biblio", operation_type="photos", target="all",
-        payload={"photos_only": True, "force_photos": False, "automatic_photo_retry": True},
-        delay_seconds=93600,
-    )
-    op_id, new_job, created = queue(
-        ws, channel="biblio", operation_type="photos", target="all",
-        payload={"photos_only": True, "force_photos": True},
-    )
-    assert op_id == original and new_job == job_id and not created
-    with db.session_scope() as session:
-        job = session.get(BackgroundJob, job_id)
-        assert job.payload["force_photos"] is True
-        assert "automatic_photo_retry" not in job.payload
-        assert job.available_at <= datetime.now(timezone.utc) + timedelta(seconds=3)
-        assert len(session.execute(select(BackgroundJob)).scalars().all()) == 1
 
 
 def test_inline_publish_blocks_ambiguous_repeat_after_network_failure():
@@ -210,52 +158,3 @@ def test_scoped_history_and_explicit_retry_api(monkeypatch):
     assert response.status_code == 200, response.text
     assert response.json()["operation"]["status"] == "queued"
 
-
-def test_biblio_activity_identifies_the_linked_book_without_cross_workspace_leak(monkeypatch):
-    monkeypatch.setattr("app.product_api.rate_limiter.check", lambda *args, **kwargs: None)
-    client = TestClient(entry.app)
-    registered = client.post("/api/auth/register", json={
-        "email": "book-activity@example.test",
-        "password": "a-long-test-password",
-        "workspace_name": "Activity Books",
-    })
-    assert registered.status_code == 200, registered.text
-    with db.session_scope() as session:
-        owner = session.execute(select(models.User).where(
-            models.User.email == "book-activity@example.test"
-        )).scalar_one()
-        workspace_id = session.execute(select(models.Membership).where(
-            models.Membership.user_id == owner.id
-        )).scalar_one().workspace_id
-        item = models.InventoryItem(
-            workspace_id=workspace_id, sku="ACTIVITY-BOOK", title="Known Book",
-            category="book", quantity=1, status="active",
-        )
-        session.add(item)
-        session.flush()
-        listing = models.ChannelListing(
-            workspace_id=workspace_id, inventory_item_id=item.id,
-            channel="biblio", external_id="ACTIVITY-BOOK",
-            title="Known Book", quantity=1, status="active",
-        )
-        session.add(listing)
-        session.flush()
-        item_id, listing_id = item.id, listing.id
-    op_id, _, _ = queue(
-        workspace_id, channel="biblio", operation_type="photos",
-        target=str(listing_id), inventory_item_id=item_id,
-        channel_listing_id=listing_id,
-    )
-    response = client.get("/api/app/marketplace-operations?channel=biblio")
-    assert response.status_code == 200, response.text
-    operation = next(row for row in response.json()["operations"] if row["id"] == str(op_id))
-    assert operation["book_title"] == "Known Book"
-    assert operation["book_id"] == "ACTIVITY-BOOK"
-    other = TestClient(entry.app)
-    registered_other = other.post("/api/auth/register", json={
-        "email": "other-book-activity@example.test",
-        "password": "a-long-test-password",
-        "workspace_name": "Other Activity",
-    })
-    assert registered_other.status_code == 200, registered_other.text
-    assert other.get("/api/app/marketplace-operations?channel=biblio").json()["operations"] == []

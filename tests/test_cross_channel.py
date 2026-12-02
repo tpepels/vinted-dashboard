@@ -97,49 +97,6 @@ def _sale(session, workspace_id, item, channel="vinted", status="sold"):
     return row
 
 
-@pytest.mark.skip(reason="Legacy BIBLIO transfer workflow retired; covered by test_biblio_retirement.py")
-def test_sale_queues_other_remote_channels_once_and_marks_physical_stock_sold():
-    workspace_id = _workspace()
-    with db.session_scope() as session:
-        item = models.InventoryItem(
-            workspace_id=workspace_id,
-            sku="MASTER-1",
-            title="One physical copy",
-            category="book",
-            quantity=1,
-            status="active",
-            attributes={},
-        )
-        session.add(item)
-        session.flush()
-        _listing(session, workspace_id, item, "vinted", "V-1", status="sold")
-        ebay = _listing(session, workspace_id, item, "ebay", "E-1")
-        biblio = _listing(session, workspace_id, item, "biblio", "B-1")
-        sale = _sale(session, workspace_id, item)
-
-        created = plan_sale_reconciliation(session, sale)
-        assert {row.channel for row in created} == {"ebay", "biblio"}
-        assert all(row.status == "queued" for row in created)
-        assert item.status == "sold"
-        assert item.quantity == 0
-
-        jobs_count = session.execute(
-            select(func.count(BackgroundJob.id)).where(
-                BackgroundJob.workspace_id == workspace_id,
-                BackgroundJob.job_type == "cross_channel_close",
-            )
-        ).scalar_one()
-        assert jobs_count == 2
-
-        assert plan_sale_reconciliation(session, sale) == []
-        assert session.execute(
-            select(func.count(CrossChannelAction.id)).where(
-                CrossChannelAction.workspace_id == workspace_id
-            )
-        ).scalar_one() == 2
-        assert {ebay.status, biblio.status} == {"active"}
-
-
 def test_vinted_cross_channel_close_is_manual_and_never_queued():
     workspace_id = _workspace()
     with db.session_scope() as session:
@@ -284,132 +241,6 @@ def test_ebay_close_checks_active_inventory_before_enditem(monkeypatch):
     result = hosted.close_ebay_workspace_listing(workspace_id, "123")
     assert result["remote"] == "already_ended"
     assert calls == []
-
-
-@pytest.mark.skip(reason="Legacy BIBLIO transfer workflow retired; covered by test_biblio_retirement.py")
-def test_biblio_close_uploads_only_one_delete_file(monkeypatch):
-    workspace_id = _workspace()
-    with db.session_scope() as session:
-        item = models.InventoryItem(
-            workspace_id=workspace_id,
-            sku="BOOK-1",
-            title="Stoner",
-            category="book",
-            quantity=0,
-            status="sold",
-            attributes={"author": "John Williams", "isbn": "9780099561545"},
-        )
-        session.add(item)
-        session.flush()
-        listing = _listing(session, workspace_id, item, "biblio", "REMOTE-BOOK-1")
-        listing.external_sku = "LOCAL-BOOK-1"
-        listing.price_cents = 1200
-        listing.currency = "EUR"
-        listing.extra = {"author": "John Williams", "description": "Used book"}
-        listing_id = listing.id
-
-    monkeypatch.setattr(
-        hosted,
-        "_workspace_or_env_biblio_values",
-        lambda _workspace_id: {
-            "host": "ftp.biblio.com",
-            "username": "seller",
-            "password": "secret",
-            "directory": "",
-            "filename_prefix": "test",
-            "timeout_seconds": "20",
-        },
-    )
-
-    class FakeFTP:
-        def __init__(self, *args, **kwargs): pass
-        uploads = {}
-
-        def connect(self, host, timeout=20):
-            assert host == "ftp.biblio.com"
-
-        def auth(self):
-            return None
-
-        def login(self, username, password):
-            assert (username, password) == ("seller", "secret")
-
-        def prot_p(self):
-            return None
-
-        def set_pasv(self, enabled):
-            assert enabled is True
-
-        def cwd(self, _directory):
-            raise AssertionError("no directory expected")
-
-        def storbinary(self, command, stream):
-            self.uploads[command] = stream.read()
-
-        def quit(self):
-            return None
-
-        def close(self):
-            return None
-
-    monkeypatch.setattr(hosted.ftplib, "FTP_TLS", FakeFTP)
-    result = hosted.close_biblio_workspace_listing(workspace_id, listing_id)
-    assert result["remote"] == "delete_uploaded"
-    assert len(FakeFTP.uploads) == 1
-    command, payload = next(iter(FakeFTP.uploads.items()))
-    assert command.startswith("STOR test-")
-    assert command.endswith("-deletes.txt")
-    text = payload.decode("utf-8")
-    assert "REMOTE-BOOK-1" in text
-    assert "LOCAL-BOOK-1" not in text
-    assert "	sold	" in text
-    assert result["external_id"] == "REMOTE-BOOK-1"
-    assert result["inventory_signature"]
-
-
-def test_biblio_close_refuses_delete_while_master_stock_remains(monkeypatch):
-    workspace_id = _workspace()
-    with db.session_scope() as session:
-        item = models.InventoryItem(
-            workspace_id=workspace_id,
-            sku="BOOK-SAFE",
-            title="Still available",
-            category="book",
-            quantity=1,
-            status="active",
-            attributes={"author": "Author"},
-        )
-        session.add(item)
-        session.flush()
-        listing = _listing(session, workspace_id, item, "biblio", "REMOTE-SAFE")
-        listing.price_cents = 1000
-        listing.currency = "EUR"
-        listing.extra = {"author": "Author", "description": "Description"}
-        listing_id = listing.id
-
-    monkeypatch.setattr(
-        hosted,
-        "_workspace_or_env_biblio_values",
-        lambda _workspace_id: {
-            "host": "ftp.biblio.com",
-            "username": "seller",
-            "password": "secret",
-            "directory": "",
-            "filename_prefix": "test",
-            "timeout_seconds": "20",
-        },
-    )
-    monkeypatch.setattr(
-        hosted.ftplib,
-        "FTP",
-        lambda: (_ for _ in ()).throw(AssertionError("FTP must not open")),
-    )
-
-    try:
-        hosted.close_biblio_workspace_listing(workspace_id, listing_id)
-        assert False, "expected sold-out safety guard"
-    except RuntimeError as exc:
-        assert "not sold out" in str(exc)
 
 
 def test_vinted_snapshot_exact_item_id_links_sale_and_queues_other_channel_close():
@@ -718,59 +549,11 @@ def test_auto_link_does_not_reuse_item_already_consumed_by_another_sale():
 
 
 
-@pytest.mark.skip(reason="Legacy BIBLIO transfer workflow retired; covered by test_biblio_retirement.py")
-def test_biblio_cross_channel_completion_commits_sold_state_and_signature_together(monkeypatch):
-    workspace_id = _workspace()
-    with db.session_scope() as session:
-        item = models.InventoryItem(
-            workspace_id=workspace_id,
-            sku="MASTER-SOLD",
-            title="Sold Book",
-            category="book",
-            quantity=1,
-            status="active",
-            attributes={},
-        )
-        session.add(item)
-        session.flush()
-        _listing(session, workspace_id, item, "vinted", "V-SOLD", status="sold")
-        biblio = _listing(session, workspace_id, item, "biblio", "REMOTE-SOLD")
-        sale = _sale(session, workspace_id, item)
-        created = plan_sale_reconciliation(session, sale)
-        action = next(row for row in created if row.channel == "biblio")
-        action_id = action.id
-        listing_id = biblio.id
-
-    monkeypatch.setattr(
-        hosted,
-        "close_biblio_workspace_listing",
-        lambda workspace_id, listing_id: {
-            "remote": "delete_uploaded",
-            "external_id": "REMOTE-SOLD",
-            "deletes_filename": "delete.txt",
-            "inventory_signature": "sold-signature",
-        },
-    )
-
-    result = execute_action(action_id)
-    assert result["remote"] == "delete_uploaded"
-
-    with db.session_scope() as session:
-        listing = session.get(models.ChannelListing, listing_id)
-        action = session.get(CrossChannelAction, action_id)
-        assert listing.status == "sold"
-        assert listing.quantity == 0
-        assert listing.extra["inventory_sync_signature"] == "sold-signature"
-        assert listing.extra["inventory_synced_at"]
-        assert listing.extra["publish_state"] == "ftp_uploaded"
-        assert action.status == "success"
-
-
 def test_delayed_jobs_are_not_claimable_before_available_time():
     workspace_id = _workspace()
     job_id = jobs.enqueue(
-        "biblio_sync",
-        {"photos_only": True},
+        "ebay_sync",
+        {},
         workspace_id,
         delay_seconds=60,
     )

@@ -32,9 +32,6 @@ def test_marketplace_claims_reflect_code_boundaries():
     assert by_channel[Channel.EBAY]["read_orders"]["status"] == "missing"
     assert Capability.FETCH_ORDERS not in CONNECTORS[Channel.EBAY].capabilities
     assert by_channel[Channel.EBAY]["close"]["status"] == "implemented"
-    assert by_channel[Channel.BIBLIO]["photos"]["status"] == "partial"
-    assert by_channel[Channel.BIBLIO]["verify"]["status"] == "partial"
-    assert by_channel[Channel.BIBLIO]["read_orders"]["status"] == "blocked"
     assert by_channel[Channel.DEPOP]["connect"]["status"] == "blocked"
     assert by_channel[Channel.WOOCOMMERCE]["publish"]["status"] == "implemented"
     assert by_channel[Channel.WOOCOMMERCE]["update"]["status"] == "partial"
@@ -68,7 +65,7 @@ def test_development_endpoint_reports_workspace_only_and_provisional_relations()
         session.flush()
         session.add(models.ChannelListing(
             workspace_id=workspace,
-            channel="biblio",
+            channel="ebay",
             inventory_item_id=placeholder.id,
             external_id="BOOK-PHOTO-1",
             title="External source",
@@ -78,7 +75,7 @@ def test_development_endpoint_reports_workspace_only_and_provisional_relations()
         ))
         session.add(models.ChannelListing(
             workspace_id=workspace,
-            channel="biblio",
+            channel="ebay",
             inventory_item_id=None,
             external_id="BOOK-UNLINKED-2",
             title="Unlinked source",
@@ -88,7 +85,7 @@ def test_development_endpoint_reports_workspace_only_and_provisional_relations()
         ))
         session.add(models.Sale(
             workspace_id=workspace,
-            channel="biblio",
+            channel="ebay",
             direction="sell",
             external_order_id="ORDER-1",
             title="External source",
@@ -101,19 +98,19 @@ def test_development_endpoint_reports_workspace_only_and_provisional_relations()
     result = first.get("/api/app/connectors/development")
     assert result.status_code == 200, result.text
     body = result.json()
-    biblio = next(row for row in body["channels"] if row["channel"] == Channel.BIBLIO)
-    assert biblio["runtime"]["listing_count"] == 2
-    assert biblio["runtime"]["master_references"] == 1
-    assert biblio["runtime"]["unlinked_listings"] == 1
-    assert biblio["runtime"]["import_placeholders"] == 1
-    assert biblio["runtime"]["seller_sales"] == 1
-    assert biblio["runtime"]["sales_unlinked_to_master"] == 1
-    assert biblio["runtime"]["last_successful_sync_at"] is None
+    ebay = next(row for row in body["channels"] if row["channel"] == Channel.EBAY)
+    assert ebay["runtime"]["listing_count"] == 2
+    assert ebay["runtime"]["master_references"] == 1
+    assert ebay["runtime"]["unlinked_listings"] == 1
+    assert ebay["runtime"]["import_placeholders"] == 1
+    assert ebay["runtime"]["seller_sales"] == 1
+    assert ebay["runtime"]["sales_unlinked_to_master"] == 1
+    assert ebay["runtime"]["last_successful_sync_at"] is None
 
     second = _registered("market-audit-two@example.test")
     response = second.get("/api/app/connectors/development")
     assert response.status_code == 200, response.text
-    other = next(row for row in response.json()["channels"] if row["channel"] == Channel.BIBLIO)
+    other = next(row for row in response.json()["channels"] if row["channel"] == Channel.EBAY)
     assert other["runtime"]["listing_count"] == 0
     assert other["runtime"]["import_placeholders"] == 0
     assert other["runtime"]["seller_sales"] == 0

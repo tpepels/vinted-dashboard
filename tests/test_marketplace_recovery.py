@@ -18,7 +18,7 @@ def new_workspace():
 
 
 def failed_job(ws, channel, kind, target="all", payload=None, job_type=None):
-    job_type = job_type or ("biblio_sync" if channel == "biblio" else f"{channel}_sync")
+    job_type = job_type or f"{channel}_sync"
     with db.session_scope() as session:
         op, created = queue_operation(
             session, ws, channel, kind, target,
@@ -27,7 +27,7 @@ def failed_job(ws, channel, kind, target="all", payload=None, job_type=None):
         assert created
         operation_id, job_id = op.id, op.job_id
     assert begin_operation(operation_id, job_id)
-    fail_operation(operation_id, "FTP transfer might have been accepted")
+    fail_operation(operation_id, "Remote write might have been accepted")
     return operation_id
 
 
@@ -37,9 +37,6 @@ def inspect(ws, op_id):
 
 
 @pytest.mark.parametrize("channel,kind,target,payload,expected", [
-    ("biblio", "sync", "all", {}, "biblio_compare"),
-    ("biblio", "photos", "book-7", {"photos_only":True,"force_photos":True}, "biblio_photos"),
-    ("biblio", "photos", "book-8", {"photos_only":True, "failed_photos_only":True}, "biblio_photos"),
     ("shopify", "photos", "variant-1", {}, "manual_review"),
     ("woocommerce", "update", "product-1", {}, "manual_review"),
 ])
@@ -102,10 +99,10 @@ def test_uncertain_published_write_requires_remote_review_not_repeat():
 
 def test_successful_unverified_transfer_still_has_explicit_review_step():
     ws = new_workspace()
-    op_id = failed_job(ws, "biblio", "photos", target="book-11")
+    op_id = failed_job(ws, "shopify", "photos", target="book-11")
     with db.session_scope() as session:
         op = session.get(MarketplaceOperation, op_id)
         op.status = "needs_verification"
     result = inspect(ws, op_id)
     assert result["can_retry"] is False
-    assert result["next_step"]["kind"] == "biblio_photos"
+    assert result["next_step"]["kind"] == "manual_review"

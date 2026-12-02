@@ -180,7 +180,7 @@ def test_multi_unit_physical_stock_sale_is_once_per_order_and_closes_only_at_zer
     with db.session_scope() as session:
         item = _physical(session, workspace, quantity=3)
         source = _listing(session, workspace, item, "vinted", "V-1")
-        other = _listing(session, workspace, item, "biblio", "B-1")
+        other = _listing(session, workspace, item, "ebay", "B-1")
         sale = models.Sale(
             workspace_id=workspace, inventory_item_id=item.id, channel="vinted",
             external_order_id="sale-first", direction="sell", status="sold",
