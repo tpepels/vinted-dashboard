@@ -2430,3 +2430,16 @@ main > header .eyebrow{color:#436e65}
 #connector-detail .bridge-update-auto.hidden,#connector-detail .bridge-update-setup.hidden{display:none}
 
 .vestiaire-photos{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}.vestiaire-photos img{width:80px;height:80px;object-fit:contain;background:#f2f4f3;border-radius:4px}.vestiaire-photos p{flex-basis:100%}#vestiaire-review{display:grid;gap:12px}#vestiaire-review.hidden{display:none}
+
+/* Category-aware tables retain the existing responsive and resize behaviour. */
+.category-table-settings{margin:0 0 12px;padding:12px}
+.category-table-settings summary{cursor:pointer;font-weight:600}
+.category-view-toolbar{margin:12px 0;flex-wrap:wrap}
+.category-column-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:6px;margin:12px 0}
+.category-column-option{display:flex;align-items:center;gap:4px;min-width:0}
+.category-column-option label{display:flex;flex-direction:row;align-items:center;gap:8px;flex:1;min-width:0}
+.category-column-option .btn{min-width:32px;padding:4px 8px}
+.stock-field-edit{font:inherit;color:inherit;text-align:left;background:transparent;border:0;border-bottom:1px dashed currentColor;cursor:pointer;max-width:100%;overflow-wrap:anywhere;padding:2px 0}
+.stock-inline-editor{display:flex;flex-wrap:wrap;gap:4px}
+.stock-inline-editor input{min-width:0;width:100%}
+.stock-inline-editor .btn{padding:4px 6px}

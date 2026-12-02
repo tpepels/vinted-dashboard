@@ -25,6 +25,7 @@ from sqlalchemy import and_, func, select, update
 from sqlalchemy.orm import aliased, defer
 
 from app import billing, db, jobs, listing_assistant, models, publishing, stock_intake, store_stock_audit
+from app.category_fields import edit_attribute, public_table_attributes
 from app.biblio_pause import biblio_paused_until, set_biblio_pause
 from app.stock_relations import record_physical_quantity, confirm_physical_relation, is_physical, is_provisional
 from app.diagnostics import build_bundle, recent_logs, redact_text
@@ -234,6 +235,11 @@ class InventoryPatchRequest(BaseModel):
     notes: str | None = None
     status: str | None = None
     attributes: dict[str, Any] | None = None
+
+
+class InventoryFieldRequest(BaseModel):
+    field: str = Field(min_length=1, max_length=64)
+    value: str | None = Field(default=None, max_length=500)
 
 
 class ContentFieldsRequest(BaseModel):
@@ -963,6 +969,7 @@ def listings(
                     if listing.inventory_item_id
                     else None
                 ),
+                "table_attributes": public_table_attributes(linked_attrs),
                 "biblio_publishable": (
                     publishing.is_biblio_book_candidate(
                         item_by_id[listing.inventory_item_id],
@@ -1107,7 +1114,14 @@ def vinted_favourites(context: RequestContext = Depends(require_context)):
             models.ChannelAccount.workspace_id == context.workspace.id,
             models.ChannelAccount.channel == Channel.VINTED,
         ).limit(1)).scalar_one_or_none()
+        from app.workspace_ingest import classify_vinted_category
         result = [favourite_exports.serialize_favourite(row) for row in rows]
+        for row in result:
+            metadata = row.get("metadata") or {}
+            row["inventory_category"] = (
+                classify_vinted_category(metadata.get("category"))
+                or (ItemCategory.BOOK if metadata.get("isbn") or metadata.get("author") else None)
+            )
         sync = dict((account.config or {}).get("favourites_sync") or {}) if account else {}
     return {"favourites": result, "count": len(result), "sync": sync}
 
@@ -1428,6 +1442,8 @@ def create_inventory_item(
         raise HTTPException(status_code=400, detail="SKU and title are required")
     if payload.quantity < 0:
         raise HTTPException(status_code=400, detail="Quantity cannot be negative")
+    if payload.category not in KNOWN_ITEM_CATEGORIES:
+        raise HTTPException(status_code=400, detail="Unknown item category")
     with db.session_scope() as session:
         exists = session.execute(
             select(models.InventoryItem.id).where(
@@ -1449,7 +1465,7 @@ def create_inventory_item(
             location=payload.location,
             notes=payload.notes,
             status=ItemStatus.ACTIVE if payload.quantity > 0 else ItemStatus.ARCHIVED,
-            attributes=payload.attributes,
+            attributes={**payload.attributes, "category_user_selected": True},
         )
         session.add(item)
         session.flush()
@@ -1504,9 +1520,12 @@ def bulk_update_inventory(
             for field in ("category", "condition", "cost_cents", "currency", "location", "status"):
                 if field in values:
                     setattr(item, field, values[field])
-            if "default_price_cents" in values:
+            if "default_price_cents" in values or "category" in values:
                 attributes = dict(item.attributes or {})
-                attributes["default_price_cents"] = values["default_price_cents"]
+                if "default_price_cents" in values:
+                    attributes["default_price_cents"] = values["default_price_cents"]
+                if "category" in values:
+                    attributes["category_user_selected"] = True
                 item.attributes = attributes
         session.flush()
     return {"ok": True, "updated": len(items)}
@@ -1576,17 +1595,21 @@ def update_inventory_item(
         values = payload.model_dump(exclude_unset=True)
         if "quantity" in values and values["quantity"] is not None and values["quantity"] < 0:
             raise HTTPException(status_code=400, detail="Quantity cannot be negative")
+        if "category" in values and values["category"] not in KNOWN_ITEM_CATEGORIES:
+            raise HTTPException(status_code=400, detail="Unknown item category")
         if "attributes" in values and values["attributes"] is not None:
             # Internal stock relation provenance is not client-editable.
             protected = {"stock_authority", "stock_base_quantity", "relationship_confirmed_at",
                          "connector_import_placeholder", "connector_import_channel",
-                         "connector_import_external_id", "connector_import_sku"}
+                         "connector_import_external_id", "connector_import_sku", "category_user_selected"}
             values["attributes"] = {
                 **{k: v for k, v in dict(item.attributes or {}).items() if k in protected},
                 **{k: v for k, v in dict(values["attributes"]).items() if k not in protected},
             }
         for key, value in values.items():
             setattr(item, key, value)
+        if "category" in values:
+            item.attributes = {**(item.attributes or {}), "category_user_selected": True}
         if "cost_cents" in values:
             attributes = dict(item.attributes or {})
             # Editing a purchase cost is an explicit exception, never an
@@ -1609,6 +1632,37 @@ def update_inventory_item(
         ).scalars().all()
         result = _serialize_item(item, listings)
     return {"ok": True, "item": result}
+
+
+@router.patch("/api/app/inventory/{item_id}/field")
+def update_inventory_field(
+    item_id: uuid.UUID,
+    payload: InventoryFieldRequest,
+    context: RequestContext = Depends(require_write_context),
+):
+    with db.session_scope() as session:
+        item = session.execute(
+            select(models.InventoryItem).where(
+                models.InventoryItem.id == item_id,
+                models.InventoryItem.workspace_id == context.workspace.id,
+            ).with_for_update()
+        ).scalar_one_or_none()
+        if item is None:
+            raise HTTPException(status_code=404, detail="Inventory item not found")
+        try:
+            if payload.field in {"condition", "location"}:
+                setattr(item, payload.field, (payload.value or "").strip() or None)
+            elif payload.field == "title":
+                title = (payload.value or "").strip()
+                if not title:
+                    raise ValueError("Title cannot be empty")
+                item.title = title
+            else:
+                item.attributes = edit_attribute(item.attributes, payload.field, payload.value)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        session.flush()
+    return {"ok": True}
 
 
 def _cross_list_destination_status(

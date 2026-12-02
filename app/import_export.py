@@ -266,10 +266,12 @@ def _category(
     raw = str(value or "").strip().lower()
     if raw in KNOWN_ITEM_CATEGORIES:
         return raw
+    if raw in {"bags", "handbag", "handbags", "designer bags"}:
+        return ItemCategory.BAG
     if any(mapped.get(key) for key in ("isbn", "author", "publisher", "binding")):
         return ItemCategory.BOOK
     if any(mapped.get(key) for key in ("brand", "size", "colour", "material")):
-        return ItemCategory.CLOTHING
+        return ItemCategory.BAG if default_category == ItemCategory.BAG else ItemCategory.CLOTHING
     return (
         default_category
         if default_category in KNOWN_ITEM_CATEGORIES

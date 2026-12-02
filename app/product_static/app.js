@@ -424,7 +424,8 @@ function tableResizeKey(table) {
   if (index < 0) return null;
   // Discard the old equal-width favourites layout, including saved overrides.
   const schema = scope.id === "favourites-table" ? "v3" : "v1";
-  return "reseller:table-widths:" + schema + ":" + scope.id + ":" + index;
+  return "reseller:table-widths:" + schema + ":" + scope.id + ":" + index
+    + (table.dataset?.layoutKey ? ":" + table.dataset.layoutKey : "");
 }
 
 function tableStoredWidths(key, labels) {
@@ -490,6 +491,17 @@ const STABLE_TABLE_WIDTHS = {
 function stableTableWidths(table, labels) {
   const root = table.closest(".table-wrap");
   const widths = STABLE_TABLE_WIDTHS[root?.id];
+  if (table.dataset?.layoutKey && widths) {
+    const headers = Array.from(table.tHead?.rows[0]?.cells || []);
+    let saved = null;
+    try { saved = JSON.parse(table.dataset.viewWidths || "null"); } catch (_) {}
+    return headers.map((header, i) => {
+      const explicit = saved?.[header.dataset.columnKey];
+      if (Number.isInteger(explicit) && explicit >= TABLE_MIN_COLUMN_WIDTH && explicit <= TABLE_MAX_COLUMN_WIDTH) return explicit;
+      const base = header.dataset.baseIndex;
+      return base !== undefined && widths[Number(base)] ? widths[Number(base)] : 145;
+    });
+  }
   return widths?.length === labels.length ? widths.slice() : null;
 }
 
@@ -700,6 +712,7 @@ function replaceStableTable(selector, html, {preserveSelection = false} = {}) {
   const sortIndex = sortHeader
     ? Array.from(sortHeader.parentElement.cells).indexOf(sortHeader) : -1;
   const sortDirection = sortHeader?.dataset.sortDirection || null;
+  const sortKey = sortHeader?.dataset.columnKey || null;
   const selected = preserveSelection
     ? new Set(Array.from(host.querySelectorAll(".inventory-select:checked"))
       .map(input => input.dataset.id)) : null;
@@ -721,7 +734,9 @@ function replaceStableTable(selector, html, {preserveSelection = false} = {}) {
     activateResizableTable(nextTable);
     activateMobileCardTable(nextTable);
   }
-  const nextHeader = nextTable?.tHead?.rows?.[0]?.cells?.[sortIndex];
+  const nextHeader = sortKey
+    ? Array.from(nextTable?.tHead?.rows?.[0]?.cells || []).find(cell => cell.dataset.columnKey === sortKey)
+    : nextTable?.tHead?.rows?.[0]?.cells?.[sortIndex];
   if (sortDirection && nextHeader) {
     // sortTableByHeader toggles the header direction before sorting.
     nextHeader.dataset.sortDirection = sortDirection === "asc" ? "desc" : "asc";
@@ -3314,7 +3329,10 @@ async function inventory() {
   if (sequence !== inventoryRequestSequence) return;
   state.inventoryItems = data.items || [];
   const costFilter = $("#inventory-cost").value;
+  const category = globalThis.CategoryTables?.category("inventory", state.me,
+    () => inventory().catch(error => flash(error.message, true))) || "";
   const visibleItems = state.inventoryItems.filter((item) => {
+    if (category && item.category !== category) return false;
     if (costFilter === "missing") return item.cost_cents == null;
     if (costFilter === "recorded") return item.cost_cents != null;
     return true;
@@ -3357,7 +3375,13 @@ async function inventory() {
       ).join("")
       + "</tbody></table>"
     : '<div class="empty">No inventory yet. Add an item or import a file.</div>';
-  replaceStableTable("#inventory-table", inventoryMarkup, {preserveSelection: true});
+  const configuredInventory = globalThis.CategoryTables?.markup("inventory", inventoryMarkup, visibleItems,
+    {edit: async (id, field, value) => {
+      await api("/api/app/inventory/" + encodeURIComponent(id) + "/field", {method:"PATCH", body:JSON.stringify({field,value})});
+      invalidateListingFeeds();
+      await inventory();
+    }, error: error => flash(error.message, true)}) || inventoryMarkup;
+  replaceStableTable("#inventory-table", configuredInventory, {preserveSelection: true});
 
   document.querySelectorAll(".edit-item").forEach((button) => {
     button.onclick = () => openItemForm(state.inventoryItems.find((item) => item.id === button.dataset.id));
@@ -3584,6 +3608,7 @@ $("#inventory-reset").onclick = () => {
   $("#inventory-q").value = "";
   $("#inventory-status").value = "";
   $("#inventory-cost").value = "";
+  globalThis.CategoryTables?.resetCategory("inventory");
   inventory().catch((error) => flash(error.message, true));
 };
 function resetStockIntakeRuntime() {
@@ -4265,7 +4290,7 @@ function quickRequirements() {
 function updateQuickCategoryFields() {
   const category = $("#quick-category").value;
   $$(".quick-clothing-field").forEach((field) => {
-    field.classList.toggle("hidden", category !== "clothing");
+    field.classList.toggle("hidden", !["clothing", "bag"].includes(category));
   });
   $$(".quick-book-field").forEach((field) => {
     field.classList.toggle("hidden", category !== "book");
@@ -4617,7 +4642,8 @@ $("#cancel-item").onclick = closeItemForm;
 function categoryFields() {
   const category = $("#item-category").value;
   $("#book-fields").classList.toggle("hidden", category !== "book");
-  $("#clothing-fields").classList.toggle("hidden", category !== "clothing");
+  $("#clothing-fields").classList.toggle("hidden", !["clothing", "bag"].includes(category));
+  $("#bag-fields")?.classList.toggle("hidden", category !== "bag");
 }
 
 $("#item-category").onchange = categoryFields;
@@ -4661,8 +4687,9 @@ function openItemForm(item) {
     [
       "barcode", "author", "isbn", "subtitle", "publisher", "edition",
       "binding", "language", "publish_date", "publication_year", "pages",
-      "brand", "size", "colour", "material", "measurements",
-    ].forEach((key) => setFormValue(form, key, item.attributes?.[key]));
+      "brand", "size", "colour", "material", "measurements", "model", "hardware", "serial_number", "authenticity_status",
+    ].forEach((key) => setFormValue(form, key, key === "colour"
+      ? item.attributes?.colour || item.attributes?.color : item.attributes?.[key]));
   } else {
     setFormValue(form, "quantity", 1);
     setFormValue(form, "currency", "EUR");
@@ -4683,7 +4710,7 @@ $("#item-form").onsubmit = async (event) => {
   const attributeKeys = [
     "description", "barcode", "author", "isbn", "subtitle", "publisher", "edition",
     "binding", "language", "publish_date", "publication_year", "pages",
-    "brand", "size", "colour", "material", "measurements",
+    "brand", "size", "colour", "material", "measurements", "model", "hardware", "serial_number", "authenticity_status",
   ];
   attributeKeys.forEach((key) => {
     if (raw[key]) attributes[key] = raw[key];
@@ -5217,7 +5244,9 @@ function renderListings() {
   const maxCents = Number.isFinite(maximum) ? Math.round(maximum * 100) : null;
   const sort = $("#listing-sort").value;
 
+  const category = globalThis.CategoryTables?.category("listing", state.me, renderListings) || "";
   const baseFiltered = rows
+    .filter(row => !category || row.inventory_category === category)
     .filter((row) => !channel || row.channel === channel)
     .filter((row) => !status || String(row.status || "").toLowerCase() === status)
     .filter((row) => !query || (
@@ -5285,7 +5314,8 @@ function renderListings() {
       }).join("")
       + "</tbody></table>"
     : '<div class="empty">No matching listings.</div>';
-  replaceStableTable("#listings-table", listingsMarkup);
+  replaceStableTable("#listings-table",
+    globalThis.CategoryTables?.markup("listing", listingsMarkup, filtered) || listingsMarkup);
   bindCrossListButtons();
 }
 
@@ -5319,7 +5349,9 @@ function filteredVintedFavourites() {
   const query = $("#favourite-search").value.trim().toLowerCase();
   const status = $("#favourite-status").value;
   const sort = $("#favourite-sort").value;
+  const category = globalThis.CategoryTables?.category("favourite", state.me, renderVintedFavourites) || "";
   return (state.vintedFavourites || [])
+    .filter(row => !category || row.inventory_category === category)
     .filter((row) => !status || String(row.status || "").toLowerCase() === status)
     .filter((row) => {
       if (!query) return true;
@@ -5398,7 +5430,8 @@ function renderVintedFavourites() {
     : '<div class="empty">No matching Vinted favourites. Run a Chrome Bridge sync to import them.</div>';
   const host = $("#favourites-table");
   const openDetails = new Set(Array.from(host.querySelectorAll("details[open]"), node => node.closest("[data-favourite-id]")?.dataset.favouriteId));
-  if (replaceStableTable("#favourites-table", markup)) {
+  const configured = globalThis.CategoryTables?.markup("favourite", markup, rows) || markup;
+  if (replaceStableTable("#favourites-table", configured)) {
     host.querySelectorAll("[data-favourite-id]").forEach(row => {
       if (openDetails.has(row.dataset.favouriteId)) row.querySelector("details").open = true;
     });
@@ -5572,6 +5605,7 @@ $("#listing-stat-duplicates").onclick = () => {
 $("#listing-stat-youngest").onclick = () => {
   $("#listing-channel").value = "vinted";
   $("#listing-sort").value = "newest";
+  globalThis.CategoryTables?.resetCategory("listing");
   renderListings();
 };
 
@@ -5615,6 +5649,7 @@ $("#favourite-reset").onclick = () => {
   $("#favourite-search").value = "";
   $("#favourite-status").value = "";
   $("#favourite-sort").value = "recent";
+  globalThis.CategoryTables?.resetCategory("favourite");
   renderVintedFavourites();
 };
 $("#favourites-refresh").onclick = async () => {

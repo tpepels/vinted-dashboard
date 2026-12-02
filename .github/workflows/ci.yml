@@ -60,6 +60,8 @@ jobs:
         if: success() || failure()
       # Retired BIBLIO-only page/evidence fixtures are historical; active connector tests remain below.
       - run: node scripts/test_table_ui.js
+      - run: node --check app/product_static/category_tables.js
+      - run: node scripts/test_category_tables.js
         if: success() || failure()
       - run: node scripts/test_listing_feed_cache.js
         if: success() || failure()

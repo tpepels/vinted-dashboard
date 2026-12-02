@@ -17,6 +17,7 @@ from typing import Any
 from sqlalchemy import select, update
 
 from app import db, models
+from app.category_fields import BAG_TAXONOMY_SEGMENTS
 from app.vinted_favourites import merge_favourite_details
 from app.connectors.workspace_sync import recompute_inventory_item
 from app.stock_relations import create_provisional_item, is_physical
@@ -277,8 +278,12 @@ def classify_vinted_category(value: str | None) -> str | None:
     # most-specific phrase anywhere in the path.
     if len(segments) > 1:
         top = _best_vinted_category_match(segments[0], [segments[0]])
-        if top is not None:
+        if top is not None and top != ItemCategory.CLOTHING:
             return top
+        if top == ItemCategory.CLOTHING:
+            return ItemCategory.BAG if any(s in BAG_TAXONOMY_SEGMENTS for s in segments[1:]) else top
+    if any(s in BAG_TAXONOMY_SEGMENTS for s in segments):
+        return ItemCategory.BAG
     return _best_vinted_category_match(text, segments)
 
 
@@ -295,12 +300,17 @@ def _apply_vinted_metadata(
         return
     if not item.condition and metadata.get("condition"):
         item.condition = metadata["condition"]
-    if item.category == ItemCategory.GENERAL:
-        inferred_category = classify_vinted_category(metadata.get("category"))
+    inferred_category = classify_vinted_category(metadata.get("category"))
+    selected = bool((item.attributes or {}).get("category_user_selected"))
+    if item.category == ItemCategory.GENERAL and not selected:
         if inferred_category:
             item.category = inferred_category
         elif metadata.get("isbn") or metadata.get("author"):
             item.category = ItemCategory.BOOK
+    elif (item.category == ItemCategory.CLOTHING and inferred_category == ItemCategory.BAG
+          and not selected and not is_physical(item)):
+        # Upgrade older provisional Vinted imports only with explicit bag taxonomy.
+        item.category = ItemCategory.BAG
 
     attributes = dict(item.attributes or {})
     generic_keys = ("brand", "size", "color", "material", "description", "isbn", "author", "publisher", "language")
