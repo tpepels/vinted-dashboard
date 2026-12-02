@@ -21,3 +21,5 @@ PR #125; remove this file in the final pre-merge commit. Do not mark a phase com
 
 ## Log
 - Baseline reviewed: 4eb9ba19924d6434d0b669498bf830dd4d460b7b. Implementation begins here. No phase verified yet.
+
+- R0 implementation: canonical prep stage, repair completion guard, fingerprint-bound sale reviews, explicit actual quantity requirement, linked acquisition overlap exclusion with disclosure, session epoch and reseller cache reset. Added regression tests. Unlinked later imports still require explicit purchase reconciliation; full CI pending. R0 remains open.

@@ -818,7 +818,9 @@ function flash(message, error = false) {
   if (message) setTimeout(() => { $("#flash").innerHTML = ""; }, 4500);
 }
 
+let resellerSessionEpoch = 0;
 async function api(url, options = {}) {
+  const epoch = resellerSessionEpoch;
   const headers = Object.assign({}, options.headers || {});
   const method = String(options.method || "GET").toUpperCase();
   const path = (() => {
@@ -843,8 +845,10 @@ async function api(url, options = {}) {
     diagnosticLog("error", "api.network_error", method + " " + path + " · " + (error?.message || error));
     throw error;
   }
+  if (epoch !== resellerSessionEpoch) throw new Error("Session changed");
   const type = response.headers.get("content-type") || "";
   const body = type.includes("application/json") ? await response.json() : await response.text();
+  if (epoch !== resellerSessionEpoch) throw new Error("Session changed");
   const duration = Math.round(performance.now() - started);
   if (!path.startsWith("/api/app/diagnostics/logs")) {
     diagnosticLog(response.ok ? "info" : "error", "api.response", method + " " + path + " · HTTP " + response.status + " · " + duration + "ms");
@@ -900,7 +904,10 @@ async function init() {
     const previousIdentity = state.me?.user?.id + ":" + state.me?.workspace?.id;
     state.me = await api("/api/auth/me");
     if (previousIdentity !== state.me?.user?.id + ":" + state.me?.workspace?.id) {
+      resellerSessionEpoch++;
+      globalThis.ResellerTools?.resetSession();
       clearListingFeeds();
+      analyticsLoadSequence++;
       reviewListingId=null; reviewRows=[]; reviewHistorySequence++;
       sellerWorkflowSequence++; sellerWorkflowData={shipping:[],preparation:[]};
       $("#listing-history-card")?.classList.add("hidden");
@@ -928,6 +935,8 @@ async function init() {
       await selectView(routeFromHash(), {historyMode:"none"});
     }
   } catch {
+    resellerSessionEpoch++;
+    globalThis.ResellerTools?.resetSession();
     clearListingFeeds();
     state.me = null;
     authScreen("login");
@@ -966,6 +975,8 @@ $("#register").onsubmit = async (event) => {
 };
 
 $("#logout").onclick = async () => {
+  resellerSessionEpoch++;
+  globalThis.ResellerTools?.resetSession();
   try { await api("/api/auth/logout", { method: "POST" }); } catch {}
   resetStockIntakeRuntime();
   state.stockWorkspaceKey = null;

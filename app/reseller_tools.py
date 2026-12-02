@@ -23,7 +23,8 @@ from app.auth import RequestContext, require_context, require_write_context
 from app.book_costs import effective_item_cost
 from app.constants import KNOWN_ITEM_CATEGORIES
 from app.product_models import ResellerRecord, SellerWorkflowState
-from app.reseller_economics import calculate_deal, bundle_totals, cost_allocation, group_finance
+from app.reseller_economics import calculate_deal, bundle_totals, cost_allocation, group_finance, sale_financial_inputs, review_matches
+from app.seller_workflows import states_for, preparation_stage, validate_preparation_stage
 from app.sale_costs import sale_acquisition_cost, sale_book_quantity
 from app.stock_policy import sale_counts_as_sold
 from app.stock_relations import record_physical_quantity
@@ -220,6 +221,7 @@ def inventory_financial_fields(session,workspace_id,items,serialized):
     records=_records(session,workspace_id,["expense","restoration"])
     by_item,_=_expense_map([r for r in records if r.kind=="expense"])
     restorations={r.subject_id:r.data for r in records if r.kind=="restoration"}
+    stages=states_for(session,workspace_id)
     for item,row in zip(items,serialized):
         if item.category!="bag":continue
         restoration=restorations.get(item.id,{})
@@ -233,7 +235,7 @@ def inventory_financial_fields(session,workspace_id,items,serialized):
         additional=extras if extras is not None else None
         if additional is not None and planned is not None:
             additional=max(0,additional-repair)+max(repair,planned)
-        row["reseller_fields"]={"restoration_stage":restoration.get("stage"),"repair_cost_cents":actual,
+        row["reseller_fields"]={"restoration_stage":preparation_stage(stages,item.id),"repair_cost_cents":actual,
             "target_price_cents":target,"expected_profit_cents":target-cost-additional if target is not None and cost is not None and additional is not None else None}
 
 
@@ -405,6 +407,8 @@ def item_tools(item_id: uuid.UUID,context: RequestContext = Depends(require_cont
         item_expenses=[e for e in expenses if e["scope"]=="item"]
         extras,minutes=_unit_extras(item,item_expenses)
         restore=next((_serialize(row) for row in rows if row.kind=="restoration"),None)
+        if item.category=="bag":
+            restore={**(restore or {}),"stage":preparation_stage(states_for(session,context.workspace.id),item.id)}
         cost,_=effective_item_cost(item,item.workspace.settings)
         return {"item":{"id":str(item.id),"title":item.title,"sku":item.sku,"category":item.category,
             "currency":item.currency or "EUR","cost_cents":cost,"quantity":item.quantity,"attributes":item.attributes},
@@ -419,14 +423,18 @@ def save_restoration(item_id:uuid.UUID,payload:RestorationInput,context:RequestC
         _lock(session,ws)
         item=_owned(session,models.InventoryItem,item_id,ws)
         if item.category!="bag": raise HTTPException(422,"Restoration is available for bags")
-        row=_save(session,ws,"restoration",payload.model_dump(mode="json"),subject=item.id,key=str(item.id))
+        try:
+            validate_preparation_stage(payload.stage,[t.model_dump() for t in payload.tasks])
+        except ValueError as exc:
+            raise HTTPException(422,str(exc)) from exc
+        row=_save(session,ws,"restoration",payload.model_dump(mode="json",exclude={"stage"}),subject=item.id,key=str(item.id))
         state=session.get(SellerWorkflowState,(ws,"prep:"+str(item.id)))
         if state is None:
             state=SellerWorkflowState(workspace_id=ws,task_key="prep:"+str(item.id),data={})
             session.add(state)
         state.data={**(state.data or {}),"stage":payload.stage}
         state.updated_at=_now()
-        return _serialize(row)
+        return {**_serialize(row),"stage":payload.stage}
 
 
 @router.post("/items/{item_id}/photos")
@@ -496,6 +504,12 @@ def save_expense(payload:ExpenseInput,record_id:uuid.UUID|None=None,context:Requ
         return _serialize(row)
 
 
+def _sale_snapshot(session, workspace_id, sale, item):
+    expenses=_records(session,workspace_id,["expense"])
+    by_item,by_sale=_expense_map(expenses)
+    return sale_financial_inputs(sale,item,by_item[sale.inventory_item_id],by_sale[sale.id])
+
+
 @router.get("/sales/{sale_id}")
 def sale_tools(sale_id:uuid.UUID,context:RequestContext=Depends(require_context)):
     with db.session_scope() as session:
@@ -504,11 +518,13 @@ def sale_tools(sale_id:uuid.UUID,context:RequestContext=Depends(require_context)
         item=session.get(models.InventoryItem,sale.inventory_item_id) if sale.inventory_item_id else None
         if item and item.workspace_id!=context.workspace.id:item=None
         records=_records(session,context.workspace.id,["expense","sale_review"],sale.id)
-        cost,source=sale_acquisition_cost(sale,item)
+        financial=_sale_snapshot(session,context.workspace.id,sale,item)
+        review=next((r.data for r in records if r.kind=="sale_review"),{})
+        cost,source=financial["acquisition_cents"],financial["cost_source"]
         return {"sale":{"id":str(sale.id),"title":sale.title or sale.external_order_id,"currency":sale.currency or "EUR",
                         "amount_cents":sale.total_cents,"acquisition_cents":cost,"cost_source":source},
                 "expenses":[_serialize(r) for r in records if r.kind=="expense" and r.data["scope"]=="sale"],
-                "reviewed":next((r.data["complete"] for r in records if r.kind=="sale_review"),False)}
+                "financial":financial,"reviewed":review_matches(review,financial)}
 
 
 @router.get("/subjects")
@@ -527,7 +543,13 @@ def save_sale_review(sale_id:uuid.UUID,payload:ReviewInput,context:RequestContex
         ws=context.workspace.id;_lock(session,ws)
         sale=_owned(session,models.Sale,sale_id,ws)
         if sale.direction!="sell":raise HTTPException(422,"Select a seller order")
-        return _serialize(_save(session,ws,"sale_review",payload.model_dump(),subject=sale_id,key=str(sale_id)))
+        item=session.get(models.InventoryItem,sale.inventory_item_id) if sale.inventory_item_id else None
+        if item and item.workspace_id!=ws:item=None
+        financial=_sale_snapshot(session,ws,sale,item)
+        if payload.complete and not financial["ready"]:
+            raise HTTPException(422,"Confirm order quantity, actual acquisition cost and completed sale before reviewing")
+        data={"complete":payload.complete,"fingerprint":financial["fingerprint"] if payload.complete else None}
+        return _serialize(_save(session,ws,"sale_review",data,subject=sale_id,key=str(sale_id)))
 
 
 @router.post("/budgets")
@@ -593,13 +615,15 @@ def _financial_report(session,ws,start,end):
     records=_records(session,ws,["expense","sale_review","budget","restoration"])
     expenses=[r for r in records if r.kind=="expense"]
     by_item,by_sale=_expense_map(expenses)
-    reviewed={r.subject_id:r.data.get("complete",False) for r in records if r.kind=="sale_review"}
+    reviewed={r.subject_id:r.data for r in records if r.kind=="sale_review"}
     items={i.id:i for i in session.execute(select(models.InventoryItem).where(models.InventoryItem.workspace_id==ws)).scalars()}
     listings=defaultdict(list)
     for l in session.execute(select(models.ChannelListing).where(models.ChannelListing.workspace_id==ws)).scalars():
         if l.inventory_item_id:listings[l.inventory_item_id].append(l)
     sales=session.execute(select(models.Sale).where(models.Sale.workspace_id==ws)).scalars().all()
     rows=[];cash=[];unknown_date=0
+    linked_purchases={s.inventory_item_id for s in sales if s.direction=="buy" and s.inventory_item_id and s.is_closed and not any(t in ((s.status or "")+" "+(s.lifecycle_status or "")).lower() for t in ("cancel","refund","fail"))}
+    overlapping_acquisitions=[]
     for sale in sales:
         if not sale.is_closed or any(token in str((sale.status or "")+" "+(sale.lifecycle_status or "")).casefold() for token in ("cancel","refund","fail")):continue
         when=sale.occurred_at
@@ -614,28 +638,26 @@ def _financial_report(session,ws,start,end):
                          "title":sale.title or sale.external_order_id,"amount_cents":sale.total_cents if sale.direction=="sell" else -sale.total_cents})
         if not sale_counts_as_sold(sale):continue
         item=items.get(sale.inventory_item_id);attrs=item.attributes or {} if item else {}
-        units,_=sale_book_quantity(sale);units=units or 1
-        acq,cost_source=sale_acquisition_cost(sale,item)
-        ie=by_item[sale.inventory_item_id] if item else []
-        se=by_sale[sale.id]
-        mismatched=any(e["currency"]!=curr for e in ie+se)
-        extra,minutes=cost_allocation(ie,units)
-        extra+=sum(e["amount_cents"] for e in se)
-        minutes+=sum(e["minutes"] for e in se)
-        estimated=cost_source is not None and (cost_source.startswith("default") or cost_source.startswith("estimated"))
-        known=sale.total_cents is not None and acq is not None and not mismatched
-        provisional=sale.total_cents-acq-extra if known else None
-        complete=known and bool(reviewed.get(sale.id)) and not estimated
+        financial=sale_financial_inputs(sale,item,by_item[sale.inventory_item_id] if item else [],by_sale[sale.id])
+        units=financial["units"]
+        acq,cost_source=financial["acquisition_cents"],financial["cost_source"]
+        extra,minutes=financial["additional_cents"],financial["minutes"]
+        estimated=financial["estimated"]
+        provisional=financial["known_margin_cents"]
+        complete=review_matches(reviewed.get(sale.id,{}),financial)
         published=[d for l in listings.get(sale.inventory_item_id,[]) if l.channel==sale.channel and (d:=listing_started_at(l)) and d<=when]
         rows.append({"id":str(sale.id),"date":when.date().isoformat(),"title":sale.title or "Order","currency":curr,
             "category":item.category if item else "Unknown","brand":attrs.get("brand"),"author":attrs.get("author"),"publisher":attrs.get("publisher"),
             "marketplace":sale.channel,"units":units,"revenue_cents":sale.total_cents,"acquisition_cents":acq,"cost_source":cost_source,
-            "additional_cents":extra if not mismatched else None,"minutes":minutes,"complete":complete,"reviewed":bool(reviewed.get(sale.id)),
+            "additional_cents":extra,"minutes":minutes,"complete":complete,"reviewed":complete,"quantity_source":financial["quantity_source"],
             "estimated":estimated,"known_margin_cents":provisional,"profit_cents":provisional if complete else None,
             "days_to_sale":round((when-max(published)).total_seconds()/86400,1) if published else None})
     for expense in expenses:
         e=expense.data
         if start.isoformat()<=e["date"]<=end.isoformat():
+            if e["scope"]=="acquisition" and expense.subject_id in linked_purchases:
+                overlapping_acquisitions.append({"id":str(expense.id),"item_id":str(expense.subject_id),"amount_cents":e["amount_cents"],"currency":e["currency"]})
+                continue
             cash.append({"date":e["date"],"currency":e["currency"],"kind":e["scope"],"title":e["note"] or e["category"],"amount_cents":-e["amount_cents"]})
     capital=defaultdict(lambda:{"known_cents":0,"unknown_items":0,"estimated_cents":0,"items":0})
     for i in items.values():
@@ -663,7 +685,7 @@ def _financial_report(session,ws,start,end):
         "totals":totals,"groups":{key:group_finance(rows,key) for key in ("category","brand","author","publisher","marketplace")},
         "capital":[{"currency":c,**v} for c,v in sorted(capital.items())],"cash":sorted(cash,key=lambda r:r["date"],reverse=True),
         "months":month_rows,"expenses":[_serialize(r) for r in expenses if start.isoformat()<=r.data["date"]<=end.isoformat()],
-        "unknown_date_orders":unknown_date}
+        "unknown_date_orders":unknown_date,"overlapping_acquisitions":overlapping_acquisitions}
 
 
 def _period(start,end):

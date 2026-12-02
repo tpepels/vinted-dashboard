@@ -5,6 +5,13 @@ globalThis.ResellerTools = (() => {
     error=document.getElementById("reseller-dialog-error");
   const prefix="/api/app/reseller";
   let token=0, financeSeq=0, financeData=null, reportLoaded=false, context=null;
+  function resetSession(){
+    token++; financeSeq++; financeData=null; reportLoaded=false; context=null;
+    clearTimeout(calcTimer); calculationSeq++;
+    body.replaceChildren(); error.textContent="";
+    document.getElementById("finance-report").replaceChildren();
+    if(dialog.open)dialog.close();
+  }
   const todayDate=()=>new Date().toISOString().slice(0,10);
   const post=(path,data,method="POST")=>api(prefix+path,{method,body:JSON.stringify(data)});
   const del=id=>api(prefix+"/records/"+encodeURIComponent(id),{method:"DELETE"});
@@ -155,7 +162,7 @@ globalThis.ResellerTools = (() => {
   async function saleTools(id){
     const t=open("Order costs"),data=await api(prefix+"/sales/"+encodeURIComponent(id)),s=data.sale;
     show(t,'<p>'+esc(s.title)+'</p>'+summary([["Sale amount",showMoney(s.amount_cents,s.currency)],["Acquisition cost",showMoney(s.acquisition_cents,s.currency)],["Cost source",s.cost_source||"Unknown"]])+actions(btn("Record expense","expense-sale",id,true))+expenseTable(data.expenses,s.currency)
-      +form("sale-review",checkbox("All order expenses and item costs have been recorded","complete",data.reviewed)+actions(submit("Save cost review"))),{kind:"sale",id,data});
+      +form("sale-review",(!data.financial?.ready?'<p class="muted">Confirm actual acquisition cost, order quantity and completed sale in Orders before reviewing.</p>':"")+checkbox("All order expenses and item costs have been recorded","complete",data.reviewed)+actions(submit("Save cost review"))),{kind:"sale",id,data});
   }
   const expenseTypes=[["restoration","Restoration"],["authentication","Authentication"],["purchase_shipping","Inbound shipping"],["packaging","Packaging"],["seller_shipping","Outbound shipping"],["platform_fee","Platform fee"],["supplies","Supplies"],["other","Other"],["acquisition","Acquisition"]];
   async function expenseForm(scope="",subject=null,entry=null,parent=null){
@@ -215,9 +222,9 @@ globalThis.ResellerTools = (() => {
     return "?start="+encodeURIComponent(start.value)+"&end="+encodeURIComponent(end.value);
   }
   async function loadFinance(){
-    const request=++financeSeq,query=financeParams(),host=document.getElementById("finance-report");
+    const request=++financeSeq,epoch=resellerSessionEpoch,query=financeParams(),host=document.getElementById("finance-report");
     document.getElementById("finance-export").href=prefix+"/finance.csv"+query;host.textContent="Loading…";
-    const data=await api(prefix+"/finance"+query);if(request!==financeSeq)return;
+    const data=await api(prefix+"/finance"+query);if(request!==financeSeq||epoch!==resellerSessionEpoch)return;
     financeData=data;renderFinance();
   }
   function renderFinance(){
@@ -227,7 +234,7 @@ globalThis.ResellerTools = (() => {
       +'<div class="card reseller-finance-card">'+title("Profit breakdown")+select("Group by","finance_group",[["category","Category"],["brand","Brand"],["author","Author"],["publisher","Publisher"],["marketplace","Marketplace"]],group).replace('<select name="finance_group"','<select id="finance-group" name="finance_group"')+'<div id="finance-group-report"></div></div>'
       +'<div class="card reseller-finance-card">'+title("Cash movements & sourcing budgets")+table(["Month","Currency","In","Out","Net","Purchases","Budget"],d.months.map(r=>[esc(r.month),esc(r.currency),esc(showMoney(r.in_cents,r.currency)),esc(showMoney(r.out_cents,r.currency)),esc(showMoney(r.net_cents,r.currency)),esc(showMoney(r.sourcing_cents,r.currency)),esc(showMoney(r.budget_cents,r.currency))]))+'<p class="muted">Recorded order amounts and expense dates; payout timing may differ. '+esc(d.unknown_date_orders)+' closed orders lack an order date.</p></div>'
       +disclosure("Order-level profit and cost review",table(["Order","Date","Revenue","Acquisition","Other costs","Recorded margin","Actual profit",""],d.sales.map(r=>[esc(r.title),esc(r.date),esc(showMoney(r.revenue_cents,r.currency)),esc(showMoney(r.acquisition_cents,r.currency))+(r.estimated?'<div class="sub">Estimated</div>':""),esc(showMoney(r.additional_cents,r.currency)),esc(showMoney(r.known_margin_cents,r.currency)),esc(showMoney(r.profit_cents,r.currency)),btn("Review","sale",r.id)])))
-      +disclosure("Recorded expenses",expenseTable(d.expenses,"EUR"))+disclosure("Cash movement detail",table(["Date","Type","Reference","Amount"],d.cash.map(r=>[esc(r.date),esc(r.kind),esc(r.title),esc(showMoney(r.amount_cents,r.currency))])));
+      +((d.overlapping_acquisitions||[]).length?'<p class="muted">'+esc(d.overlapping_acquisitions.length)+' acquisition records overlap linked marketplace purchases; excluded from cash movements pending reconciliation.</p>':"")+disclosure("Recorded expenses",expenseTable(d.expenses,"EUR"))+disclosure("Cash movement detail",table(["Date","Type","Reference","Amount"],d.cash.map(r=>[esc(r.date),esc(r.kind),esc(r.title),esc(showMoney(r.amount_cents,r.currency))])));
     renderFinanceGroup(group);
     host.querySelector("#finance-group").onchange=e=>renderFinanceGroup(e.target.value);
   }
@@ -296,11 +303,11 @@ globalThis.ResellerTools = (() => {
         const scope=get(v,"scope"),payload={scope,subject_id:scope==="overhead"?null:get(v,"subject_id")||null,category:scope==="acquisition"?"acquisition":get(v,"category"),amount_cents:cents(v,"amount_cents"),currency:currency(v),date:get(v,"date"),units:scope==="item"?Number(v.get("units")||1):1,minutes:Number(v.get("minutes")||0),note:get(v,"note")};
         await post("/expenses"+(ctx.entry?"/"+ctx.entry.id:""),payload,ctx.entry?"PUT":"POST");await returnParent(ctx.parent);
       }else if(kind==="sale-review"){
-        await post("/sales/"+ctx.id+"/review",{complete:checked(v,"complete")},"PUT");await saleTools(ctx.id);
+        await post("/sales/"+ctx.id+"/review",{complete:checked(v,"complete")},"PUT");await saleTools(ctx.id);if(state.view==="analytics"&&workspaceTabState.analytics==="finance")await loadFinance();
       }else if(kind==="bundle")await calcBundle(node);
       else if(kind==="budget"){await post("/budgets",{month:get(v,"month"),currency:currency(v),amount_cents:cents(v,"amount_cents")});close();await loadFinance();}
       if(kind!=="bundle")flash("Saved.");
     }catch(err){setError(err);}finally{button.disabled=false;}
   });
-  return {loadFinance,openSource,openDuplicates,analyticsLoaded:()=>reportLoaded,markAnalyticsLoaded:()=>{reportLoaded=true;}};
+  return {resetSession,loadFinance,openSource,openDuplicates,analyticsLoaded:()=>reportLoaded,markAnalyticsLoaded:()=>{reportLoaded=true;}};
 })();

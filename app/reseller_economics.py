@@ -89,3 +89,37 @@ def group_finance(rows, key):
                        "profit_per_hour_cents":round(sum(row["profit_cents"] for row in timed)*60/minutes) if minutes else None,
                        "median_days_to_sale":round(median(ages),1) if ages else None})
     return result
+
+
+
+def sale_financial_inputs(sale, item, item_expenses, order_expenses):
+    """One reviewable snapshot. Unknown or estimated quantities never become actuals."""
+    import hashlib
+    import json
+    from app.sale_costs import sale_acquisition_cost, sale_book_quantity
+    from app.stock_policy import sale_counts_as_sold
+    quantity, quantity_source = sale_book_quantity(sale)
+    acquisition, cost_source = sale_acquisition_cost(sale, item)
+    currency = sale.currency or "EUR"
+    expenses = item_expenses + order_expenses
+    mismatch = any(e["currency"] != currency for e in expenses)
+    units = quantity or 1
+    extra, minutes = cost_allocation(item_expenses, units)
+    extra += sum(e["amount_cents"] for e in order_expenses)
+    minutes += sum(e.get("minutes", 0) for e in order_expenses)
+    estimated = bool(cost_source and cost_source.startswith(("default", "estimated"))) or quantity_source not in {"manual", "marketplace"}
+    known = sale.total_cents is not None and acquisition is not None and not mismatch and quantity is not None
+    ready = bool(known and not estimated and sale.is_closed and sale_counts_as_sold(sale))
+    details = {"sale_id": str(sale.id), "item_id": str(sale.inventory_item_id), "revenue_cents": sale.total_cents,
+               "currency": currency, "units": quantity, "quantity_source": quantity_source,
+               "acquisition_cents": acquisition, "cost_source": cost_source, "additional_cents": None if mismatch else extra,
+               "minutes": minutes, "estimated": estimated, "ready": ready,
+               "known_margin_cents": sale.total_cents-acquisition-extra if known else None,
+               "status": sale.status, "lifecycle_status": sale.lifecycle_status, "closed": sale.is_closed,
+               "expenses": sorted(json.dumps(e, sort_keys=True) for e in expenses)}
+    fingerprint = hashlib.sha256(json.dumps(details, sort_keys=True).encode()).hexdigest()
+    return {**details, "fingerprint": fingerprint}
+
+
+def review_matches(review, financial):
+    return bool(financial["ready"] and review.get("complete") and review.get("fingerprint") == financial["fingerprint"])

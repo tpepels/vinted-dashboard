@@ -45,6 +45,15 @@ def shipping_rows(session, workspace_id, states):
     return sorted(result, key=lambda x: (x["remote_sent"] or x["stage"]=="dispatched", x["deadline"] or "9999", x["occurred_at"] or ""))
 
 
+def preparation_stage(states, item_id):
+    return (states.get("prep:" + str(item_id)) or {}).get("stage", "inspect")
+
+
+def validate_preparation_stage(stage, tasks):
+    if stage in {"photograph", "ready"} and any(not task.get("done") for task in tasks):
+        raise ValueError("Complete the repair checklist first")
+
+
 def preparation_rows(session, workspace_id, states):
     active = set(session.execute(select(models.ChannelListing.inventory_item_id).where(
         models.ChannelListing.workspace_id == workspace_id, models.ChannelListing.status == "active",
@@ -61,7 +70,7 @@ def preparation_rows(session, workspace_id, states):
         local = states.get("prep:" + str(item.id), {})
         result.append({"id": str(item.id), "title": item.title, "sku": item.sku,
                        "category": item.category, "location": item.location, "quantity": item.quantity,
-                       "stage": local.get("stage", "inspect"), "note": local.get("note")})
+                       "stage": preparation_stage(states, item.id), "note": local.get("note")})
     return result
 
 

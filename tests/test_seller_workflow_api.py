@@ -85,3 +85,19 @@ def test_inventory_category_inline_and_bulk_preserve_identity(monkeypatch):
         assert stored.sku=="BAG-2" and stored.category=="bag"
         assert stored.attributes["model"]=="Grace"
         assert stored.attributes["custom_fields"]["Restoration"]=="Cleaned"
+
+
+def test_restoration_stage_is_shared_and_unfinished_repairs_block_ready(monkeypatch):
+    monkeypatch.setattr("app.product_api.rate_limiter.check", lambda *args, **kwargs: None)
+    client, headers = register("canonical-repair@example.test")
+    bag = add_item(client, headers, "RESTORE-1", "bag")
+    restoration = "/api/app/reseller/items/"+str(bag)+"/restoration"
+    prep = "/api/app/workflows/prep/"+str(bag)
+    assert client.put(restoration,headers=headers,json={"stage":"restore","tasks":[{"defect":"Edge","done":False}]}).status_code==200
+    assert client.put(prep,headers=headers,json={"stage":"ready"}).status_code==422
+    assert client.put(restoration,headers=headers,json={"stage":"restore","tasks":[{"defect":"Edge","done":True}]}).status_code==200
+    assert client.put(prep,headers=headers,json={"stage":"ready"}).status_code==200
+    detail=client.get("/api/app/reseller/items/"+str(bag)).json()
+    assert detail["restoration"]["stage"]=="ready"
+    inventory=client.get("/api/app/inventory").json()["items"]
+    assert next(i for i in inventory if i["id"]==str(bag))["reseller_fields"]["restoration_stage"]=="ready"
