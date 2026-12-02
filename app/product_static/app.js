@@ -846,11 +846,13 @@ function csrf() {
   return hit ? decodeURIComponent(hit.split("=")[1]) : "";
 }
 
+let flashTimer = null;
 function flash(message, error = false) {
+  clearTimeout(flashTimer);
   $("#flash").innerHTML = message
     ? '<div class="flash ' + (error ? "error" : "") + '">' + esc(message) + "</div>"
     : "";
-  if (message) setTimeout(() => { $("#flash").innerHTML = ""; }, 4500);
+  if (message) flashTimer = setTimeout(() => { $("#flash").innerHTML = ""; }, error ? 10000 : 4500);
 }
 
 let resellerSessionEpoch = 0;
@@ -1089,6 +1091,9 @@ function activateWorkspaceTab(group, tab, {load: shouldLoad=true, history=true}=
     button.classList.toggle("active", active);
     button.setAttribute("aria-selected", String(active));
     button.tabIndex = active ? 0 : -1;
+    if (!button.id) button.id = "tab-" + group + "-" + button.dataset.workspaceTab;
+    const panel = document.getElementById(button.getAttribute("aria-controls"));
+    if (panel) panel.setAttribute("aria-labelledby", button.id);
   });
   $$("[data-workspace-panel]").forEach(panel => {
     if (!panel.dataset.workspacePanel.startsWith(group + ":")) return;
@@ -5244,6 +5249,7 @@ let favouriteRenderedRows = null;
 let feedEpoch = 0;
 const FEED_FRESH_MS = 60000;
 function clearListingFeeds() {
+  globalThis.CategoryTables?.resetSession();
   feedEpoch++;
   listingFeedCache = favouriteFeedCache = listingFeedFlight = favouriteFeedFlight = null;
   listingRenderedRows = favouriteRenderedRows = null;
