@@ -23,7 +23,7 @@ from app import db, models
 from app.auth import RequestContext, require_context, require_write_context
 from app.book_costs import effective_item_cost
 from app.constants import KNOWN_ITEM_CATEGORIES
-from app.category_fields import CATEGORY_FIELDS
+from app.category_fields import CATEGORY_FIELDS, validate_custom_name, rename_custom_attribute, rename_custom_preferences
 from app.vinted_favourites import serialize_favourite
 from app.product_models import SellerWorkflowState
 from app.reseller_models import RestorationPhoto, SourcingAssessment, ExpenseRecord, SaleFinancialReview
@@ -317,6 +317,51 @@ def save_table_preferences(kind: Literal["inventory","listing","favourite","sale
         settings["reseller_table_preferences"]=all_views
         workspace.settings=settings
         return {"saved":True}
+
+
+class CustomFieldChange(BaseModel):
+    name: str = Field(min_length=1, max_length=48)
+    replacement: str | None = Field(default=None, max_length=48)
+    confirm: bool = False
+
+
+@router.post("/custom-fields/change")
+def change_custom_field(payload: CustomFieldChange, context: RequestContext = Depends(require_write_context)):
+    if not payload.confirm:
+        raise HTTPException(422, "Confirm the workspace-wide field change")
+    try:
+        old = validate_custom_name(payload.name)
+        new = validate_custom_name(payload.replacement) if payload.replacement is not None else None
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if old == new:
+        raise HTTPException(422, "Enter a different field name")
+    with db.session_scope() as session:
+        ws = context.workspace.id
+        _lock(session, ws)
+        workspace = session.get(models.Workspace, ws)
+        settings = dict(workspace.settings or {})
+        preferences = settings.get("reseller_table_preferences") or {}
+        rewritten = rename_custom_preferences(preferences, old, new)
+        items = session.execute(select(models.InventoryItem).where(
+            models.InventoryItem.workspace_id == ws
+        ).with_for_update()).scalars()
+        changes = []
+        for item in items:
+            try:
+                attrs = rename_custom_attribute(item.attributes, old, new)
+            except ValueError as exc:
+                raise HTTPException(409, f"{item.sku}: {exc}") from exc
+            if attrs is not None:
+                changes.append((item, attrs))
+        if not changes and rewritten == preferences:
+            raise HTTPException(404, "Custom field not found")
+        for item, attrs in changes:
+            item.attributes = attrs
+        settings["reseller_table_preferences"] = rewritten
+        workspace.settings = settings
+        return {"updated_items": len(changes),
+                "preferences": rewritten.get(str(context.user.id), {})}
 
 
 @router.post("/calculate")
