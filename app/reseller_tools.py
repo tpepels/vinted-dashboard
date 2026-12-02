@@ -491,6 +491,79 @@ def convert_source(record_id: uuid.UUID,payload: PurchaseInput,context: RequestC
         return {"inventory_id":str(item.id),"already_recorded":False}
 
 
+class PurchaseLinkInput(BaseModel):
+    sale_id: uuid.UUID
+    confirm: bool = False
+
+
+@router.get("/sourcing/{record_id}/purchase-links")
+def source_purchase_links(record_id: uuid.UUID, q: str = "", context: RequestContext = Depends(require_context)):
+    with db.session_scope() as session:
+        ws=context.workspace.id
+        source=_owned_record(session,ws,record_id,["source"])
+        if source.inventory_id is None:
+            raise HTTPException(422,"Record the purchase first")
+        item=_owned(session,models.InventoryItem,source.inventory_id,ws)
+        rows=session.execute(select(models.Sale).where(
+            models.Sale.workspace_id==ws,models.Sale.direction=="buy",
+            models.Sale.currency==item.currency
+        ).order_by(models.Sale.occurred_at.desc())).scalars()
+        query=q.strip().casefold()
+        linked=[];candidates=[]
+        for sale in rows:
+            extra=sale.extra or {}
+            owner=extra.get("reseller_source_id")
+            if owner==str(source.id):
+                linked.append(str(sale.id))
+            if not usable_purchase(sale) or owner not in (None,"",str(source.id)):
+                continue
+            if sale.inventory_item_id not in (None,item.id):
+                continue
+            if query and query not in " ".join(str(v or "") for v in (sale.title,sale.external_order_id,sale.channel,sale.counterparty)).casefold() and owner!=str(source.id):
+                continue
+            candidates.append({"id":str(sale.id),"title":sale.title or sale.external_order_id,
+                "order_id":sale.external_order_id,"channel":sale.channel,"amount_cents":sale.total_cents,
+                "currency":sale.currency,"date":sale.occurred_at.isoformat() if sale.occurred_at else None,
+                "status":sale.status,"linked":owner==str(source.id)})
+        candidates.sort(key=lambda r:not r["linked"])
+        return {"linked":linked,"candidates":candidates[:100],"truncated":len(candidates)>100}
+
+
+@router.put("/sourcing/{record_id}/purchase-links")
+def link_source_purchase(record_id: uuid.UUID, payload: PurchaseLinkInput, context: RequestContext = Depends(require_write_context)):
+    if not payload.confirm:
+        raise HTTPException(422,"Confirm the selected marketplace purchase")
+    with db.session_scope() as session:
+        ws=context.workspace.id
+        _lock(session,ws)
+        source=_owned_record(session,ws,record_id,["source"])
+        if source.inventory_id is None:
+            raise HTTPException(422,"Record the purchase first")
+        item=_owned(session,models.InventoryItem,source.inventory_id,ws)
+        sale=_owned(session,models.Sale,payload.sale_id,ws)
+        owner=(sale.extra or {}).get("reseller_source_id")
+        if not usable_purchase(sale) or sale.currency!=item.currency:
+            raise HTTPException(422,"Select a valid purchase in the stock currency")
+        if owner not in (None,"",str(source.id)) or sale.inventory_item_id not in (None,item.id):
+            raise HTTPException(409,"This purchase already belongs to another acquisition or stock item")
+        # Replace only source attribution. An existing stock relation may have
+        # been established independently, so never detach it on this action.
+        for previous in session.execute(select(models.Sale).where(
+            models.Sale.workspace_id==ws,models.Sale.direction=="buy",
+            models.Sale.extra["reseller_source_id"].as_string()==str(source.id),
+            models.Sale.id!=sale.id
+        )).scalars():
+            extra=dict(previous.extra or {})
+            extra.pop("reseller_source_id",None)
+            extra.pop("reseller_source_link_mode",None)
+            previous.extra=extra
+        sale.inventory_item_id=item.id
+        sale.extra={**(sale.extra or {}),"reseller_source_id":str(source.id),"reseller_source_link_mode":"manual"}
+        source.data={**source.data,"manual_purchase_id":str(sale.id)}
+        source.updated_at=_now()
+        return {"purchase_id":str(sale.id),"inventory_id":str(item.id)}
+
+
 @router.get("/catalog")
 def catalog(context: RequestContext = Depends(require_context)):
     with db.session_scope() as session:
