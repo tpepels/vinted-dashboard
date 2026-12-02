@@ -1065,7 +1065,7 @@ function activateWorkspaceTab(group, tab, {load: shouldLoad=true, history=true}=
   }
   return true;
 }
-$("[data-workspace-tabs]").forEach(bar => {
+$$("[data-workspace-tabs]").forEach(bar => {
   const group = bar.dataset.workspaceTabs;
   const tabs = Array.from(bar.querySelectorAll("[data-workspace-tab]"));
   tabs.forEach((button, index) => {
