@@ -650,8 +650,8 @@ def test_connections_prioritizes_actions_and_keeps_dev_matrix_collapsed():
     assert 'id="connections-inventory"' in index
     assert 'id="connections-reconcile"' in index
     assert 'id="connector-other-grid"' in index
-    assert 'featured.map(marketplaceOverviewHtml)' in APP_JS
-    assert 'other.map(marketplaceOverviewHtml)' in APP_JS
+    assert 'featured.map(marketplaceCard)' in APP_JS
+    assert 'other.map(marketplaceCard)' in APP_JS
     assert 'current ? connectorHtml(current)' in APP_JS
     assert 'data-connector-channel="' in APP_JS
     assert 'id="connector-detail"' in index

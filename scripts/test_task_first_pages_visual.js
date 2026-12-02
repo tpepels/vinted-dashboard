@@ -18,13 +18,11 @@ const chrome = process.env.CHROME_BIN || execFileSync(
 const fixture=[
   'const $=selector=>document.querySelector(selector);',
   'const $$=selector=>Array.from(document.querySelectorAll(selector));',
-  'const state={view:"today",biblioDashboardPostings:null,biblioPhotoExpanded:false};',
+  'const state={view:"today"};',
   'function currentConnectorPage(){return null;}',
   'function refreshMarketplaceOperations(){return Promise.resolve();}',
-  'function loadBiblioDashboardPostings(){return Promise.resolve();}',
   '// Production moves these single-instance panels to the connector page.',
   '$("#connector-page-settings").appendChild($("#connector-config"));',
-  '$("#connector-page-biblio-compare").appendChild($("#biblio-compare-panel"));',
   '$("#connector-page-vinted").appendChild($("#paired-browsers-panel"));'
 ].join("\n");
 const assertions=[
@@ -35,7 +33,7 @@ const assertions=[
   ' reconcile:["suggestions","manual","sales","history"],listings:["browse","insights"],',
   ' sales:["orders","costs"],analytics:["overview","demand","detail"],',
   ' imports:["import","export"],connections:["marketplaces","activity"],',
-  ' connector:["overview","photos","books","compare","account","activity"],',
+  ' connector:["overview","account","activity"],',
   ' settings:["account","support","advanced"]};',
   'for(const [group,labels] of Object.entries(groups)){',
   ' const section=$("#"+(group==="connector"?"connector-detail":group));',
@@ -88,9 +86,7 @@ const assertions=[
   ' ["#listing-stat-oldest","#listings-insights-panel"],',
   ' ["#purchase-cost-card","#sales-costs-panel"],',
   ' ["#connector-config","#connector-page-settings"],',
-  ' ["#biblio-dashboard-postings-panel","#connector-listings-panel"],',
-  ' ["#biblio-compare-panel","#biblio-listings-compare-panel"],',
-  ' ["#connector-page-photos","#connector-photos-panel"]]){',
+  ' ["#paired-browsers-panel","#connector-page-vinted"]]){',
   ' if(!$(parent).contains($(control)))throw Error(control+" not in "+parent);',
   '}',
   'const colored=[["inventory","items"],["listings","browse"],',

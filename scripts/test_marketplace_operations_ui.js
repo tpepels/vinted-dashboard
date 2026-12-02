@@ -46,13 +46,6 @@ assert.equal(typeof refresh.onclick, "function");
 context.renderMarketplaceOperations({
   operations: [
     {
-      id:"1", channel:"biblio", type:"photos", target:"BOOK-1",
-      book_id:"BOOK-1",book_title:"Example Book",
-      status:"needs_verification", verification:"manual_required", can_retry:false,
-      next_step:{kind:"biblio_photos",label:"Inspect book photos", detail:"Check file receipts first."},
-      created_at:"2026-10-08", result:{photos_uploaded:4}, error:null,
-    },
-    {
       id:"2", channel:"etsy", type:"sync", target:"all",
       status:"failed", verification:"not_checked", can_retry:true,
       next_step:{kind:"retry_import",label:"Retry data import",detail:"Read-only import."},
@@ -76,7 +69,6 @@ context.renderMarketplaceOperations({
 });
 assert.match(root.innerHTML, /Check needed/);
 assert.match(root.innerHTML, /marketplace-activity-row/);
-assert.doesNotMatch(root.innerHTML, /BIBLIO|Check book photos|Example Book/);
 assert.match(root.innerHTML, /Try import again/);
 assert.match(root.innerHTML,/Check marketplace/);
 assert.match(root.innerHTML,/marketplace-operation-inspect/);

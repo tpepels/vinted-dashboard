@@ -83,3 +83,56 @@ def test_alembic_autogenerate_detects_no_drift(tmp_path, monkeypatch):
         engine.dispose()
 
     assert diff == []
+
+
+def test_retired_marketplace_purge_preserves_shared_stock_and_orders(tmp_path, monkeypatch):
+    from sqlalchemy import select
+    from sqlalchemy.orm import Session
+    from app.product_models import BackgroundJob, ConnectorCredential, SellerWorkflowState
+
+    url = f"sqlite:///{tmp_path / 'purge.sqlite3'}"
+    config = _alembic_config(monkeypatch, url)
+    command.upgrade(config, "ce82a91f4b10")
+    engine = create_engine(url)
+    try:
+        with Session(engine) as session:
+            workspace = models.Workspace(name="Purge fixture", slug="purge", settings={"biblio_auto_sync": True})
+            session.add(workspace)
+            session.flush()
+            ws = workspace.id
+            retired = models.ChannelAccount(workspace_id=ws, channel="biblio")
+            active = models.ChannelAccount(workspace_id=ws, channel="vinted")
+            shared = models.InventoryItem(workspace_id=ws, sku="shared", title="Shared book", quantity=2,
+                attributes={"stock_authority": "physical", "stock_base_quantity": 4})
+            exclusive = models.InventoryItem(workspace_id=ws, sku="exclusive", title="Imported book", quantity=1,
+                attributes={"connector_import_channel": "biblio"})
+            session.add_all([retired, active, shared, exclusive])
+            session.flush()
+            for item, account in ((shared, retired), (exclusive, retired), (shared, active)):
+                session.add(models.ChannelListing(workspace_id=ws, inventory_item_id=item.id,
+                    channel_account_id=account.id, channel=account.channel, external_id=item.sku, title=item.title))
+            retired_sale = models.Sale(workspace_id=ws, inventory_item_id=shared.id, channel="biblio",
+                channel_account_id=retired.id, external_order_id="old", direction="sell", status="sold")
+            active_sale = models.Sale(workspace_id=ws, inventory_item_id=shared.id, channel="vinted",
+                channel_account_id=active.id, external_order_id="current", direction="sell", status="sold")
+            session.add_all([retired_sale, active_sale, BackgroundJob(workspace_id=ws, job_type="biblio_sync"),
+                BackgroundJob(workspace_id=ws, job_type="noop"),
+                ConnectorCredential(workspace_id=ws, channel="biblio", encrypted_payload="legacy")])
+            session.flush()
+            session.add(SellerWorkflowState(workspace_id=ws, task_key=f"shipping:{retired_sale.id}"))
+            session.commit()
+        command.upgrade(config, "head")
+        with Session(engine) as session:
+            assert [r.channel for r in session.scalars(select(models.ChannelAccount))] == ["vinted"]
+            assert [r.channel for r in session.scalars(select(models.ChannelListing))] == ["vinted"]
+            assert [r.channel for r in session.scalars(select(models.Sale))] == ["vinted"]
+            assert [r.job_type for r in session.scalars(select(BackgroundJob))] == ["noop"]
+            assert not list(session.scalars(select(ConnectorCredential)))
+            assert not list(session.scalars(select(SellerWorkflowState)))
+            item = session.scalars(select(models.InventoryItem)).one()
+            assert item.sku == "shared"
+            assert item.quantity == 2
+            assert item.attributes["stock_base_quantity"] == 3
+            assert "biblio_auto_sync" not in session.get(models.Workspace, ws).settings
+    finally:
+        engine.dispose()

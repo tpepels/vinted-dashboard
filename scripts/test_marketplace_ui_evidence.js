@@ -41,11 +41,7 @@ function storeListing(channel) {
 }
 const fixture={
   item,
-  listings:channels.map(storeListing).concat([{
-    channel:"biblio",status:"active",external_id:"BOOK-42",
-    verification:"differs",attention:true,photo_count:3,
-    photo_state:"ftp_uploaded",can_inspect_photos:true,
-  }]),
+  listings:channels.map(storeListing),
   operations:[],closure_actions:[],
 };
 
@@ -113,15 +109,12 @@ const before=render(oldSource),after=render(newSource);
 const beforeStats=measure(before),afterStats=measure(after);
 assert(beforeStats.visibleButtons>afterStats.visibleButtons,
   "Initial screen must expose fewer competing buttons");
-assert.equal(afterStats.totalButtons,beforeStats.totalButtons+1,
-  "Existing actions must remain, plus one new dashboard-only BIBLIO removal action");
-assert(after.includes('class="btn item-biblio-remove-local"'),
-  "The new BIBLIO dashboard-only removal action must be available");
+assert.equal(afterStats.totalButtons,beforeStats.totalButtons,"Existing store actions must remain");
 assert(after.includes("Dashboard 2 · Store 5"),
   "Stock discrepancy must show both actual quantities");
 assert(after.includes("Dashboard EUR 11.25 · Store EUR 8.50"),
   "Price discrepancy must show both actual prices");
-assert(after.includes("4 need review"),"Problems must be summarized prominently");
+assert(after.includes("3 need review"),"Problems must be summarized prominently");
 assert(after.includes('class="item-marketplace-manage"'),
   "Advanced controls must be keyboard-operable native details");
 assert(after.includes('class="item-marketplace-metadata"'),
@@ -130,18 +123,17 @@ assert(after.includes('class="btn primary item-stock-update"'),
   "Safe stock updates must remain available");
 assert(after.includes('class="btn primary item-price-update"'),
   "Verified price updates must remain available");
-assert(after.includes("Compare with BIBLIO export"),
-  "Remote verification must still be accessible");
+
 assert(!after.includes("Store undefined") && !after.includes("Store null"),
   "No invented remote values");
 const result={
   source:baselineSha,
-  scenario:"3 stores with mismatched stock and prices plus 1 BIBLIO discrepancy",
+  scenario:"3 stores with mismatched stock and prices",
   before:beforeStats,
   after:afterStats,
   change:{
     initialVisibleButtons:afterStats.visibleButtons-beforeStats.visibleButtons,
-    retainedActions:afterStats.totalButtons===beforeStats.totalButtons+1,
+    retainedActions:afterStats.totalButtons===beforeStats.totalButtons,
     quantifiedStockComparisons:channels.length,
     quantifiedPriceComparisons:channels.length,
   },

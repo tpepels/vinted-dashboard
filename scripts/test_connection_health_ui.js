@@ -14,7 +14,7 @@ const state = {connectorChannel:"shopify"};
 const context = {
   state, Date, Number, String, Boolean,
   window:{addEventListener(){}},
-  connectorSchemas:{shopify:{title:"Shopify",test:true},biblio:{title:"BIBLIO"}},
+  connectorSchemas:{shopify:{title:"Shopify",test:true}},
   api:async (url, options) => {
     calls.push({url, options});
     return {ok:true, status:"passed",scope:"read_only"};
@@ -39,9 +39,6 @@ assert.equal(get({channel:"shopify",configured:true,last_run:{status:"failed"},
   last_synced_at:new Date().toISOString()}).state,"attention",
   "An earlier successful import cannot hide the last failed attempt");
 assert.equal(get({channel:"shopify",configured:true,last_run:{status:"running"}}).state,"busy");
-assert.equal(get({channel:"biblio",configured:true,operational:true,
-  connection_check:{status:"passed",scope:"ftp_login",checked_at:new Date().toISOString()}}).label,
-  "FTP login checked");
 assert.match(get({channel:"shopify",configured:true}).next,/Test read access/);
 const button={disabled:false};
 (async()=>{

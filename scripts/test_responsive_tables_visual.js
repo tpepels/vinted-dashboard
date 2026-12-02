@@ -42,12 +42,12 @@ const inventoryRows=[
   ["","Example novel, hardcover, a very long title","BOOK-001","book","1","Shelf A",
     "€3.00","€14.00","€11.00","Vinted","active",""],
   ["","Another novel","BOOK-002","book","3","Shelf B",
-    "€1.00","€7.00","€6.00","Biblio","active",""],
+    "€1.00","€7.00","€6.00","Etsy","active",""],
 ];
 const listingLabels=["Listing","Marketplace","Status","Listed","Age","Favourites","Views","Price","Actions"];
 const listingRows=[
   ["Example novel, hardcover","Vinted","active","2026-10-02","7 days","3","55","€14.00",""],
-  ["Another listing","BIBLIO","active","2026-10-01","8 days","1","19","€7.00",""],
+  ["Another listing","Etsy","active","2026-10-01","8 days","1","19","€7.00",""],
 ];
 const salesLabels=["Date","Channel","Item","Person","Direction","Status","Amount"];
 const salesRows=[["2026-10-09","Vinted","Example novel","Buyer","sell","sold","€14.00"]];
