@@ -381,11 +381,15 @@ function compareSortableValues(left, right, direction) {
   return direction === "asc" ? result : -result;
 }
 
+function tableColumnSortable(header) {
+  return header.dataset?.columnAlign !== "controls" && !["Actions","Details","Books","Total acquisition cost"].includes(header.textContent.trim());
+}
+
 function sortTableByHeader(header) {
   const table = header.closest("table");
   const body = table?.tBodies?.[0];
   const headerRow = header.parentElement;
-  if (!table || !body || !headerRow) return;
+  if (!table || !body || !headerRow || !tableColumnSortable(header)) return;
   const column = Array.from(headerRow.children).indexOf(header);
   if (column < 0) return;
 
@@ -409,7 +413,7 @@ function sortTableByHeader(header) {
 document.addEventListener("click", (event) => {
   if (event.target.closest("a,button,input,select,textarea")) return;
   const header = event.target.closest("table thead th");
-  if (!header || !header.textContent.trim()) return;
+  if (!header || !header.textContent.trim() || !tableColumnSortable(header)) return;
   sortTableByHeader(header);
 });
 
@@ -417,7 +421,7 @@ document.addEventListener("click", (event) => {
 // are scoped to the view/table and ignored if the header structure changes.
 const tableResizeSeen = new WeakSet();
 const tableResizeWidths = new WeakMap();
-const TABLE_MIN_COLUMN_WIDTH = 72;
+const TABLE_MIN_COLUMN_WIDTH = 48;
 const TABLE_MAX_COLUMN_WIDTH = 640;
 
 function tableResizeKey(table) {
@@ -495,14 +499,14 @@ const TABLE_ATTRIBUTE_WIDTHS = {
   pages:80,size:95,colour:105,publication_year:105,barcode:140,
   restoration_stage:135,measurements:180,authenticity_status:210,
 };
-function stableTableWidths(table, labels) {
+function stableTableWidths(table, labels, {ignoreViewWidths = false} = {}) {
   const root = table.closest(".table-wrap");
   const widths = STABLE_TABLE_WIDTHS[root?.id];
   if (!widths) return null;
   if (table.dataset?.layoutKey) {
     const headers = Array.from(table.tHead?.rows[0]?.cells || []);
     let saved = null;
-    try { saved = JSON.parse(table.dataset.viewWidths || "null"); } catch (_) {}
+    try { if (!ignoreViewWidths) saved = JSON.parse(table.dataset.viewWidths || "null"); } catch (_) {}
     return headers.map((header, i) => {
       const key = header.dataset.columnKey || "base:" + (labels[i] || "Select");
       const explicit = saved?.[key];
@@ -514,7 +518,7 @@ function stableTableWidths(table, labels) {
   }
   // Old tables without category metadata still use the same schema, but
   // an unrelated table with a different set of headers must not inherit it.
-  if (labels.length !== Object.keys(widths).length || labels.some(label => !Object.hasOwn(widths,label || "Select"))) return null;
+  if (!labels.length || labels.some(label => !Object.hasOwn(widths,label || "Select"))) return null;
   return labels.map(label => widths[label || "Select"]);
 }
 
@@ -545,7 +549,7 @@ function activateResizableTable(table) {
   if (saved || stable) applyTableColumnWidths(table, saved || stable);
 
   headers.forEach((header, column) => {
-    if (labels[column] && !header.querySelector("a,button,input,select")) {
+    if (labels[column] && tableColumnSortable(header) && !header.querySelector("a,button,input,select")) {
       header.classList.add("table-sortable");
       header.tabIndex = 0;
       header.setAttribute("aria-keyshortcuts", "Enter Space");
@@ -648,6 +652,7 @@ function activateMobileCardTable(table) {
   Array.from(table.tBodies[0].rows).forEach(row => {
     Array.from(row.cells).forEach((cell, index) => {
       cell.dataset.label = labels[index] || "";
+      if (!cell.dataset.columnKey) cell.dataset.columnKey = "base:" + (labels[index] || "Select");
     });
   });
 
@@ -667,7 +672,7 @@ function activateMobileCardTable(table) {
     initial.textContent = "Choose a column";
     select.appendChild(initial);
     headers.forEach((header, index) => {
-      if (!labels[index] || header.querySelector("a, input, select")) return;
+      if (!labels[index] || !tableColumnSortable(header) || header.querySelector("a, input, select")) return;
       for (const direction of ["asc", "desc"]) {
         const option = document.createElement("option");
         option.value = index + ":" + direction;
@@ -704,12 +709,17 @@ function activateMobileCardTable(table) {
     caption.textContent = "Select all";
     label.append(checkbox, caption);
     controls.appendChild(label);
-    table.addEventListener("change", event => {
-      if (!event.target.matches(".inventory-select, #inventory-select-all")) return;
+    const syncSelection = () => {
       const boxes = Array.from(table.querySelectorAll(".inventory-select"));
       checkbox.checked = boxes.length > 0 && boxes.every(box => box.checked);
       checkbox.indeterminate = boxes.some(box => box.checked) && !checkbox.checked;
+      const original = table.querySelector("#inventory-select-all");
+      if (original) { original.checked = checkbox.checked; original.indeterminate = checkbox.indeterminate; }
+    };
+    table.addEventListener("change", event => {
+      if (event.target.matches(".inventory-select, #inventory-select-all")) queueMicrotask(syncSelection);
     });
+    syncSelection();
   }
   if (controls.childElementCount) table.parentNode.insertBefore(controls, table);
 }
@@ -763,13 +773,23 @@ function replaceStableTable(selector, html, {preserveSelection = false} = {}) {
 function startResponsiveTables() {
   const root = document.querySelector("main");
   if (!root) return;
-  const scan = () => root.querySelectorAll(".table-wrap table").forEach(table => {
+  const activate = table => {
+    if (!table.isConnected || !table.closest(".table-wrap")) return;
     activateResizableTable(table);
     activateMobileCardTable(table);
-  });
-  scan();
+  };
+  root.querySelectorAll(".table-wrap table").forEach(activate);
   const observer = new MutationObserver(records => {
-    if (records.some(record => record.addedNodes.length)) scan();
+    const added = new Set();
+    for (const record of records) for (const node of record.addedNodes) {
+      if (node.nodeType !== 1) continue;
+      if (node.matches("table")) added.add(node);
+      // Ignore rows and ordinary controls; they cannot contain a top-level
+      // data table. Sorting or toggling a disclosure must not rescan all views.
+      if (!node.matches("tr,td,th,col,colgroup,button,input,select,option"))
+        node.querySelectorAll(".table-wrap table, table").forEach(table => added.add(table));
+    }
+    added.forEach(activate);
   });
   observer.observe(root, {childList: true, subtree: true});
 }
@@ -1181,7 +1201,7 @@ function setSidebarCollapsed(collapsed, persist = true) {
   shell.classList.toggle("sidebar-collapsed", Boolean(collapsed));
   const connectionsNav = $('.nav[data-view="connections"]');
   if (connectionsNav && currentConnectorPage()) {
-    connectionsNav.classList.toggle("active", Boolean(collapsed));
+    connectionsNav.classList.add("active");
   }
   const toggle = $("#sidebar-toggle");
   toggle.setAttribute("aria-expanded", String(!collapsed));
@@ -1261,7 +1281,7 @@ async function selectView(view, {historyMode = "push", tab = null} = {}) {
     const exact = button.dataset.view === view;
     const parentActive = Boolean(channel) && button.dataset.view === "connections";
     button.classList.toggle("active", exact || parentActive);
-    if (exact) button.setAttribute("aria-current", "page");
+    if (exact || parentActive) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   });
   $$(".view").forEach((section) => section.classList.toggle(
@@ -5244,6 +5264,7 @@ function invalidateListingFeeds() {
 }
 function renderCachedListingFeed() {
   if (!listingFeedCache || (state.view && state.view !== "listings")) return;
+  if (typeof workspaceTabState !== "undefined" && workspaceTabState.listings === "review") return;
   if (state.listings === listingFeedCache.rows && listingRenderedRows === listingFeedCache.rows) return;
   state.listings = listingFeedCache.rows;
   const started = Date.now();
@@ -5254,6 +5275,7 @@ function renderCachedListingFeed() {
 }
 function renderCachedFavouriteFeed() {
   if (!favouriteFeedCache || (state.view && state.view !== "sourcing")) return;
+  if (typeof workspaceTabState !== "undefined" && workspaceTabState.sourcing !== "favourites") return;
   if (state.vintedFavourites === favouriteFeedCache.rows && favouriteRenderedRows === favouriteFeedCache.rows) return;
   state.vintedFavourites = favouriteFeedCache.rows;
   state.favouriteSync = favouriteFeedCache.sync;
@@ -5354,13 +5376,13 @@ async function listings({force = false} = {}) {
 }
 
 function renderListingStats(rows, duplicates) {
-  const prices = rows.map((row) => Number(row.price_cents)).filter(Number.isFinite);
+  const prices = rows.filter(row => row.price_cents != null && row.price_cents !== "").map(row => Number(row.price_cents)).filter(Number.isFinite);
   const total = prices.reduce((sum, value) => sum + value, 0);
   const average = prices.length ? Math.round(total / prices.length) : null;
   const middle = median(prices);
   const currency = rows.find((row) => row.currency)?.currency || "EUR";
   const favourites = rows.reduce((sum, row) => sum + (Number(row.favourites) || 0), 0);
-  const zeroFavourites = rows.filter((row) => Number(row.favourites || 0) === 0).length;
+  const zeroFavourites = rows.filter(row => row.favourites != null && row.favourites !== "" && Number(row.favourites) === 0).length;
 
   const vinted = rows.filter((row) => row.channel === "vinted");
   const agedVinted = vinted
