@@ -189,9 +189,9 @@ def test_chrome_bridge_collects_favourites_as_optional_complete_dataset():
     assert 'include_sold:"true"' in content
     assert "favourites_complete:favouritesComplete" in content
     assert 'traceBridge("favourites.failed"' in content
-    assert "const BRIDGE_CONTENT_PROTOCOL=21;" in content
-    assert "const CONTENT_PROTOCOL=21;" in background
-    assert manifest["version"] == "3.4.26"
+    assert "const BRIDGE_CONTENT_PROTOCOL=22;" in content
+    assert "const CONTENT_PROTOCOL=22;" in background
+    assert manifest["version"] == "3.4.27"
 
 
 def test_product_ui_has_copyable_vinted_favourites_table():
