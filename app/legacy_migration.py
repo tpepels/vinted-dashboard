@@ -44,6 +44,7 @@ from app.constants import (
     ListingStatus,
     SyncRunStatus,
     KNOWN_CHANNELS,
+)
 
 from app.cross_channel import auto_link_unlinked_sales
 from app.workspace_bootstrap import (
