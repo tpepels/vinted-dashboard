@@ -14,7 +14,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app import db, models, publishing, stock_intake
+from app import db, models, stock_intake
 from app.constants import Channel, ItemCategory, ListingStatus
 from app.connectors import hosted
 from app.connectors.workspace_sync import record_workspace_channel_snapshot
@@ -85,7 +85,7 @@ def build_candidate(
     if item is None or item.workspace_id != workspace_id:
         raise ValueError("Inventory item not found")
 
-    source = publishing._vinted_source(
+    source = _vinted_source(
         session,
         workspace_id,
         item.id,
@@ -293,7 +293,7 @@ def build_candidate(
     if fields["quantity"] <= 0:
         missing.append("available stock")
 
-    images = publishing._source_image_urls(item, source)
+    images = _source_image_urls(item, source)
     return {
         "item_id": str(item.id),
         "item_title": item.title,
@@ -417,3 +417,66 @@ def publish(
         "url": remote.get("url"),
         "title": remote.get("title"),
     }
+
+
+
+def _vinted_source(
+    session: Session,
+    workspace_id: uuid.UUID,
+    item_id: uuid.UUID,
+    source_listing_id: uuid.UUID | None = None,
+) -> models.ChannelListing | None:
+    query = select(models.ChannelListing).where(
+        models.ChannelListing.workspace_id == workspace_id,
+        models.ChannelListing.inventory_item_id == item_id,
+        models.ChannelListing.channel == Channel.VINTED,
+    )
+    if source_listing_id is not None:
+        query = query.where(models.ChannelListing.id == source_listing_id)
+        return session.execute(query).scalar_one_or_none()
+
+    rows = session.execute(query).scalars().all()
+    if not rows:
+        return None
+    rows.sort(
+        key=lambda row: (
+            row.status == ListingStatus.ACTIVE,
+            row.last_seen_at or row.first_seen_at,
+        ),
+        reverse=True,
+    )
+    return rows[0]
+
+
+def _source_image_urls(
+    item: models.InventoryItem,
+    source_listing: models.ChannelListing | None,
+    *,
+    include_master_fallbacks: bool = True,
+) -> list[str]:
+    urls: list[str] = []
+    if source_listing is not None:
+        extra = dict(source_listing.extra or {})
+        raw_urls = extra.get("image_urls")
+        if isinstance(raw_urls, list):
+            urls.extend(
+                str(value).strip()
+                for value in raw_urls
+                if str(value or "").strip()
+            )
+        elif extra.get("image_url"):
+            urls.append(str(extra["image_url"]).strip())
+    if include_master_fallbacks and not urls:
+        attrs = dict(item.attributes or {})
+        raw_urls = attrs.get("image_urls")
+        if isinstance(raw_urls, list):
+            urls.extend(
+                str(value).strip()
+                for value in raw_urls
+                if str(value or "").strip()
+            )
+        for key in ("image_url", "cover_url", "cover_image_url"):
+            value = str(attrs.get(key) or "").strip()
+            if value:
+                urls.append(value)
+    return list(dict.fromkeys(urls))[:12]
