@@ -106,9 +106,11 @@ def test_retired_marketplace_purge_preserves_shared_stock_and_orders(tmp_path, m
                 attributes={"stock_authority": "physical", "stock_base_quantity": 4})
             exclusive = models.InventoryItem(workspace_id=ws, sku="exclusive", title="Imported book", quantity=1,
                 attributes={"connector_import_channel": "biblio"})
-            session.add_all([retired, active, shared, exclusive])
+            independent = models.InventoryItem(workspace_id=ws, sku="manual-stock", title="Independent book",
+                quantity=1, attributes={})
+            session.add_all([retired, active, shared, exclusive, independent])
             session.flush()
-            for item, account in ((shared, retired), (exclusive, retired), (shared, active)):
+            for item, account in ((shared, retired), (exclusive, retired), (shared, active), (independent, retired)):
                 session.add(models.ChannelListing(workspace_id=ws, inventory_item_id=item.id,
                     channel_account_id=account.id, channel=account.channel, external_id=item.sku, title=item.title))
             retired_sale = models.Sale(workspace_id=ws, inventory_item_id=shared.id, channel="biblio",
@@ -129,8 +131,10 @@ def test_retired_marketplace_purge_preserves_shared_stock_and_orders(tmp_path, m
             assert [r.job_type for r in session.scalars(select(BackgroundJob))] == ["noop"]
             assert not list(session.scalars(select(ConnectorCredential)))
             assert not list(session.scalars(select(SellerWorkflowState)))
-            item = session.scalars(select(models.InventoryItem)).one()
-            assert item.sku == "shared"
+            remaining = {item.sku: item for item in session.scalars(select(models.InventoryItem))}
+            assert set(remaining) == {"shared", "manual-stock"}
+            assert remaining["manual-stock"].quantity == 1
+            item = remaining["shared"]
             assert item.quantity == 2
             assert item.attributes["stock_base_quantity"] == 3
             assert "biblio_auto_sync" not in session.get(models.Workspace, ws).settings
