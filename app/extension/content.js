@@ -100,7 +100,22 @@ function listingMetadata(raw){
   };
   return Object.fromEntries(Object.entries(values).filter(([,value])=>value!=null&&value!==""));
 }
-function imageUrls(raw){const rows=[];for(const group of[first(raw,"photos","item_photos","images"),raw?.photo]){if(!group)continue;for(const entry of(Array.isArray(group)?group:[group])){if(!entry)continue;const url=typeof entry==="string"?entry:first(entry,"full_size_url","large_url","url","image_url");if(url&&!rows.includes(String(url)))rows.push(String(url))}}return rows}
+function imageUrls(raw){
+  // The cover and gallery can coexist, and the first gallery field can be
+  // empty or contain only a preview. Prefer the fullest ordered gallery
+  // rather than duplicating different resolutions of the same cover.
+  let best=[];
+  for(const group of [raw?.photos,raw?.item_photos,raw?.images,raw?.photo]){
+    const urls=[];
+    for(const entry of(Array.isArray(group)?group:[group])){
+      if(!entry)continue;
+      const url=typeof entry==="string"?entry:first(entry,"full_size_url","large_url","url","image_url","contentUrl");
+      if(typeof url==="string"&&/^https:\/\//i.test(url)&&!urls.includes(url))urls.push(url);
+    }
+    if(urls.length>best.length)best=urls;
+  }
+  return best;
+}
 function listFrom(payload,keys){if(Array.isArray(payload))return payload;if(!payload||typeof payload!=="object")return[];for(const k of keys)if(Array.isArray(payload[k]))return payload[k];const d=payload.data;if(Array.isArray(d))return d;if(d&&typeof d==="object")for(const k of keys)if(Array.isArray(d[k]))return d[k];return[]}
 function closed(v){const s=String(v||"").toLowerCase().replaceAll("-","_").replaceAll(" ","_");return["cancelled","canceled","completed","complete","closed","finished","refunded","failed"].some(x=>s.includes(x))}
 function listingStatus(raw,forced){if(raw?.is_reserved)return"reserved";if(raw?.is_hidden)return"hidden";if(raw?.is_draft)return"draft";if(raw?.is_closed||raw?.is_sold)return"sold";if(forced)return forced==="closed"?"sold":forced;const s=String(first(raw,"state","item_status","listing_status")||"").toLowerCase();return["sold","reserved","hidden","draft"].includes(s)?s:"active"}
@@ -122,7 +137,7 @@ async function enrichFavouriteDetails(rows,reason,{budget=3,spacing=6000,deadlin
   const pending=[];
   function apply(row,detail,fresh=false){
     row.metadata=fresh?{...(row.metadata||{}),...(detail.metadata||{})}:{...(detail.metadata||{}),...(row.metadata||{})};
-    if(detail.images?.length){row.image_urls=[...new Set([...detail.images,...(row.image_urls||[])])];row.image_url=row.image_urls[0]}
+    if(detail.images?.length&&detail.images.length>=(row.image_urls||[]).length){row.image_urls=[...new Set(detail.images)];row.image_url=row.image_urls[0]}
     if(detail.created&&!row.listed_at){row.listed_at=detail.created;row.listed_at_source="vinted_page"}
     if(detail.age&&!hasListingAge(row))applyPageAge(row,detail.age,"vinted_page_uploaded");
     row.detail_complete=Boolean(detail.full);
@@ -130,7 +145,7 @@ async function enrichFavouriteDetails(rows,reason,{budget=3,spacing=6000,deadlin
   function remember(row,detail){
     const previous=cache[row.id]||{};
     const record={metadata:{...(previous.metadata||{}),...detail.metadata},
-      images:detail.images?.length?detail.images:previous.images||[],
+      images:detail.images?.length>=(previous.images||[]).length&&detail.images?.length?detail.images:previous.images||[],
       created:detail.created||previous.created||null,
       age:detail.age?ageObservation(detail.age):previous.age||null,
       full:detail.source==="next_page"||Boolean(previous.full),retryAt:Date.now()+7*86400000};
@@ -341,7 +356,7 @@ function embeddedJsonObject(source,start){
 function itemPageData(html,id){
   if(typeof html!=="string"||html.length<40)return null;
   const expected=String(id);
-  let chosen=null,source=null;
+  let chosen=null,source=null,pageImages=[];
   // Prefer the item represented in the Next.js React Server Component
   // payload, whose object shape resembles the original JSON API.
   const pieces=[];
@@ -354,6 +369,8 @@ function itemPageData(html,id){
   for(const match of hydration.matchAll(keys)){
     const raw=embeddedJsonObject(hydration,match.index+match[0].lastIndexOf("{"));
     if(!raw||String(first(raw,"id","item_id")||"")!==expected)continue;
+    const gallery=imageUrls(raw);
+    if(gallery.length>pageImages.length)pageImages=gallery;
     if(!chosen||Object.keys(raw).length>Object.keys(chosen).length){
       chosen=raw;source="next_page";
     }
@@ -380,7 +397,7 @@ function itemPageData(html,id){
     }catch{}
   }
   let metadata=chosen?listingMetadata(chosen):{};
-  let images=chosen?imageUrls(chosen):[];
+  let images=pageImages;
   let created=chosen?listingTimestamp(chosen):null;
   if(product){
     if(!metadata.description&&typeof product.description==="string")
@@ -395,7 +412,9 @@ function itemPageData(html,id){
       if(author)metadata.author=metaText(author);
     }
     const photos=[].concat(product.image||[]).map(x=>typeof x==="string"?x:first(x,"url","contentUrl")).filter(x=>typeof x==="string"&&/^https:\/\//i.test(x));
-    if(!images.length)images=photos;
+    const productId=String(first(product,"url","@id")||"").match(/\/items\/(\d+)/)?.[1];
+    const gallery=[...new Set(photos)];
+    if(!images.length||(productId===expected&&gallery.length>images.length))images=gallery;
     if(!source)source="json_ld";
   }
   if(!source||(!Object.keys(metadata).length&&!images.length&&!created))return null;
