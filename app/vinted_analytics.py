@@ -22,7 +22,8 @@ from app.constants import Channel, ListingStatus
 from app.stock_policy import sale_counts_as_sold
 from app.sale_costs import sale_acquisition_cost
 from app.vinted_publication import recover_publication_evidence
-from app.listing_performance import recommendation
+from app.listing_performance import recommendation, comparable_key, recorded_comparables, price_floor
+from app.product_models import ResellerRecord
 
 
 @dataclass(frozen=True)
@@ -311,6 +312,17 @@ def build_vinted_analytics(
         else {}
     )
 
+    records = session.execute(select(ResellerRecord).where(
+        ResellerRecord.workspace_id == workspace_id, ResellerRecord.kind.in_(["expense", "source"])
+    )).scalars().all()
+    expenses_by_item = {}
+    source_records = [r for r in records if r.kind == "source"]
+    sources = [r.data for r in source_records]
+    market = recorded_comparables(source_records, now)
+    for record in records:
+        if record.kind == "expense" and record.data.get("scope") == "item":
+            expenses_by_item.setdefault(record.subject_id, []).append(record.data)
+
     favourite_events = (
         session.execute(
             select(models.FavoriteEvent).where(
@@ -421,6 +433,9 @@ def build_vinted_analytics(
         )
         item = items.get(listing.inventory_item_id)
         category = item.category if item else "general"
+        floor = price_floor(item, listing.currency, expenses_by_item.get(listing.inventory_item_id, []), sources)
+        key = comparable_key(category, item.attributes or {}) if item else None
+        listing_market = {kind:market.get((key, listing.currency, kind), {}) for kind in ("sold","asking")}
         segment = _segment(
             age_days=age_days,
             favourites=favourites,
@@ -478,7 +493,7 @@ def build_vinted_analytics(
                 "price_delta_30d": price_delta_30d,
                 "segment": segment,
                 "recommendation": recommendation(age_days, latest, week, strategy, listing.price_cents,
-                    item.cost_cents if item else None, bool(item and item.currency and item.currency == listing.currency), now),
+                    floor, floor is not None, now, listing_market),
                 "tracked_since": series[0].captured_at.isoformat() if series else None,
             }
         )

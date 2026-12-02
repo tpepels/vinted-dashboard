@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import timedelta
+from datetime import date, timedelta
+from statistics import median
+from collections import defaultdict
+from app.reseller_economics import calculate_deal, cost_allocation
 from urllib.parse import urlsplit
 
 
@@ -28,7 +31,66 @@ def content_fingerprints(row, metadata):
     return result
 
 
-def recommendation(age, latest, baseline, strategy, price, cost, same_currency, now):
+def comparable_key(category, attrs):
+    """Match only explicitly recorded product identifiers."""
+    def norm(value):
+        return " ".join(str(value or "").casefold().split())
+    if category == "bag":
+        brand, model = norm(attrs.get("brand")), norm(attrs.get("model"))
+        return ("bag", brand, model) if brand and model else None
+    if category == "book":
+        isbn = "".join(c for c in str(attrs.get("isbn") or "") if c.isdigit() or c in "Xx").upper()
+        return ("book", isbn) if len(isbn) in (10, 13) else None
+    return None
+
+
+def recorded_comparables(records, now):
+    """Use dated, linked evidence; keep asking and sold observations separate."""
+    grouped = defaultdict(dict)
+    for record in records:
+        source = record.data
+        key = comparable_key(source.get("category"), source)
+        if key is None:
+            continue
+        for c in source.get("comparables") or []:
+            try:
+                observed = date.fromisoformat(c.get("date") or "")
+                url = urlsplit(c.get("url") or "")
+                identity = (url.hostname, url.path.rstrip("/"))
+                price = c.get("price_cents")
+                if (url.scheme not in ("http", "https") or not url.hostname or not url.path
+                        or not now.date()-timedelta(days=365) <= observed <= now.date()
+                        or type(price) is not int or price <= 0 or c.get("kind") not in ("sold", "asking")):
+                    continue
+                group = grouped[(key, c.get("currency"), c["kind"])]
+                if identity not in group or observed > group[identity][0]:
+                    group[identity] = (observed, price)
+            except (TypeError, ValueError):
+                continue
+    return {key: {"count":len(values), "median_cents":round(median(v[1] for v in values.values()))}
+            for key, values in grouped.items() if values}
+
+
+def price_floor(item, listing_currency, expenses, sources):
+    """Recorded unit acquisition and expenses plus the linked sourcing fee/target assumptions."""
+    if item is None or item.cost_cents is None or item.cost_cents < 0 or not item.currency or item.currency != listing_currency:
+        return None
+    if any(e.get("currency") != listing_currency for e in expenses):
+        return None
+    extra, _ = cost_allocation(expenses, 1)
+    source = next((s for s in sources if s.get("inventory_id") == str(item.id)), None)
+    deal = (source or {}).get("deal") or {}
+    if deal and deal.get("currency") != listing_currency:
+        return None
+    # Fixed selling fees are additional; other actual expenses are already included.
+    # Avoid adding the same fee twice if it has been recorded against stock.
+    fixed = 0 if any(e.get("category") == "platform_fee" for e in expenses) else deal.get("fixed_fee_cents", 0)
+    rate = 0 if any(e.get("category") == "platform_fee" for e in expenses) else deal.get("fee_bps", 0)
+    return calculate_deal({"purchase_cents":item.cost_cents + extra + deal.get("target_profit_cents",0),
+                           "fixed_fee_cents":fixed,"fee_bps":rate})["break_even_cents"]
+
+
+def recommendation(age, latest, baseline, strategy, price, cost, same_currency, now, market=None):
     if latest is None or latest.captured_at < now - timedelta(days=14):
         return {"kind": "insufficient", "label": "Collect evidence", "reason": "No recent observation", "priority": 0}
     views, favs = latest.views, latest.favourites
@@ -37,8 +99,12 @@ def recommendation(age, latest, baseline, strategy, price, cost, same_currency, 
             and views >= baseline.views and 3 <= recent_days <= 10 else None)
     fav_gain = (favs - baseline.favourites if baseline and favs is not None
                 and baseline.favourites is not None and 3 <= recent_days <= 10 else None)
+    sold = (market or {}).get("sold") or {}
+    asking = (market or {}).get("asking") or {}
     evidence = {"recent_views": gain, "observed_days": round(recent_days, 1) if gain is not None else None,
-                "views_known": views is not None, "favourites_known": favs is not None}
+                "views_known": views is not None, "favourites_known": favs is not None,
+                "minimum_price_cents":cost if same_currency else None,
+                "sold_comparables":sold,"asking_comparables":asking}
     def result(kind, label, reason, priority, proposed=None):
         return {**evidence, "kind": kind, "label": label, "reason": reason,
                 "priority": priority, "suggested_price_cents": proposed}
@@ -46,14 +112,18 @@ def recommendation(age, latest, baseline, strategy, price, cost, same_currency, 
         return result("momentum", "Hold price", "Recent growth in favourites; monitor before discounting.", 0)
     if age is None or views is None or favs is None:
         return result("insufficient", "Collect evidence", "Posting age or engagement counters are unknown.", 0)
-    if age >= strategy["stale_days"] and favs >= strategy["high_favourites"]:
+    above_market = (price is not None and sold.get("count",0) >= 3 and
+                    price * 100 > sold["median_cents"] * 120)
+    if age >= 14 and above_market or age >= strategy["stale_days"] and favs >= strategy["high_favourites"]:
         proposed = None
         if price is not None and price > 0 and cost is not None and cost >= 0 and same_currency:
-            candidate = max(cost, price * 95 // 100)
+            target = min(price * 95 // 100, sold["median_cents"]) if above_market else price * 95 // 100
+            candidate = max(cost, target)
             if candidate < price:
                 proposed = candidate
         return result("price", "Review price / offer",
-                      "Interest without a completed sale on this active listing. Review comparable items and costs before a manual offer.", 75, proposed)
+                      ("Asking price exceeds the median of recorded sold comparables by more than 20%."
+                       if above_market else "Interest without a completed sale; review price and costs."), 75, proposed)
     if age >= 14 and (views <= 10 or (gain is not None and gain / recent_days < 1)):
         return result("exposure", "Improve visibility", "Little observed exposure; review title, category and first photo.", 80)
     if age >= strategy["very_stale_days"] and favs <= strategy["low_favourites"]:
