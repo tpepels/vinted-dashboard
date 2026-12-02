@@ -388,7 +388,7 @@ def test_vinted_youngest_and_oldest_ignore_only_rows_without_any_vinted_age():
     assert 'const vinted = rows.filter((row) => row.channel === "vinted");' in APP_JS
     assert ".filter((entry) => entry.ageSeconds != null)" in APP_JS
     assert "const unknownVinted = vinted.length - agedVinted.length;" in APP_JS
-    assert '" pending Vinted Uploaded scan"' in APP_JS
+    assert '" without a known posting age"' in APP_JS
     assert '"Exact or Vinted Uploaded age"' in APP_JS
 
 
@@ -482,7 +482,7 @@ def test_inventory_items_always_surface_cross_list_action():
 def test_generic_vinted_relative_age_is_rejected_client_side():
     assert 'row?.channel === "vinted"' in APP_JS
     assert '!String(row?.listed_age_source || "").startsWith("vinted_page")' in APP_JS
-    assert '" pending Vinted Uploaded scan"' in APP_JS
+    assert '" without a known posting age"' in APP_JS
 
 
 
