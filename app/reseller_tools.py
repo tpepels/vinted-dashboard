@@ -476,6 +476,10 @@ def save_expense(payload:ExpenseInput,record_id:uuid.UUID|None=None,context:Requ
             obj=_owned(session,models.Sale if payload.scope=="sale" else models.InventoryItem,payload.subject_id,ws)
             if (obj.currency or "EUR")!=payload.currency: raise HTTPException(422,"Currency must match the item or order")
             if payload.scope=="sale" and obj.direction!="sell": raise HTTPException(422,"Select a seller order")
+            if payload.scope=="acquisition":
+                linked_purchase=session.execute(select(models.Sale.id).where(models.Sale.workspace_id==ws,
+                    models.Sale.inventory_item_id==payload.subject_id,models.Sale.direction=="buy")).first()
+                if linked_purchase:raise HTTPException(409,"A marketplace purchase is already linked to this stock item")
         if record_id:
             existing=_owned(session,ResellerRecord,record_id,ws)
             if existing.kind!="expense":raise HTTPException(404,"Expense not found")
@@ -484,11 +488,11 @@ def save_expense(payload:ExpenseInput,record_id:uuid.UUID|None=None,context:Requ
         row=_save(session,ws,"expense",payload.model_dump(mode="json"),record_id=record_id,subject=payload.subject_id)
         # Re-review affected sales after editing costs; an old confirmation is no longer sufficient.
         if payload.scope=="sale":
-            for review in _records(session,ws,["sale_review"],payload.subject_id):review.data={"complete":False}
+            for review in _records(session,ws,["sale_review"],payload.subject_id):review.data={**review.data,"complete":False}
         elif payload.scope=="item":
             related=session.execute(select(models.Sale.id).where(models.Sale.workspace_id==ws,models.Sale.inventory_item_id==payload.subject_id)).scalars().all()
             if related:
-                for review in session.execute(select(ResellerRecord).where(ResellerRecord.workspace_id==ws,ResellerRecord.kind=="sale_review",ResellerRecord.subject_id.in_(related))).scalars():review.data={"complete":False}
+                for review in session.execute(select(ResellerRecord).where(ResellerRecord.workspace_id==ws,ResellerRecord.kind=="sale_review",ResellerRecord.subject_id.in_(related))).scalars():review.data={**review.data,"complete":False}
         return _serialize(row)
 
 
@@ -541,6 +545,14 @@ def delete_record(record_id:uuid.UUID,context:RequestContext=Depends(require_wri
         if row.kind not in {"expense","source","catalog","photo","budget"}: raise HTTPException(422,"Record cannot be deleted")
         if row.kind=="source" and row.data.get("inventory_id") or row.kind=="expense" and row.record_key:
             raise HTTPException(409,"This record belongs to a recorded purchase")
+        if row.kind=="expense":
+            scope=row.data["scope"]
+            related=[row.subject_id] if scope=="sale" else session.execute(select(models.Sale.id).where(
+                models.Sale.workspace_id==ws,models.Sale.inventory_item_id==row.subject_id)).scalars().all() if scope=="item" else []
+            if related:
+                for review in session.execute(select(ResellerRecord).where(ResellerRecord.workspace_id==ws,
+                    ResellerRecord.kind=="sale_review",ResellerRecord.subject_id.in_(related))).scalars():
+                    review.data={**review.data,"complete":False}
         session.delete(row)
         return {"ok":True}
 

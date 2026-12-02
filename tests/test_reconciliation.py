@@ -402,3 +402,25 @@ def test_reconciliation_api_requires_explicit_apply(monkeypatch):
     inventory_after = client.get("/api/app/inventory").json()
     assert inventory_after["count"] == 1
     assert len(inventory_after["items"][0]["listings"]) == 2
+
+
+def test_reseller_records_follow_explicit_stock_merge():
+    from app.product_models import ResellerRecord, SellerWorkflowState
+    workspace_id = _workspace()
+    with db.session_scope() as session:
+        target = models.InventoryItem(workspace_id=workspace_id, sku="BAG-A", title="Bag", category="bag", quantity=1, status="active")
+        source = models.InventoryItem(workspace_id=workspace_id, sku="BAG-B", title="Bag", category="bag", quantity=1, status="active")
+        session.add_all([target, source])
+        session.flush()
+        target_id, source_id = target.id, source.id
+        expense = ResellerRecord(workspace_id=workspace_id, kind="expense", subject_id=source_id, data={"scope":"item","subject_id":str(source_id),"amount_cents":500})
+        restoration = ResellerRecord(workspace_id=workspace_id, kind="restoration", subject_id=source_id, record_key=str(source_id), data={"stage":"restore"})
+        photo = ResellerRecord(workspace_id=workspace_id, kind="photo", subject_id=source_id, data={"jpeg":"sample"})
+        candidate = ResellerRecord(workspace_id=workspace_id, kind="source", data={"inventory_id":str(source_id)})
+        session.add_all([expense, restoration, photo, candidate, SellerWorkflowState(workspace_id=workspace_id, task_key="prep:"+str(source_id), data={"stage":"restore"})])
+        session.flush()
+        apply_reconciliation_merges(session, workspace_id, [(target_id, source_id)])
+        assert expense.subject_id == restoration.subject_id == photo.subject_id == target_id
+        assert expense.data["subject_id"] == restoration.record_key == candidate.data["inventory_id"] == str(target_id)
+        assert session.get(SellerWorkflowState, (workspace_id,"prep:"+str(target_id))).data["stage"] == "restore"
+        assert session.get(models.InventoryItem,source_id) is None
