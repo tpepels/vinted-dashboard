@@ -1002,7 +1002,7 @@ relocateConnectorPanels();
 // original DOM nodes; switching sections never rebuilds or resets user input.
 const workspaceTabState = {};
 const commonPageViews = new Set(["today","inventory","sourcing","listings","sales","finance","analytics","connections","settings"]);
-const legacyWorkspaceRoutes = {reconcile:["inventory","match"],imports:["settings","files"]};
+const legacyWorkspaceRoutes = {reconcile:["inventory","match"],imports:["settings","files"],"sales/costs":["finance","costs"],"analytics/finance":["finance","overview"],"listings/favourites":["sourcing","favourites"]};
 function activateWorkspaceTab(group, tab, {load: shouldLoad=true, history=true}={}) {
   if(group==="sales"&&tab==="costs"){group="finance";tab="costs";}
   if(group==="analytics"&&tab==="finance"){group="finance";tab="overview";}
@@ -1207,7 +1207,7 @@ window.addEventListener("popstate", () => {
 });
 
 async function selectView(view, {historyMode = "push", tab = null} = {}) {
-  const alias=legacyWorkspaceRoutes[view];
+  const alias=legacyWorkspaceRoutes[tab?view+"/"+tab:view];
   if(alias){[view,tab]=alias;}
   else if(view.includes("/")){[view,tab]=view.split("/");}
   if (!commonPageViews.has(view) && !connectorPageViews.has(view)) view = "today";
@@ -1219,6 +1219,14 @@ async function selectView(view, {historyMode = "push", tab = null} = {}) {
   if (window.matchMedia("(max-width: 900px)").matches
       && !$("#shell").classList.contains("sidebar-collapsed")) {
     setSidebarCollapsed(true, false);
+  }
+  if(commonPageViews.has(view)){
+    const bar=$('[data-workspace-tabs="'+view+'"]');
+    if(bar){
+      const available=Array.from(bar.querySelectorAll("[data-workspace-tab]")).map(b=>b.dataset.workspaceTab);
+      if(!available.includes(tab))tab=historyMode==="none"?available[0]:(workspaceTabState[view]||available[0]);
+      if(!available.includes(tab))tab=available[0];
+    }
   }
   const route=hashForView(view)+(tab && commonPageViews.has(view)?"/"+tab:"");
   if (historyMode !== "none" && window.location.hash !== route) {

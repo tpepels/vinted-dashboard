@@ -4,12 +4,12 @@ PR #125; remove this file in the final pre-merge commit. Do not mark a phase com
 
 | Phase | Scope | Status |
 |---|---|---|
-| R0 | Canonical restoration state; financial review fingerprints; known quantities; acquisition reconciliation; workspace isolation | In progress |
-| R1 | Shared economics; typed relational records and migrations; workspace lifecycle; precise caching; modular UI | Open |
-| R2 | Nine clear destinations, icon navigation, deep links, compact width/height layout | Open |
-| R3 | Category defaults and shared views; dirty forms; sourcing shortlist; repair workflow; compact batch shipping; actionable Today; bundle defaults | Open |
-| R4 | Catalog integration; complete purchase metadata; comparables; repricing assumptions; duplicate evidence; consistent financial report and settlement | Open |
-| R5 | End-to-end and responsive browser tests, migrations, regressions, performance, final CI and review | Open |
+| R0 | Canonical restoration state; financial review fingerprints; known quantities; acquisition reconciliation; workspace isolation | Implemented in part; manual purchase reconciliation remains |
+| R1 | Shared economics; typed relational records and migrations; workspace lifecycle; precise caching; modular UI | Core refactor committed; further query and UI lifecycle work open |
+| R2 | Nine clear destinations, icon navigation, deep links, compact width/height layout | Implementation committed; browser verification open |
+| R3 | Category defaults and shared views; dirty forms; sourcing shortlist; repair workflow; compact batch shipping; actionable Today; bundle defaults | Substantial implementation committed; remaining interactions open |
+| R4 | Catalog integration; complete purchase metadata; comparables; repricing assumptions; duplicate evidence; consistent financial report and settlement | Substantial implementation committed; reconciliation and consistency checks open |
+| R5 | End-to-end and responsive browser tests, migrations, regressions, performance, final CI and review | In progress; release blocked |
 
 ## Findings ledger
 - R0: split preparation/restoration stage, stale reviewed profit, unknown quantity, duplicate purchase cash, account-switch stale responses.
@@ -41,3 +41,11 @@ PR #125; remove this file in the final pre-merge commit. Do not mark a phase com
 - Shipping/Today: compact order rows with disclosed details, quantity provenance, closed history, direct pack/dispatch, atomic batch endpoint preserving carrier/tracking, quick preparation transitions and event-specific price-drop dismissal. Added batch rollback and data-preservation regression. Marketplace order status is never mutated. Verification pending.
 
 - Purchase conversion and bridge ingestion now reconcile a sourced physical item against a unique exact Vinted account/item purchase, with currency and conflict checks. Condition is copied to the physical stock field. Repeated titles, ISBNs and models are displayed separately from potential physical duplicates. Explicit ambiguous/manual purchase reconciliation remains open.
+
+- CI 46902627966 (f79898c2): Python 670 passed, 39 skipped; responsive tables, category tables, listing feed cache and listed frontend checks passed. Revenue browser harness failed with duplicate `$` declaration due to replacement-string interpolation of inline JS. Fixed harness to use callback replacement, added nine-icon assertion, and normalized moved legacy tab URLs and default tab history. New CI needed for the purchase reconciliation and these changes.
+
+## Remaining acceptance blockers
+- Explicit resolution of ambiguous/manual purchases; precise cash reconciliation for batches with multiple acquisitions; regression tests for purchase arrival order and conflicts.
+- Custom-field definition rename/removal and validation across layouts, stronger dirty-form transition coverage, full multi-item shipping contents and batch interaction checks, grouped before/after repair photo presentation, and remaining finance/sourcing refresh and catalog interaction tests.
+- Review all query scopes, reduce broad expense/report fetches and redundant workflow requests; test workspace isolation, migration downgrade with data, and performance.
+- Browser walkthrough for all nine pages, deep links/back navigation, full purchasing-to-sale workflow, and the requested 1280×720, 1024×600, 768×1024, 390×844 viewports. No release or merge until all phases are verified.

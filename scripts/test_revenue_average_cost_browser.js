@@ -130,6 +130,8 @@ const browserTest=String.raw`
     document.querySelector('.nav[data-view="inventory"]').click();
     await sleep(150);
     result.initialView=document.querySelector("#inventory").classList.contains("active");
+    const navigation=Array.from(document.querySelectorAll(".nav"));
+    result.navigationIcons=navigation.length===9&&navigation.every(button=>button.querySelector("svg")&&button.getAttribute("aria-label"));
     const button=document.querySelector("#inventory-average-cost-open");
     result.clickHandler=typeof button.onclick==="function";
     button.click();
@@ -224,9 +226,9 @@ const browserTest=String.raw`
   });
 `;
 const resultHtml=html.replace('<link rel="stylesheet" href="/app-static/styles.css">',
-  "<style>"+css+"</style>").replace(
+  ()=>"<style>"+css+"</style>").replace(
   '<script src="/app-static/app.js"></script>',
-  "<script>"+bootstrap+"</script><script>"+app+"</script><script>"+browserTest+"</script>");
+  ()=>"<script>"+bootstrap+"</script><script>"+app+"</script><script>"+browserTest+"</script>");
 const tmp=fs.mkdtempSync(path.join(os.tmpdir(),"dashboard-e2e-"));
 const file=path.join(tmp,"test.html");
 try {
@@ -244,7 +246,7 @@ try {
   console.log("BROWSER_E2E_REPORT "+JSON.stringify(result));
   assert(!result.error,"Browser test failed: "+JSON.stringify(result));
   assert.deepEqual(result.errors,[],"Page had JavaScript errors: "+JSON.stringify(result.errors));
-  for(const key of ["initialView","clickHandler","formOpens","previewWorks","applyEnabled","applied","reportFailureIsolated",
+  for(const key of ["initialView","navigationIcons","clickHandler","formOpens","previewWorks","applyEnabled","applied","reportFailureIsolated",
     "backfillFormVisible","backfillPreview","backfillApplyEnabled","backfillRecorded",
     "bookQuantitySaved","manualHistoricEdit",
     "salesDashboardTabs","costCoverageRemoved","monthlyChart90","vintedDashboardVisible",
