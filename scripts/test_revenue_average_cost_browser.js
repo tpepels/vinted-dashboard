@@ -12,8 +12,7 @@ const {execFileSync} = require("node:child_process");
 const root=path.join(__dirname,"..");
 const html=fs.readFileSync(path.join(root,"app/product_static/index.html"),"utf8");
 const css=fs.readFileSync(path.join(root,"app/product_static/styles.css"),"utf8");
-const app=fs.readFileSync(path.join(root,"app/product_static/app.js"),"utf8");
-assert(!app.includes("</script>"),"Unsafe inline source for browser test");
+const scripts=["category_tables.js","app.js","reseller_tools.js"];
 const bootstrap=String.raw`
   (()=>{
   window.dashboardTestErrors=[];
@@ -225,10 +224,20 @@ const browserTest=String.raw`
     document.body.append(out);
   });
 `;
-const resultHtml=html.replace('<link rel="stylesheet" href="/app-static/styles.css">',
-  ()=>"<style>"+css+"</style>").replace(
-  '<script src="/app-static/app.js"></script>',
-  ()=>"<script>"+bootstrap+"</script><script>"+app+"</script><script>"+browserTest+"</script>");
+let resultHtml=html.replace('<link rel="stylesheet" href="/app-static/styles.css">',
+  ()=>"<style>"+css+"</style>");
+for(const [index,name] of scripts.entries()){
+  const source=fs.readFileSync(path.join(root,"app/product_static",name),"utf8");
+  assert(!/<\/script/i.test(source),"Unsafe inline source for browser test: "+name);
+  const tag='<script src="/app-static/'+name+'"></script>';
+  assert(resultHtml.includes(tag),"Missing browser test asset: "+name);
+  resultHtml=resultHtml.replace(tag,()=>(
+    (index===0?"<script>"+bootstrap+"</script>":"")+
+    "<script>"+source+"</script>"+
+    (index===scripts.length-1?"<script>"+browserTest+"</script>":"")
+  ));
+}
+assert(!resultHtml.includes('<script src="/app-static/'),"Uninlined dashboard script in browser fixture");
 const tmp=fs.mkdtempSync(path.join(os.tmpdir(),"dashboard-e2e-"));
 const file=path.join(tmp,"test.html");
 try {
