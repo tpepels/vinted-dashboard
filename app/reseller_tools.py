@@ -228,10 +228,13 @@ def _save(session, workspace_id, kind, data, *, record_id=None, subject=None, ke
 
 def inventory_financial_fields(session,workspace_id,items,serialized):
     """Attach shared stock economics to every category, not just bags."""
-    records=_records(session,workspace_id,["expense","restoration","source"])
+    ids=[item.id for item in items]
+    records=domain_records(session,workspace_id,["expense","restoration"],ids)
     by_item,_=_expense_map([r for r in records if r.kind=="expense"])
     restorations={r.subject_id:r.data for r in records if r.kind=="restoration"}
-    sources={str(r.inventory_id):r.data for r in records if r.kind=="source" and r.inventory_id}
+    sources={str(r.inventory_id):r.data for r in session.execute(select(SourcingAssessment).where(
+        SourcingAssessment.workspace_id==workspace_id,SourcingAssessment.inventory_id.in_(ids)
+    )).scalars()} if ids else {}
     stages=states_for(session,workspace_id)
     for item,row in zip(items,serialized):
         restoration=restorations.get(item.id,{})
@@ -284,6 +287,18 @@ class TableLayout(BaseModel):
     shown: list[str] = Field(default_factory=list,max_length=150)
     customNames: list[Annotated[str,Field(min_length=1,max_length=48)]] = Field(default_factory=list,max_length=50)
     widths: dict[str, Annotated[StrictInt,Field(ge=48,le=1200)]] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_custom_fields(self):
+        names=[validate_custom_name(name) for name in self.customNames]
+        if names!=self.customNames or len(set(names))!=len(names):
+            raise ValueError("Custom field names must be distinct and trimmed")
+        for key in [*self.order,*self.hidden,*self.shown,*self.widths]:
+            if key.startswith("attr:custom:"):
+                name=key.removeprefix("attr:custom:")
+                if validate_custom_name(name)!=name:
+                    raise ValueError("Invalid custom field column")
+        return self
 
 
 class SavedTableView(BaseModel):
@@ -728,7 +743,8 @@ def save_expense(payload:ExpenseInput,record_id:uuid.UUID|None=None,context:Requ
 
 
 def _sale_snapshot(session, workspace_id, sale, item, review=None):
-    expenses=_records(session,workspace_id,["expense"])
+    subjects=[sale.id]+([item.id] if item is not None else [])
+    expenses=domain_records(session,workspace_id,["expense"],subjects)
     by_item,by_sale=_expense_map(expenses)
     return sale_financial_inputs(sale,item,by_item[sale.inventory_item_id],by_sale[sale.id],review)
 
