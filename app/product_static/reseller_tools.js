@@ -6,8 +6,9 @@ globalThis.ResellerTools = (() => {
   const prefix="/api/app/reseller";
   let token=0, financeSeq=0, sourceSeq=0, modelSeq=0, financeData=null, reportLoaded=false, context=null;
   const dirty=new Set();
+  let pendingAction=null;
   function resetSession(){
-    token++; financeSeq++; sourceSeq++; modelSeq++; dirty.clear(); financeData=null; catalogData=null; reportLoaded=false; context=null;
+    token++; financeSeq++; sourceSeq++; modelSeq++; dirty.clear(); pendingAction=null; financeData=null; catalogData=null; reportLoaded=false; context=null;
     clearTimeout(calcTimer); calculationSeq++;
     body.replaceChildren(); error.textContent="";
     document.getElementById("finance-report").replaceChildren();
@@ -56,7 +57,7 @@ globalThis.ResellerTools = (() => {
   function show(t,html,ctx=null){if(t!==token||!dialog.open)return;body.innerHTML=html;context=ctx;error.textContent="";}
   function close(){dirty.clear();token++;context=null;if(dialog.open)dialog.close();}
   dialog.addEventListener("close",()=>{if(!dialog.open){dirty.clear();token++;context=null;}});
-  dialog.addEventListener("cancel",e=>{if(dirty.size&&!window.confirm("Discard unsaved changes?"))e.preventDefault();});
+  dialog.addEventListener("cancel",e=>{if(pendingAction||(dirty.size&&!window.confirm("Discard unsaved changes?")))e.preventDefault();});
   function setError(e){if(dialog.open)error.textContent=e.message||String(e);else flash(e.message||String(e),true);}
   const moneyFields=[
     ["Purchase price","purchase_cents"],["Inbound shipping","purchase_shipping_cents"],["Buyer protection","buyer_protection_cents"],
@@ -331,6 +332,7 @@ globalThis.ResellerTools = (() => {
     const button=e.target.closest("[data-reseller-action]");if(!button)return;
     const a=button.dataset.resellerAction,id=button.dataset.id,ctx=context;
     e.preventDefault();
+    if(pendingAction)return;
     const inPlace=["add-comparable","remove-comparable","add-task","remove-task"].includes(a);
     if(inPlace){const owner=button.closest("form");if(owner)dirty.add(owner);}
     else if(dialog.open&&dirty.size&&!window.confirm("Discard unsaved changes?"))return;
@@ -371,7 +373,8 @@ globalThis.ResellerTools = (() => {
   document.addEventListener("change",e=>{const node=e.target.closest("[data-reseller-form]");if(node&&!["bundle","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);});
   document.addEventListener("submit",async e=>{
     const node=e.target,kind=node.dataset.resellerForm;if(!kind)return;
-    e.preventDefault();if([...dirty].some(other=>other!==node)){setError(new Error("Save the other changes in this dialog first."));return;}const ctx=context,v=new FormData(node),button=node.querySelector('button[type="submit"]');button.disabled=true;error.textContent="";
+    e.preventDefault();if(pendingAction)return;if([...dirty].some(other=>other!==node)){setError(new Error("Save the other changes in this dialog first."));return;}const ctx=context,v=new FormData(node),button=node.querySelector('button[type="submit"]');button.disabled=true;error.textContent="";
+    const action={};pendingAction=action;
     try{
       if(kind==="source"){
         const payload={favourite_id:ctx.favouriteId,title:get(v,"title"),category:get(v,"category"),brand:get(v,"brand"),model:get(v,"model"),isbn:get(v,"category_isbn"),condition:get(v,"condition"),item_fields:Object.fromEntries([...node.querySelectorAll("[data-source-field]")].map(e=>[e.dataset.sourceField,e.value.trim()])),seller:get(v,"seller"),url:get(v,"url"),status:get(v,"status"),difficulty:get(v,"difficulty"),authenticity:get(v,"authenticity"),expected_days:get(v,"expected_days")===""?null:Number(v.get("expected_days")),note:get(v,"note"),deal:readDeal(v),comparables:comparisonRows(node)};
@@ -401,7 +404,7 @@ globalThis.ResellerTools = (() => {
       }else if(kind==="bundle")await calcBundle(node);
       else if(kind==="budget"){await post("/budgets",{month:get(v,"month"),currency:currency(v),amount_cents:cents(v,"amount_cents")});close();await loadFinance();}
       if(kind!=="bundle")flash("Saved.");
-    }catch(err){setError(err);}finally{button.disabled=false;}
+    }catch(err){if(pendingAction===action)setError(err);}finally{if(pendingAction===action)pendingAction=null;button.disabled=false;}
   });
   return {resetSession,loadFinance,openSource,openDuplicates,loadSourcing:tab=>tab==="models"?catalog():sourceList(),analyticsLoaded:()=>reportLoaded,markAnalyticsLoaded:()=>{reportLoaded=true;}};
 })();
