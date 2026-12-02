@@ -1,0 +1,23 @@
+# Reseller branch correction tracker (temporary)
+
+PR #125; remove this file in the final pre-merge commit. Do not mark a phase complete until implementation, integration and regression verification are complete. No merge or deployment while blockers remain.
+
+| Phase | Scope | Status |
+|---|---|---|
+| R0 | Canonical restoration state; financial review fingerprints; known quantities; acquisition reconciliation; workspace isolation | In progress |
+| R1 | Shared economics; typed relational records and migrations; workspace lifecycle; precise caching; modular UI | Open |
+| R2 | Nine clear destinations, icon navigation, deep links, compact width/height layout | Open |
+| R3 | Category defaults and shared views; dirty forms; sourcing shortlist; repair workflow; compact batch shipping; actionable Today; bundle defaults | Open |
+| R4 | Catalog integration; complete purchase metadata; comparables; repricing assumptions; duplicate evidence; consistent financial report and settlement | Open |
+| R5 | End-to-end and responsive browser tests, migrations, regressions, performance, final CI and review | Open |
+
+## Findings ledger
+- R0: split preparation/restoration stage, stale reviewed profit, unknown quantity, duplicate purchase cash, account-switch stale responses.
+- R1: polymorphic JSON records, orphan/merge handling, duplicated economic calculations, frontend globals, read-only POST invalidation, keystroke requests, duplicate workflow loads, full shortlist/expense subject requests, broad report reads and full form rebuilds.
+- R2: sourcing/finances misplaced, redundant listing review and reconciliation, duplicate connector shortcuts, mobile and short-height header, dual finance date controls.
+- R3: category-specific defaults, persistent workspace layouts/custom fields, efficient editing, dirty form protection, catalogue-assisted assessments, before/after labelled photos and defect relationships, packing/dispatch/batch, order history and contents, direct daily tasks/dismissal, bundle preference and rounding.
+- R4: stale source prices, catalogue rename identity, age provenance, expanded-details crash, finance refresh, true duplicate vs repeated edition/model, cost provenance, planned costs and fees, shared price selection, metadata transfer, readiness checklist, confirmed vs estimated sale figures and settlement.
+- R5: CI, browser journey, mobile and short laptop screen sizes, performance and migration evidence.
+
+## Log
+- Baseline reviewed: 4eb9ba19924d6434d0b669498bf830dd4d460b7b. Implementation begins here. No phase verified yet.
