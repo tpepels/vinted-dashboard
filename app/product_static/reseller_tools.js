@@ -192,13 +192,28 @@ globalThis.ResellerTools = (() => {
   }
   function repairTasks(formNode){return [...formNode.querySelectorAll(".repair-task")].map(r=>{const v=n=>r.querySelector('[name="'+n+'"]').value;return {id:r.dataset.taskId,defect:v("task_defect"),technique:v("task_technique"),products:v("task_products"),result:v("task_result"),done:r.querySelector('[name="task_done"]').checked};});}
   const expenseTable=(rows,c)=>table(["Date","Expense","Cost","Minutes",""],rows.map(e=>[esc(e.date),esc(e.category)+(e.note?'<div class="sub">'+esc(e.note)+'</div>':""),esc(showMoney(e.amount_cents,e.currency||c)),esc(e.minutes||"—"),e.scope==="acquisition"?"":btn("Edit","edit-expense",e.id)+btn("Delete","delete-expense",e.id)]));
+  function restorationPhotoGroups(photos,tasks){
+    const groups = new Map([["", {label:"General", photos:[]}]]);
+    for(const task of tasks)groups.set(String(task.id),{label:task.defect||"Repair task",photos:[]});
+    for(const photo of photos){
+      const key=String(photo.task_id||"");
+      if(!groups.has(key))groups.set(key,{label:"Unlinked repair",photos:[]});
+      groups.get(key).photos.push(photo);
+    }
+    const renderPhoto=p=>'<figure><a href="'+prefix+'/photos/'+attr(p.id)+'" target="_blank" rel="noreferrer"><img loading="lazy" src="'+prefix+'/photos/'+attr(p.id)+'" alt="'+attr(p.label||p.phase+" repair photo")+'"></a><figcaption>'+esc([p.label,when(p.date)].filter(Boolean).join(" · "))+btn("Delete","delete-photo",p.id)+'</figcaption></figure>';
+    return [...groups.values()].filter(g=>g.photos.length).map(g=>
+      '<section class="repair-photo-group"><h4>'+esc(g.label)+'</h4><div class="repair-photo-phases">'+
+      ["before","during","after"].map(phase=>'<div class="repair-photo-phase"><h5>'+esc(phase[0].toUpperCase()+phase.slice(1))+'</h5><div class="reseller-photo-grid">'+
+      (g.photos.filter(p=>p.phase===phase).map(renderPhoto).join("")||'<p class="muted">No photos</p>')+'</div></div>').join("")+'</div></section>').join("");
+  }
   async function itemTools(id){
     const t=open("Stock details"),data=await api(prefix+"/items/"+encodeURIComponent(id)),i=data.item,r=data.restoration||{},c=i.currency;
+    if(t!==token||!dialog.open)return;
     document.getElementById("reseller-dialog-title").textContent=i.title;
     const restoration=i.category==="bag"?form("restoration",grid(select("Stage","stage",stageOptions,r.stage||"inspect")+select("Authentication","authenticity",authentication,r.authenticity||"unknown")+cashInput("Target selling price","target_price_cents",r.target_price_cents??i.attributes?.default_price_cents)+cashInput("Planned repair budget","planned_cost_cents",r.planned_cost_cents))
       +area("Inspection / defects","inspection",r.inspection)+area("Authentication evidence","authentication_notes",r.authentication_notes)
       +disclosure("Repair checklist",'<div id="repair-tasks">'+(r.tasks||[]).map(taskRow).join("")+'</div>'+actions(btn("Add repair","add-task")),true)+actions(submit("Save restoration"))):"";
-    const photos=i.category==="bag"?disclosure("Defect photos ("+data.photos.length+")",'<div class="reseller-photo-grid">'+data.photos.map(p=>'<figure><a href="'+prefix+'/photos/'+attr(p.id)+'" target="_blank" rel="noreferrer"><img loading="lazy" src="'+prefix+'/photos/'+attr(p.id)+'" alt="Defect photo"></a><figcaption>'+esc([p.phase,p.label,(r.tasks||[]).find(t=>t.id===p.task_id)?.defect,when(p.date)].filter(Boolean).join(" · "))+btn("Delete","delete-photo",p.id)+'</figcaption></figure>').join("")+'</div>'+form("photo",label("Add defect photo",'<input type="file" name="photo" accept="image/*" required>')+grid(select("Phase","phase",[["before","Before"],["during","During"],["after","After"]],"before")+field("Caption","label","", "text",'maxlength="200"')+select("Repair task","task_id",[["","General"],...(r.tasks||[]).filter(t=>t.id).map(t=>[t.id,t.defect])],""))+actions(submit("Upload photo"))),Boolean(data.photos.length)):"";
+    const photos=i.category==="bag"?disclosure("Defect photos ("+data.photos.length+")",restorationPhotoGroups(data.photos,r.tasks||[])+form("photo",label("Add defect photo",'<input type="file" name="photo" accept="image/*" required>')+grid(select("Phase","phase",[["before","Before"],["during","During"],["after","After"]],"before")+field("Caption","label","", "text",'maxlength="200"')+select("Repair task","task_id",[["","General"],...(r.tasks||[]).filter(t=>t.id).map(t=>[t.id,t.defect])],""))+actions(submit("Upload photo"))),Boolean(data.photos.length)):"";
     show(t,'<p class="muted">'+esc(i.sku+" · "+i.category+" · Qty "+i.quantity)+'</p>'+summary([["Acquisition / unit",showMoney(i.cost_cents,c)],["Additional cost / unit",showMoney(data.extra_unit_cents,c)],["Working minutes / unit",data.minutes_per_unit??"—"]])+restoration+photos+title("Expenses and time")+actions(btn("Record expense","expense-item",id,true))+expenseTable(data.expenses,c),{kind:"item",id,data});
   }
   async function saleTools(id){
@@ -267,12 +282,20 @@ globalThis.ResellerTools = (() => {
   }
   async function loadFinance(){
     const request=++financeSeq,epoch=resellerSessionEpoch,query=financeParams(),host=document.getElementById("finance-report");
-    document.getElementById("finance-export").href=prefix+"/finance.csv"+query;host.textContent="Loading…";
-    const data=await api(prefix+"/finance"+query);if(request!==financeSeq||epoch!==resellerSessionEpoch)return;
-    financeData=data;renderFinance();
+    const group=host.querySelector("#finance-group")?.value||"category";
+    const openSections = new Set([...host.querySelectorAll("details[open] > summary")].map(s=>s.textContent));
+    host.setAttribute("aria-busy","true");
+    if(!financeData)host.textContent="Loading…";
+    try{
+      const data=await api(prefix+"/finance"+query);if(request!==financeSeq||epoch!==resellerSessionEpoch)return;
+      financeData=data;
+      document.getElementById("finance-export").href=prefix+"/finance.csv"+query;
+      renderFinance(group);
+      host.querySelectorAll("details > summary").forEach(s=>{if(openSections.has(s.textContent))s.parentElement.open=true;});
+    }finally{if(request===financeSeq)host.removeAttribute("aria-busy");}
   }
-  function renderFinance(){
-    const d=financeData;if(!d)return;const host=document.getElementById("finance-report"),group=host.querySelector("#finance-group")?.value||"category";
+  function renderFinance(group="category"){
+    const d=financeData;if(!d)return;const host=document.getElementById("finance-report");
     host.innerHTML=d.totals.map(t=>'<div class="card reseller-finance-card">'+title(t.currency)+summary([["Completed orders",t.orders],["Reviewed / actual",t.complete+" / "+t.orders],["Revenue",showMoney(t.revenue_cents,t.currency)],["Net profit (reviewed)",showMoney(t.profit_cents,t.currency)],["After overhead",showMoney(t.net_after_overhead_cents,t.currency)],["Profit / item",showMoney(t.profit_per_item_cents,t.currency)],["Profit / hour",showMoney(t.profit_per_hour_cents,t.currency)],["Median days to sell",t.median_days_to_sale??"—"]])+'</div>').join("")
       +'<div class="card reseller-finance-card">'+title("Capital in unsold stock")+table(["Currency","Recorded investment","Estimated investment","Items without cost"],d.capital.map(r=>[esc(r.currency),esc(showMoney(r.known_cents,r.currency)),esc(showMoney(r.estimated_cents,r.currency)),esc(r.unknown_items)]))+'</div>'
       +'<div class="card reseller-finance-card">'+title("Profit breakdown")+select("Group by","finance_group",[["category","Category"],["brand","Brand"],["author","Author"],["publisher","Publisher"],["marketplace","Marketplace"]],group).replace('<select name="finance_group"','<select id="finance-group" name="finance_group"')+'<div id="finance-group-report"></div></div>'
