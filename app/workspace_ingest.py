@@ -18,6 +18,7 @@ from sqlalchemy import select, update
 
 from app import db, models
 from app.category_fields import BAG_TAXONOMY_SEGMENTS
+from app.listing_performance import content_fingerprints
 from app.vinted_favourites import merge_favourite_details
 from app.connectors.workspace_sync import recompute_inventory_item
 from app.stock_relations import create_provisional_item, is_physical
@@ -509,6 +510,7 @@ def _listing_item(
                     "listed_age_text": listed_age_text,
                     "url": row.get("vinted_url") or row.get("url"),
                     "metadata": metadata,
+                    "content_fingerprints": content_fingerprints(row, incoming_metadata),
                 },
             )
         )

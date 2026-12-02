@@ -17,3 +17,6 @@ master item in the workspace database. Listing and favourite values are read-onl
 stock category fields and location can be edited directly in the table.
 No additional marketplace requests are made for these functions.
 Category and custom stock fields can also be updated or cleared on selected items through bulk edit.
+
+## Listing review
+Analytics → Listings: local recommendations use actual observed counters, posting age and recent coverage. Optional review price is 5% lower, never below recorded acquisition cost in the same currency; check other costs and comparables independently. No automatic marketplace edits. Listing history records detected price/content changes and seller-confirmed interventions; before/after rates require at least three observed days on each side and flag overlapping edits. Legacy content coverage is incomplete.

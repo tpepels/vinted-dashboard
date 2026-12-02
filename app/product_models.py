@@ -278,3 +278,16 @@ class ServiceHeartbeat(Base):
         index=True,
     )
     detail: Mapped[dict[str, Any]] = mapped_column(JSONVariant, nullable=False, default=dict)
+
+
+class ListingIntervention(Base):
+    """A seller-confirmed edit, independent of marketplace synchronization."""
+    __tablename__ = "listing_interventions"
+    __table_args__ = (Index("ix_listing_interventions_lookup", "workspace_id", "listing_id", "happened_at"),)
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False)
+    listing_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("channel_listings.id", ondelete="CASCADE"), nullable=False)
+    kind: Mapped[str] = mapped_column(String(30), nullable=False)
+    happened_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=_utcnow)
+    note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    price_cents: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)

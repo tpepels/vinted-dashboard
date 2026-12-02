@@ -38,7 +38,8 @@ from app.marketplace_operations import (
     queue_operation, retry_operation, serialize as serialize_marketplace_operation,
     start_inline, complete_operation, fail_operation,
 )
-from app.product_models import MarketplaceOperation, CrossChannelAction
+from app.product_models import MarketplaceOperation, CrossChannelAction, ListingIntervention
+from app.listing_performance import change_history
 
 from app.auth import (
     RequestContext,
@@ -4492,18 +4493,17 @@ def today(context: RequestContext = Depends(require_context)):
             now=now,
             listing_limit=None,
         )
-        segment_actions = {
-            "low_interest_stale": ("Refresh listing", 80),
-            "high_interest_stale": ("Review price", 75),
-        }
         actions: list[dict[str, Any]] = []
         work_queue: list[dict[str, Any]] = []
 
         for row in behavior.get("listings") or []:
-            suggestion = segment_actions.get(row.get("segment"))
-            if suggestion is None:
+            recommendation = row.get("recommendation") or {}
+            if recommendation.get("priority", 0):
+                label, priority = recommendation["label"], recommendation["priority"]
+            elif recommendation.get("kind") == "insufficient" and row.get("age_days") is not None and row["age_days"] >= settings["very_stale_days"]:
+                label, priority = "Review stale listing evidence", 50
+            else:
                 continue
-            label, priority = suggestion
             action = {
                 "listing_id": row["listing_id"],
                 "item_id": row.get("item_id"),
@@ -4518,7 +4518,9 @@ def today(context: RequestContext = Depends(require_context)):
                 "url": row.get("url"),
             }
             actions.append(action)
-            detail_parts = [f'{row["age_days"]} days online']
+            detail_parts = [recommendation.get("reason", "Review listing")]
+            if row["age_days"] is not None:
+                detail_parts.append(f'{row["age_days"]} days online')
             if row.get("favourites") is not None:
                 detail_parts.append(f'{row["favourites"]} favourites')
             if row.get("views_gain_7d"):
@@ -4531,12 +4533,13 @@ def today(context: RequestContext = Depends(require_context)):
                     "title": row["title"],
                     "label": label,
                     "detail": " · ".join(detail_parts),
-                    "view": "listings",
+                    "view": "analytics",
+                    "listing_id": row["listing_id"],
                     "url": row.get("url"),
                 }
             )
 
-        actions.sort(key=lambda row: (-row["priority"], -row["age_days"]))
+        actions.sort(key=lambda row: (-row["priority"], -(row["age_days"] or 0)))
 
         cross_channel_actions = serialize_actions(session, context.workspace.id, limit=50)
         stock_attention = [
@@ -5388,6 +5391,16 @@ def listing_history(
             )
             .order_by(models.ListingSnapshot.captured_at)
         ).scalars().all()
+        prior = session.execute(select(models.ListingSnapshot).where(
+            models.ListingSnapshot.channel_listing_id == listing.id,
+            models.ListingSnapshot.captured_at < since,
+        ).order_by(models.ListingSnapshot.captured_at.desc()).limit(1)).scalar_one_or_none()
+        manual = session.execute(select(ListingIntervention).where(
+            ListingIntervention.workspace_id == context.workspace.id,
+            ListingIntervention.listing_id == listing.id,
+            ListingIntervention.happened_at >= since,
+        )).scalars().all()
+        changes = change_history(([prior] if prior else []) + rows, manual, since)
     return {
         "listing": {
             "id": str(listing.id),
@@ -5395,7 +5408,9 @@ def listing_history(
             "channel": listing.channel,
             "url": listing.url,
             "status": listing.status,
+            "currency": listing.currency,
         },
+        "changes": changes,
         "history": [
             {
                 "captured_at": row.captured_at.isoformat(),
@@ -5407,6 +5422,34 @@ def listing_history(
             for row in rows
         ],
     }
+
+
+class ListingInterventionInput(BaseModel):
+    kind: str
+    happened_at: datetime | None = None
+    note: str | None = Field(default=None, max_length=1000)
+    price_cents: StrictInt | None = Field(default=None, ge=0, le=100000000)
+
+
+@router.post("/api/app/listings/{listing_id}/interventions")
+def record_listing_intervention(listing_id: uuid.UUID, payload: ListingInterventionInput,
+                                context: RequestContext = Depends(require_write_context)):
+    if payload.kind not in {"price", "title", "description", "photos", "offer", "relist"}:
+        raise HTTPException(422, "Unknown intervention kind")
+    now = datetime.now(timezone.utc)
+    at = payload.happened_at or now
+    if at.tzinfo is None or at > now or at < now - timedelta(days=730):
+        raise HTTPException(422, "Use a timezone-aware past date within two years")
+    with db.session_scope() as session:
+        listing = session.get(models.ChannelListing, listing_id)
+        if listing is None or listing.workspace_id != context.workspace.id:
+            raise HTTPException(404, "Listing not found")
+        event = ListingIntervention(workspace_id=context.workspace.id, listing_id=listing_id,
+                                    kind=payload.kind, happened_at=at, note=payload.note,
+                                    price_cents=payload.price_cents)
+        session.add(event)
+        session.flush()
+        return {"id": str(event.id)}
 
 
 @router.post("/api/app/import/preview")

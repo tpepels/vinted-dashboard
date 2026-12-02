@@ -22,6 +22,7 @@ from app.constants import Channel, ListingStatus
 from app.stock_policy import sale_counts_as_sold
 from app.sale_costs import sale_acquisition_cost
 from app.vinted_publication import recover_publication_evidence
+from app.listing_performance import recommendation
 
 
 @dataclass(frozen=True)
@@ -476,6 +477,8 @@ def build_vinted_analytics(
                 "price_changes_window": price_changes_window,
                 "price_delta_30d": price_delta_30d,
                 "segment": segment,
+                "recommendation": recommendation(age_days, latest, week, strategy, listing.price_cents,
+                    item.cost_cents if item else None, bool(item and item.currency and item.currency == listing.currency), now),
                 "tracked_since": series[0].captured_at.isoformat() if series else None,
             }
         )
@@ -697,4 +700,5 @@ def build_vinted_analytics(
             reverse=True,
         )[:500],
         "listings": rows if listing_limit is None else rows[:max(0, int(listing_limit))],
+        "recommendations": sorted(rows, key=lambda row: (-row["recommendation"]["priority"], -(row["age_days"] or 0), row["listing_id"])),
     }

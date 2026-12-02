@@ -811,6 +811,9 @@
           <details class="analytics-report-details">
             <summary>Category performance</summary><div id="vinted-categories" class="table-wrap"></div>
           </details>
+          <div class="card"><h2>Listing review</h2><p class="muted">Local recommendations from observed age and engagement. Suggested prices are optional 5% reductions bounded by recorded acquisition cost; fees and restoration costs are not included. No marketplace changes are made.</p>
+            <div class="form-grid"><label>Category<select id="review-category"><option value="">All categories</option></select></label><label>Signal<select id="review-signal"><option value="action">Action recommended</option><option value="">All signals</option><option value="exposure">Low exposure</option><option value="price">Price / offer</option><option value="presentation">Presentation</option><option value="refresh">Refresh</option><option value="momentum">Momentum</option><option value="insufficient">Insufficient evidence</option><option value="steady">Monitor</option></select></label><label>Search<input id="review-search" type="search"></label></div>
+            <div id="listing-recommendations" class="table-wrap"></div></div>
           <details class="analytics-report-details">
             <summary>Full listing efficiency report</summary><div id="vinted-efficiency" class="table-wrap"></div>
           </details>
@@ -822,6 +825,10 @@
               <a id="listing-history-link" class="btn hidden" target="_blank" rel="noreferrer">Open listing</a></div>
             <div class="two"><div><h3>Views</h3><div id="listing-views-chart" class="chart"></div></div>
               <div><h3>Favourites</h3><div id="listing-favourites-chart" class="chart"></div></div></div>
+            <h3>Asking price</h3><div id="listing-price-chart" class="chart"></div>
+            <h3>Changes and observed outcomes</h3><p class="muted">Observed edits are dated when first detected. Rates compare observed days within seven days before and after each change. Overlapping changes and missing data limit interpretation.</p>
+            <div id="listing-change-history" class="table-wrap"></div>
+            <form id="listing-intervention-form" class="form-grid"><label>Change made<select name="kind"><option value="price">Price</option><option value="photos">Photos</option><option value="description">Description</option><option value="title">Title</option><option value="offer">Offer</option><option value="relist">Relist</option></select></label><label>Date and time (optional)<input name="happened_at" type="datetime-local"></label><label>New price / offer (optional)<input name="price" type="number" min="0" step="0.01"></label><label>Notes<input name="note" maxlength="1000"></label><div class="actions"><button type="submit" class="btn primary">Record completed change</button></div></form>
           </div>
         </div>
       </section>

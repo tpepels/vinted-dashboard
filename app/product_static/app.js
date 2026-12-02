@@ -6047,7 +6047,7 @@ $("#sales-reset").onclick = () => {
   renderSales();
 };
 
-function seriesChart(target, points, valueKey, { moneyValues = false } = {}) {
+function seriesChart(target, points, valueKey, { moneyValues = false, currency = "EUR" } = {}) {
   const element = $(target);
   const clean = (points || [])
     .map((point) => ({ x: point.date || point.captured_at, y: point[valueKey] }))
@@ -6071,7 +6071,7 @@ function seriesChart(target, points, valueKey, { moneyValues = false } = {}) {
   const coords = clean.map((point, index) => x(index).toFixed(1) + "," + y(Number(point.y)).toFixed(1)).join(" ");
   const first = clean[0];
   const last = clean[clean.length - 1];
-  const formatValue = (value) => moneyValues ? money(value, "EUR") : String(Math.round(value));
+  const formatValue = (value) => moneyValues ? money(value, currency) : String(Math.round(value));
   element.innerHTML =
     '<svg viewBox="0 0 ' + width + " " + height + '" role="img">'
     + '<line class="chart-grid" x1="' + left + '" y1="' + y(max) + '" x2="' + (width - right) + '" y2="' + y(max) + '"></line>'
@@ -6100,6 +6100,7 @@ function analyticsBars(target, rows, labelKey, countKey, labelMap = {}) {
 }
 
 function renderVintedBehavior(data) {
+  renderListingRecommendations(data.recommendations || []);
   const summary = data.summary || {};
   const strategy = data.strategy || {};
   const analyticsCurrency = data.currency || "EUR";
@@ -6395,6 +6396,7 @@ async function analytics() {
     $("#vinted-metrics").innerHTML='<div class="empty">Vinted engagement unavailable.</div>';
     $("#vinted-coverage").textContent="";
     $("#vinted-thresholds").textContent="Vinted history unavailable.";
+    renderListingRecommendations([]);
     ["#vinted-categories","#vinted-efficiency","#vinted-sold-stock",
       "#vinted-age-bars","#vinted-segment-bars"].forEach(target=>{
       $(target).innerHTML='<div class="empty">Vinted report unavailable.</div>';
@@ -6440,9 +6442,70 @@ $("#analytics-edit-sale-costs").onclick = async () => {
   $("#sale-cost-backfill-card").scrollIntoView({behavior:"smooth",block:"start"});
 };
 
+let reviewRows = [], reviewListingId = null, reviewHistorySequence = 0;
+function renderListingRecommendations(rows) {
+  const target = $("#listing-recommendations");
+  if (!target) return;
+  if (rows) {
+    reviewRows = rows;
+    const category = $("#review-category"), selected = category.value;
+    category.innerHTML = '<option value="">All categories</option>' + [...new Set(rows.map(r => r.category))].sort().map(c => '<option value="'+esc(c)+'">'+esc(c)+'</option>').join("");
+    category.value = selected;
+    if (category.selectedIndex < 0) category.selectedIndex = 0;
+  }
+  const category = $("#review-category").value, signal = $("#review-signal").value;
+  const search = $("#review-search").value.toLowerCase();
+  const filtered = reviewRows.filter(r => (!category || r.category === category)
+    && (!search || r.title.toLowerCase().includes(search))
+    && (!signal || (signal === "action" ? r.recommendation.priority > 0 : r.recommendation.kind === signal)));
+  target.innerHTML = filtered.length ? '<table><thead><tr><th>Listing</th><th>Age</th><th>Views / favourites</th><th>Recommendation</th><th>Asking price</th><th>Review price</th><th>History</th></tr></thead><tbody>'
+    + filtered.map(r => '<tr><td>'+esc(r.title)+'<div class="sub">'+esc(r.category)+'</div></td><td>'+esc(r.age_days ?? "—")+'</td><td>'+esc(r.recommendation.views_known ? r.views : "—")+' / '+esc(r.recommendation.favourites_known ? r.favourites : "—")+'</td><td><strong>'+esc(r.recommendation.label)+'</strong><div class="sub">'+esc(r.recommendation.reason)+'</div></td><td>'+money(r.price_cents,r.currency)+'</td><td>'+money(r.recommendation.suggested_price_cents,r.currency)+'</td><td><button class="btn" type="button" data-review-history="'+esc(r.listing_id)+'">Review</button></td></tr>').join("")
+    + '</tbody></table>' : '<div class="empty">No matching listings.</div>';
+}
+document.addEventListener("input", e => {
+  if (["review-category","review-signal","review-search"].includes(e.target.id)) renderListingRecommendations();
+});
+document.addEventListener("click", e => {
+  const button = e.target.closest("[data-review-history]");
+  if (button) loadListingHistory(button.dataset.reviewHistory);
+});
+document.addEventListener("submit", async e => {
+  if (e.target.id !== "listing-intervention-form") return;
+  e.preventDefault();
+  const id = reviewListingId;
+  if (!id) return;
+  const form = e.target, values = new FormData(form), button = form.querySelector("button");
+  button.disabled = true;
+  try {
+    await api("/api/app/listings/"+encodeURIComponent(id)+"/interventions", {method:"POST",body:{
+      kind:values.get("kind"), note:values.get("note") || null,
+      happened_at:values.get("happened_at") ? new Date(values.get("happened_at")).toISOString() : null,
+      price_cents:values.get("price") === "" ? null : Math.round(Number(values.get("price"))*100)
+    }});
+    if (reviewListingId === id) { form.reset(); await loadListingHistory(id); }
+    flash("Change recorded locally.");
+  } catch(error) { flash(error.message,true); }
+  finally {button.disabled=false;}
+});
+function renderListingChanges(data) {
+  const target = $("#listing-change-history");
+  if (!target) return;
+  const rate = value => value == null ? "—" : String(value);
+  target.innerHTML = (data.changes || []).length ? '<table><thead><tr><th>When</th><th>Change</th><th>Source / note</th><th>Views/day before → after</th><th>Net favourites/day before → after</th><th>Evidence</th></tr></thead><tbody>'
+    + data.changes.map(c => {
+      const m=c.comparison || {}, overlap=m.overlapping_changes;
+      return '<tr><td>'+esc(when(c.happened_at))+'</td><td>'+esc(c.kind)
+        +(c.after_price_cents != null ? '<div class="sub">'+(c.before_price_cents != null ? money(c.before_price_cents,data.listing.currency)+' → ' : '')+money(c.after_price_cents,data.listing.currency)+'</div>' : '')
+        +'</td><td>'+esc(c.source)+(c.note?'<div class="sub">'+esc(c.note)+'</div>':'')+'</td><td>'+esc(rate(m.views_before_per_day)+' → '+rate(m.views_after_per_day))+'</td><td>'+esc(rate(m.favourites_before_per_day)+' → '+rate(m.favourites_after_per_day))+'</td><td>'+esc(overlap ? "Overlapping changes" : m.views_before_per_day == null || m.views_after_per_day == null ? "Limited observations" : "Observed association only")+'</td></tr>';
+    }).join("")+'</tbody></table>' : '<div class="empty">No observed or recorded changes yet.</div>';
+}
 async function loadListingHistory(listingId) {
   try {
+    const request = ++reviewHistorySequence;
     const data = await api("/api/app/listings/" + listingId + "/history?days=365");
+    if (request !== reviewHistorySequence) return;
+    reviewListingId = listingId;
+    renderListingChanges(data);
     $("#listing-history-title").textContent = data.listing.title;
     const link = $("#listing-history-link");
     if (data.listing.url) {
@@ -6455,7 +6518,9 @@ async function loadListingHistory(listingId) {
       captured_at: row.captured_at,
       views: row.views,
       favourites: row.favourites,
+      price_cents: row.price_cents,
     }));
+    if ($("#listing-price-chart")) seriesChart("#listing-price-chart", points, "price_cents", {moneyValues:true,currency:data.listing.currency || "EUR"});
     seriesChart("#listing-views-chart", points, "views");
     seriesChart("#listing-favourites-chart", points, "favourites");
     $("#listing-history-card").classList.remove("hidden");
