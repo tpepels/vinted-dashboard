@@ -3399,7 +3399,7 @@ async function inventory() {
     () => inventory().catch(error => flash(error.message, true))) || "";
   const q = encodeURIComponent($("#inventory-q").value.trim());
   const status = encodeURIComponent($("#inventory-status").value);
-  const data = await api("/api/app/inventory?q=" + q + "&status=" + status);
+  const data = await api("/api/app/inventory?q=" + q + "&status=" + status + "&category=" + encodeURIComponent(category));
   // Search requests may finish out of order. Never allow an older query to
   // overwrite the rows for the latest input and make the table appear to jump.
   if (sequence !== inventoryRequestSequence) return;

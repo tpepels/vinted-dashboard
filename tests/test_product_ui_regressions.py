@@ -231,7 +231,7 @@ def test_general_marketplace_integrations_are_exposed_in_product_ui():
     assert "Product write and Inventory write" in APP_JS
     assert "Private Depop Selling API" in APP_JS
     assert '<span class="nav-label">Work</span>' in html
-    assert '<span class="nav-label">Operations</span>' in html
+    assert '<span class="nav-label">Management</span>' in html
     assert 'id="today-work-count"' in html
     assert 'id="today-source-status"' in html
     assert 'id="inventory-reset"' in html

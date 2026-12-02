@@ -73,7 +73,7 @@ def upgrade():
         sa.CheckConstraint("revenue_cents is null or revenue_cents >= 0",name="ck_reseller_review_revenue"))
     bind=op.get_bind()
     old=sa.Table("reseller_records",sa.MetaData(),
-        sa.Column("id",sa.Uuid()),sa.Column("workspace_id",sa.Uuid()),sa.Column("subject_id",sa.Uuid()),
+        sa.Column("id",sa.Uuid(),primary_key=True),sa.Column("workspace_id",sa.Uuid()),sa.Column("subject_id",sa.Uuid()),
         sa.Column("created_at",UTCDateTime()),sa.Column("updated_at",UTCDateTime()),sa.Column("data",JSONVariant),
         autoload_with=bind)
     tables={"source":source,"catalog":catalog,"restoration":restore,"photo":photos,"expense":expense,"budget":budget,"sale_review":review}
