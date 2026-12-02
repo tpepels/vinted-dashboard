@@ -4,6 +4,7 @@
 globalThis.CategoryTables = (() => {
   "use strict";
   const config = {
+    sales: {host:"#sales-table", filters:["sales-direction","sales-state","sales-channel","sales-search"], pinned:3},
     inventory: {host:"#inventory-table", filters:["inventory-q","inventory-status","inventory-cost"], pinned:2},
     listing: {host:"#listings-table", filters:["listing-search","listing-channel","listing-status","listing-interest","listing-duplicate","listing-price-min","listing-price-max","listing-sort"], pinned:1},
     favourite: {host:"#favourites-table", filters:["favourite-search","favourite-status","favourite-sort"], pinned:1},
@@ -65,6 +66,12 @@ globalThis.CategoryTables = (() => {
       if (!Array.from(select.options).some(option => option.value === select.value)) select.value = "";
       runtime = {kind,key,select,host,preferences:prefs,rerender,definitions:[],callbacks:{}};
       sessions.set(kind,runtime);
+      const saved = object(prefs.views)[prefs.activeView];
+      if (saved && saved.category === select.value) {
+        for (const [id,value] of Object.entries(object(saved.filters))) {
+          if (config[kind].filters.includes(id) && byId(id)) byId(id).value=value;
+        }
+      }
       select.onchange = () => {
         runtime.preferences.category = select.value;
         runtime.preferences.activeView = "";
@@ -86,7 +93,10 @@ globalThis.CategoryTables = (() => {
   }
   function valueOf(row, key) {
     const attrs = object(row.attributes || row.table_attributes || row.metadata);
-    if (key.startsWith("custom:")) return object(attrs.custom_fields)[key.slice(7)] ?? "";
+    if (key.startsWith("custom:")) {
+      const custom=object(attrs.custom_fields), name=key.slice(7);
+      return Object.hasOwn(custom,name) ? custom[name] ?? "" : "";
+    }
     if (key === "colour") return attrs.colour || attrs.color || "";
     if (key === "condition") return row.condition || attrs.condition || "";
     if (key === "location" || key === "title") return row[key] || "";
@@ -318,6 +328,12 @@ globalThis.CategoryTables = (() => {
       return d;
     });
     const definitions=[...base,...extras];
+    // Order amount and sale cost controls remain available by default; bag
+    // views omit the book-count editor unless explicitly restored.
+    if(kind==="sales" && category && category!=="book") {
+      const books=definitions.find(d=>d.key==="base:Books");
+      if(books)books.defaultVisible=false;
+    }
     runtime.definitions=definitions;
     const resolved=resolveLayout(definitions,layout);
     const visible=resolved.filter(d=>d.visible);
@@ -332,5 +348,11 @@ globalThis.CategoryTables = (() => {
     renderControls(runtime);
     return template.innerHTML;
   }
-  return {category,resetCategory,markup,resolveLayout,customFields,valueOf,preferencesKey};
+  function bulkFields() {
+    const runtime=sessions.get("inventory");
+    if (!runtime) return [];
+    return runtime.definitions.filter(d=>d.key.startsWith("attr:") && !["attr:condition"].includes(d.key))
+      .map(d=>({key:d.key.slice(5),label:d.label}));
+  }
+  return {category,resetCategory,markup,resolveLayout,customFields,valueOf,preferencesKey,bulkFields};
 })();

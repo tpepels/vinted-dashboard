@@ -356,6 +356,11 @@
             <label>Currency<input name="currency" maxlength="3" placeholder="Leave unchanged"></label>
             <label>Status<select name="status"><option value="">Leave unchanged</option><option value="active">Active</option><option value="sold">Sold</option><option value="archived">Archived</option></select></label>
           </div>
+          <div class="form-grid">
+            <label>Category / custom field<select name="attribute_field" id="bulk-attribute-field"><option value="">Leave unchanged</option></select></label>
+            <label>Field value<input name="attribute_value" maxlength="500" placeholder="Enter new value"></label>
+            <label class="check"><input name="attribute_clear" type="checkbox"> Clear selected field instead</label>
+          </div>
           <div class="actions"><button class="btn primary" type="submit">Apply to selected</button></div>
         </form>
         <form id="quick-listing-form" class="card form quick-listing hidden">
@@ -681,6 +686,7 @@
             <option value="">Sales + purchases</option>
           </select>
           <input id="sales-search" class="search" placeholder="Search order or person">
+          <select id="sales-category" aria-label="Item category"><option value="">All categories</option></select>
           <span id="sales-count" class="toolbar-count"></span>
           <button id="sales-reset" class="btn" type="button">Reset</button>
         </div>

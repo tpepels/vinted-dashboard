@@ -248,6 +248,7 @@ class ContentFieldsRequest(BaseModel):
 
 class InventoryBulkRequest(BaseModel):
     item_ids: list[uuid.UUID]
+    attribute_fields: dict[str, str | None] | None = None
     category: str | None = None
     condition: str | None = None
     cost_cents: int | None = None
@@ -970,6 +971,7 @@ def listings(
                     else None
                 ),
                 "table_attributes": public_table_attributes(linked_attrs),
+                "condition": linked_item.condition if linked_item else None,
                 "biblio_publishable": (
                     publishing.is_biblio_book_candidate(
                         item_by_id[listing.inventory_item_id],
@@ -1486,7 +1488,15 @@ def bulk_update_inventory(
         raise HTTPException(status_code=400, detail="Bulk edit is limited to 1000 items")
     values = payload.model_dump(exclude_unset=True)
     values.pop("item_ids", None)
-    if not values:
+    attribute_updates = values.pop("attribute_fields", None) or {}
+    if len(attribute_updates) > 20:
+        raise HTTPException(status_code=400, detail="At most 20 attribute fields per bulk edit")
+    try:
+        for field, value in attribute_updates.items():
+            edit_attribute({}, field, value)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not values and not attribute_updates:
         raise HTTPException(status_code=400, detail="Choose at least one field to update")
     if "category" in values:
         if values["category"] not in KNOWN_ITEM_CATEGORIES:
@@ -1527,6 +1537,11 @@ def bulk_update_inventory(
                 if "category" in values:
                     attributes["category_user_selected"] = True
                 item.attributes = attributes
+            try:
+                for field, value in attribute_updates.items():
+                    item.attributes = edit_attribute(item.attributes, field, value)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         session.flush()
     return {"ok": True, "updated": len(items)}
 
@@ -1651,7 +1666,11 @@ def update_inventory_field(
             raise HTTPException(status_code=404, detail="Inventory item not found")
         try:
             if payload.field in {"condition", "location"}:
-                setattr(item, payload.field, (payload.value or "").strip() or None)
+                value = (payload.value or "").strip() or None
+                limit = 100 if payload.field == "condition" else 200
+                if value and len(value) > limit:
+                    raise ValueError(f"{payload.field.title()} is limited to {limit} characters")
+                setattr(item, payload.field, value)
             elif payload.field == "title":
                 title = (payload.value or "").strip()
                 if not title:
@@ -4870,6 +4889,8 @@ def sales(context: RequestContext = Depends(require_context)):
                 "external_order_id": row.external_order_id,
                 "inventory_item_id": str(row.inventory_item_id) if row.inventory_item_id else None,
                 "direction": row.direction,
+                "inventory_category": items[row.inventory_item_id].category if row.inventory_item_id in items else None,
+                "table_attributes": public_table_attributes(items[row.inventory_item_id].attributes) if row.inventory_item_id in items else {},
                 "counts_as_sold": sale_counts_as_sold(row),
                 "title": row.title,
                 "counterparty": row.counterparty,

@@ -509,7 +509,7 @@ function activateResizableTable(table) {
   if (tableResizeSeen.has(table)) return;
   const row = table.tHead?.rows?.[0];
   const key = tableResizeKey(table);
-  if (!row || !key || row.cells.length < 3 || row.cells.length > 25
+  if (!row || !key || row.cells.length < 3 || (row.cells.length > 25 && !table.dataset?.layoutKey)
       || Array.from(row.cells).some(cell => cell.colSpan !== 1)
       || table.classList.contains("stock-scan-table")
       || table.classList.contains("editable-table")
@@ -3321,6 +3321,8 @@ $("#store-stock-audit-start").onclick = async () => {
 let inventoryRequestSequence = 0;
 async function inventory() {
   const sequence = ++inventoryRequestSequence;
+  const category = globalThis.CategoryTables?.category("inventory", state.me,
+    () => inventory().catch(error => flash(error.message, true))) || "";
   const q = encodeURIComponent($("#inventory-q").value.trim());
   const status = encodeURIComponent($("#inventory-status").value);
   const data = await api("/api/app/inventory?q=" + q + "&status=" + status);
@@ -3329,8 +3331,6 @@ async function inventory() {
   if (sequence !== inventoryRequestSequence) return;
   state.inventoryItems = data.items || [];
   const costFilter = $("#inventory-cost").value;
-  const category = globalThis.CategoryTables?.category("inventory", state.me,
-    () => inventory().catch(error => flash(error.message, true))) || "";
   const visibleItems = state.inventoryItems.filter((item) => {
     if (category && item.category !== category) return false;
     if (costFilter === "missing") return item.cost_cents == null;
@@ -3340,7 +3340,7 @@ async function inventory() {
   $("#inventory-count").textContent = visibleItems.length
     + " shown" + (visibleItems.length !== state.inventoryItems.length ? " of " + state.inventoryItems.length : "");
 
-  const inventoryMarkup = visibleItems.length
+  let inventoryMarkup = visibleItems.length
     ? '<table><thead><tr><th><input id="inventory-select-all" type="checkbox" aria-label="Select all"></th><th>Item</th><th>SKU</th><th>Category</th><th>Qty</th><th>Location</th><th>Cost</th><th>Ask</th><th>Margin</th><th>Channels</th><th>Status</th><th>Actions</th></tr></thead><tbody>'
       + visibleItems.map((item) =>
         '<tr><td><input class="inventory-select" type="checkbox" data-id="' + esc(item.id) + '" aria-label="Select ' + esc(item.title) + '"></td>'
@@ -3375,13 +3375,13 @@ async function inventory() {
       ).join("")
       + "</tbody></table>"
     : '<div class="empty">No inventory yet. Add an item or import a file.</div>';
-  const configuredInventory = globalThis.CategoryTables?.markup("inventory", inventoryMarkup, visibleItems,
+  inventoryMarkup = globalThis.CategoryTables?.markup("inventory", inventoryMarkup, visibleItems,
     {edit: async (id, field, value) => {
       await api("/api/app/inventory/" + encodeURIComponent(id) + "/field", {method:"PATCH", body:JSON.stringify({field,value})});
       invalidateListingFeeds();
       await inventory();
     }, error: error => flash(error.message, true)}) || inventoryMarkup;
-  replaceStableTable("#inventory-table", configuredInventory, {preserveSelection: true});
+  replaceStableTable("#inventory-table", inventoryMarkup, {preserveSelection: true});
 
   document.querySelectorAll(".edit-item").forEach((button) => {
     button.onclick = () => openItemForm(state.inventoryItems.find((item) => item.id === button.dataset.id));
@@ -3562,6 +3562,12 @@ $("#inventory-average-cost-form").onsubmit = async (event) => {
 $("#bulk-edit").onclick = () => {
   if (!selectedInventoryIds().length) return;
   $("#bulk-form").reset();
+  const fieldSelector=$("#bulk-attribute-field");
+  if(fieldSelector){
+    fieldSelector.replaceChildren(new Option("Leave unchanged",""));
+    for(const field of globalThis.CategoryTables?.bulkFields() || [])
+      fieldSelector.append(new Option(field.label,field.key));
+  }
   $("#bulk-form").classList.remove("hidden");
   $("#bulk-form").scrollIntoView({ behavior: "smooth", block: "start" });
 };
@@ -3581,6 +3587,10 @@ $("#bulk-form").onsubmit = async (event) => {
   if (raw.status) payload.status = raw.status;
   if (raw.cost !== "") payload.cost_cents = Math.round(Number(raw.cost) * 100);
   if (raw.price !== "") payload.default_price_cents = Math.round(Number(raw.price) * 100);
+  if (raw.attribute_field) {
+    if (!raw.attribute_clear && !String(raw.attribute_value || "").trim()) return flash("Enter a field value or choose Clear.",true);
+    payload.attribute_fields = {[raw.attribute_field]:raw.attribute_clear ? null : raw.attribute_value};
+  }
   if (Object.keys(payload).length === 1) return flash("Choose at least one field to update.", true);
   try {
     const result = await api("/api/app/inventory/bulk", {
@@ -3588,6 +3598,7 @@ $("#bulk-form").onsubmit = async (event) => {
       body: JSON.stringify(payload),
     });
     flash("Updated " + result.updated + " inventory item" + (result.updated === 1 ? "." : "s."));
+    invalidateListingFeeds();
     $("#bulk-form").classList.add("hidden");
     await inventory();
   } catch (error) {
@@ -5231,6 +5242,7 @@ function renderListingStats(rows, duplicates) {
 }
 
 function renderListings() {
+  const category = globalThis.CategoryTables?.category("listing", state.me, renderListings) || "";
   updateOptionalFilterSummaries();
   const rows = (state.listings || []).filter(row => row.channel !== "biblio").map((row, _index) => ({ ...row, _index }));
   const query = $("#listing-search").value.trim().toLowerCase();
@@ -5244,7 +5256,6 @@ function renderListings() {
   const maxCents = Number.isFinite(maximum) ? Math.round(maximum * 100) : null;
   const sort = $("#listing-sort").value;
 
-  const category = globalThis.CategoryTables?.category("listing", state.me, renderListings) || "";
   const baseFiltered = rows
     .filter(row => !category || row.inventory_category === category)
     .filter((row) => !channel || row.channel === channel)
@@ -5275,7 +5286,7 @@ function renderListings() {
   const showViews = true;
   const showDate = true;
 
-  const listingsMarkup = filtered.length
+  let listingsMarkup = filtered.length
     ? '<table><thead><tr><th>Listing</th><th>Marketplace</th><th>Status</th>'
       + (showDate ? "<th>Listed</th><th>Age</th>" : "")
       + (showFavourites ? "<th>Favourites</th>" : "")
@@ -5314,8 +5325,8 @@ function renderListings() {
       }).join("")
       + "</tbody></table>"
     : '<div class="empty">No matching listings.</div>';
-  replaceStableTable("#listings-table",
-    globalThis.CategoryTables?.markup("listing", listingsMarkup, filtered) || listingsMarkup);
+  listingsMarkup = globalThis.CategoryTables?.markup("listing", listingsMarkup, filtered) || listingsMarkup;
+  replaceStableTable("#listings-table", listingsMarkup);
   bindCrossListButtons();
 }
 
@@ -5346,10 +5357,10 @@ function favouriteComparator(sort) {
 }
 
 function filteredVintedFavourites() {
+  const category = globalThis.CategoryTables?.category("favourite", state.me, renderVintedFavourites) || "";
   const query = $("#favourite-search").value.trim().toLowerCase();
   const status = $("#favourite-status").value;
   const sort = $("#favourite-sort").value;
-  const category = globalThis.CategoryTables?.category("favourite", state.me, renderVintedFavourites) || "";
   return (state.vintedFavourites || [])
     .filter(row => !category || row.inventory_category === category)
     .filter((row) => !status || String(row.status || "").toLowerCase() === status)
@@ -5981,12 +5992,14 @@ $("#sale-cost-backfill-form").onsubmit=async(event)=>{
 $("#sale-cost-history-filter").onchange=renderSaleCostHistory;
 
 function renderSales() {
+  const category = globalThis.CategoryTables?.category("sales", state.me, renderSales) || "";
   const direction = $("#sales-direction").value;
   const stateFilter = $("#sales-state").value;
   const channel = $("#sales-channel").value;
   const query = $("#sales-search").value.trim().toLowerCase();
 
   const rows = (state.salesRows || []).filter((sale) => {
+    if (category && sale.inventory_category !== category) return false;
     if (direction && sale.direction !== direction) return false;
     if (stateFilter === "open" && sale.is_closed) return false;
     if (stateFilter === "closed" && !sale.is_closed) return false;
@@ -6003,7 +6016,7 @@ function renderSales() {
   $("#sales-count").textContent = rows.length + " of " + state.salesRows.length;
   renderPurchaseCostSuggestions();
   renderSaleCostHistory();
-  const salesMarkup = rows.length
+  let salesMarkup = rows.length
     ? '<table><thead><tr><th>Date</th><th>Channel</th><th>Item</th><th>Person</th><th>Direction</th><th>Status</th><th>Amount</th><th>Books</th><th>Total acquisition cost</th></tr></thead><tbody>'
       + rows.map((sale) =>
         "<tr><td>" + esc(when(sale.occurred_at)) + '</td><td><span class="pill '
@@ -6016,6 +6029,7 @@ function renderSales() {
       ).join("")
       + "</tbody></table>"
     : '<div class="empty">No matching orders.</div>';
+  salesMarkup = globalThis.CategoryTables?.markup("sales", salesMarkup, rows) || salesMarkup;
   replaceStableTable("#sales-table", salesMarkup);
   bindSaleCostEditors("#sales-table");
 }
@@ -6029,6 +6043,7 @@ $("#sales-reset").onclick = () => {
   $("#sales-state").value = "";
   $("#sales-channel").value = "";
   $("#sales-search").value = "";
+  globalThis.CategoryTables?.resetCategory("sales");
   renderSales();
 };
 
