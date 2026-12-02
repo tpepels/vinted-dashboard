@@ -32,7 +32,7 @@ from app.reseller_economics import calculate_deal, bundle_totals, cost_allocatio
 from app.seller_workflows import states_for, preparation_stage, validate_preparation_stage
 from app.sale_costs import sale_acquisition_cost, sale_book_quantity
 from app.stock_policy import sale_counts_as_sold
-from app.reseller_purchases import reconcile_existing_purchases
+from app.reseller_purchases import acquisition_cash_match, reconcile_existing_purchases, usable_purchase
 from app.stock_relations import record_physical_quantity, is_physical
 from app.vinted_analytics import listing_started_at, sale_time
 
@@ -717,7 +717,7 @@ def bundle(payload:BundleInput,context:RequestContext=Depends(require_context)):
 
 
 def _financial_report(session,ws,start,end):
-    records=_records(session,ws,["expense","sale_review","budget","restoration"])
+    records=_records(session,ws,["expense","sale_review","budget"])
     expenses=[r for r in records if r.kind=="expense"]
     by_item,by_sale=_expense_map(expenses)
     reviewed={r.subject_id:r.data for r in records if r.kind=="sale_review"}
@@ -727,8 +727,12 @@ def _financial_report(session,ws,start,end):
         if l.inventory_item_id:listings[l.inventory_item_id].append(l)
     sales=session.execute(select(models.Sale).where(models.Sale.workspace_id==ws)).scalars().all()
     rows=[];cash=[];unknown_date=0
-    linked_purchases={s.inventory_item_id for s in sales if s.direction=="buy" and s.inventory_item_id and s.is_closed and not any(t in ((s.status or "")+" "+(s.lifecycle_status or "")).lower() for t in ("cancel","refund","fail"))}
+    purchases_by_item=defaultdict(list)
+    for sale in sales:
+        if sale.inventory_item_id and usable_purchase(sale):
+            purchases_by_item[sale.inventory_item_id].append(sale)
     overlapping_acquisitions=[]
+    unresolved_acquisitions=[]
     for sale in sales:
         if not sale.is_closed or any(token in str((sale.status or "")+" "+(sale.lifecycle_status or "")).casefold() for token in ("cancel","refund","fail")):continue
         when=sale.occurred_at
@@ -763,9 +767,14 @@ def _financial_report(session,ws,start,end):
     for expense in expenses:
         e=expense.data
         if start.isoformat()<=e["date"]<=end.isoformat():
-            if e["scope"]=="acquisition" and expense.subject_id in linked_purchases:
-                overlapping_acquisitions.append({"id":str(expense.id),"item_id":str(expense.subject_id),"amount_cents":e["amount_cents"],"currency":e["currency"]})
-                continue
+            if e["scope"]=="acquisition" and expense.subject_id in purchases_by_item:
+                purchase=acquisition_cash_match(expense,purchases_by_item[expense.subject_id])
+                detail={"id":str(expense.id),"item_id":str(expense.subject_id),"amount_cents":e["amount_cents"],"currency":e["currency"]}
+                if purchase is not None:
+                    overlapping_acquisitions.append({**detail,"purchase_id":str(purchase.id)})
+                    continue
+                if any(s.is_closed for s in purchases_by_item[expense.subject_id]):
+                    unresolved_acquisitions.append(detail)
             cash.append({"date":e["date"],"currency":e["currency"],"kind":e["scope"],"title":e["note"] or e["category"],"amount_cents":-e["amount_cents"],"date_source":"expense"})
     capital=defaultdict(lambda:{"known_cents":0,"unknown_items":0,"estimated_cents":0,"items":0})
     for i in items.values():
@@ -799,7 +808,8 @@ def _financial_report(session,ws,start,end):
         "totals":totals,"groups":{key:group_finance(rows,key) for key in ("category","brand","author","publisher","marketplace")},
         "capital":[{"currency":c,**v} for c,v in sorted(capital.items())],"cash":sorted(cash,key=lambda r:r["date"],reverse=True),
         "months":month_rows,"expenses":[_serialize(r) for r in expenses if start.isoformat()<=r.data["date"]<=end.isoformat()],
-        "unknown_date_orders":unknown_date,"overlapping_acquisitions":overlapping_acquisitions}
+        "unknown_date_orders":unknown_date,"overlapping_acquisitions":overlapping_acquisitions,
+        "unresolved_acquisitions":unresolved_acquisitions}
 
 
 def _period(start,end):
