@@ -68,7 +68,25 @@ def purge(connection):
     for row in rows("inventory_items", stock.c.id.in_(candidate_items)):
         if (row["attributes"] or {}).get("stock_authority") == "physical":
             keep.add(row["id"])
-    remove_items = candidate_items - keep
+    # A retired listing or sale alone is not proof that the stock was
+    # imported from that channel. Older manually created items may have
+    # neither a stock-authority marker nor surviving marketplace relations.
+    imported = set()
+    for row in rows("inventory_items", stock.c.id.in_(candidate_items)):
+        attrs = row["attributes"] or {}
+        if attrs.get("connector_import_channel") == CHANNEL:
+            imported.add(row["id"])
+    # The pre-workspace importer used channel-prefixed synthetic SKUs for
+    # standalone rows; require the matching retired listing as evidence.
+    legacy_skus = {
+        (r["inventory_item_id"], CHANNEL.upper() + "-" + str(r["external_id"]))
+        for r in listing_rows if r["inventory_item_id"] and r["channel"] == CHANNEL
+    }
+    for row in rows("inventory_items", stock.c.id.in_(candidate_items)):
+        if (row["id"], row["sku"]) in legacy_skus:
+            imported.add(row["id"])
+    remove_items = imported - keep
+    keep = candidate_items - remove_items
 
     actions = t("cross_channel_actions")
     action_filter = sa.or_(actions.c.channel == CHANNEL, actions.c.channel_listing_id.in_(listing_ids),
