@@ -851,6 +851,7 @@ def inventory(
 @router.get("/api/app/listings")
 def listings(
     channel: str = "",
+    recover_ages: bool = True,
     context: RequestContext = Depends(require_context),
 ):
     """Workspace listing feed with the latest analytics snapshot.
@@ -888,6 +889,11 @@ def listings(
         publication_by_id = recover_publication_evidence(
             session, [listing for listing, _ in rows],
             snapshot_ids={listing.id: snapshot.id if snapshot else None for listing, snapshot in rows},
+            include_history=recover_ages,
+        )
+        age_history_pending = not recover_ages and any(
+            listing.channel == Channel.VINTED and listing.id not in publication_by_id
+            for listing, _ in rows
         )
         linked_item_ids = {
             listing.inventory_item_id
@@ -1086,7 +1092,7 @@ def listings(
                 ),
             }
         )
-    return {"listings": result, "count": len(result)}
+    return {"listings": result, "count": len(result), "age_history_pending": age_history_pending}
 
 
 @router.get("/api/app/vinted-favourites")
