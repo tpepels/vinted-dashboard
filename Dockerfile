@@ -15,6 +15,8 @@ COPY app ./app
 COPY migrations ./migrations
 COPY alembic.ini .
 COPY docker-entrypoint.sh .
+RUN python -m compileall -q app migrations \
+    && python -m app.ops --help >/dev/null
 RUN chmod +x docker-entrypoint.sh && mkdir -p /app/data && chmod 700 /app/data
 
 EXPOSE 8000
