@@ -5582,12 +5582,13 @@ function renderVintedFavourites() {
           + '</details>';
         return '<tr data-favourite-id="' + esc(row.id) + '">'
           + '<td class="favourite-item"><div class="favourite-title">' + photo + '<div class="favourite-title-text"><div class="title">' + title + '</div><div class="sub">'
-            + esc(row.external_id || "") + "</div></div></div></td>"
+            + esc(row.external_id || "") + " · " + photos.length + " saved photo" + (photos.length === 1 ? "" : "s")
+            + (row.detail_complete ? "" : " · Details incomplete") + "</div></div></div></td>"
           + '<td class="favourite-number">' + (row.price_cents == null ? "—" : money(row.price_cents, row.currency)) + "</td>"
           + "<td>" + esc(row.seller || "—") + "</td>"
-          + '<td class="favourite-actions"><button class="btn primary" type="button" data-reseller-action="assess" data-id="'+esc(row.id)+'">Assess</button><button class="btn" type="button" data-favourite-action="image">Copy item + photos</button>'
+          + '<td class="favourite-actions"><button class="btn primary" type="button" data-reseller-action="assess" data-id="'+esc(row.id)+'">Assess</button><button class="btn" type="button" data-favourite-action="image">Copy photos</button>'
           + '<button class="btn" type="button" data-favourite-action="text">Copy text</button>'
-          + '<button class="btn" type="button" data-favourite-action="download">Download image</button></td>'
+          + '<button class="btn" type="button" data-favourite-action="download">Download photos</button></td>'
           + "<td>" + esc(row.status || "—") + "</td>"
           + '<td class="favourite-number">' + esc(row.favourites ?? "—") + "</td>"
           + "<td>" + esc(favouriteAge(row)) + "</td>"
@@ -5637,7 +5638,9 @@ function favouritesAsTsv(rows) {
 }
 
 function favouriteAsText(row) {
-  return Object.entries(favouriteFields(row)).map(([k,v]) => k + ": " + (v ?? "Not available")).join("\n");
+  return Object.entries(favouriteFields(row))
+    .filter(([,v]) => v !== null && v !== undefined && String(v).trim() !== "")
+    .map(([k,v]) => k + ": " + String(v)).join("\n");
 }
 
 async function favouriteExportFetch(url, options = {}) {
@@ -5663,7 +5666,7 @@ function downloadFavouriteBlob(blob, filename) {
 function favouritePhotoNotice(result) {
   return result.total === 0 ? " No photo URLs available yet."
     : result.available < result.total ? " " + result.available + "/" + result.total + " photos available; missing photos are marked."
-    : " " + result.available + " photos included.";
+    : " " + result.available + " saved photos included.";
 }
 
 async function copyTextCompat(value) {
@@ -5704,7 +5707,7 @@ function openFavouriteCopyPage(row) {
 }
 async function copyFavouriteImage(row) {
   // Start ClipboardItem.write during the click, not after network awaits.
-  // PNG itself contains the description, links and all retrieved photographs.
+  // PNG is a photo-only sheet; item details are copied as plain text.
   if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined")
     return openFavouriteCopyPage(row);
   const result = favouriteImageExport(row);
@@ -5726,20 +5729,26 @@ $("#favourites-table").addEventListener("click", async event => {
   if (!row) return;
   button.disabled = true;
   try {
-    if (button.dataset.favouriteAction === "text") {
+    const action = button.dataset.favouriteAction;
+    if (action !== "text" && !(row.image_urls || []).length) {
+      throw new Error("No saved photos. Open the favourite on Vinted and sync its details.");
+    }
+    if (action === "text") {
       await copyTextCompat(favouriteAsText(row));
-      flash("All available item details and photo links copied.");
+      flash("Item details copied as plain text.");
     } else if (button.dataset.favouriteAction === "image") {
       const result = await copyFavouriteImage(row);
-      if (result.copyPage) flash("Secure copy page opened. Click Copy image there.");
-      else flash("Item image copied; paste it directly into the chat." + favouritePhotoNotice(result));
+      if (result.copyPage) flash("Secure copy page opened. Click Copy photos there.");
+      else flash("Photo sheet copied." + favouritePhotoNotice(result)
+        + (row.detail_complete ? "" : " Item details are incomplete; more photos may exist."));
     } else {
       const result = await favouriteImageExport(row);
-      downloadFavouriteBlob(result.blob, "vinted-" + row.external_id + ".png");
-      flash("Item image downloaded." + favouritePhotoNotice(result));
+      downloadFavouriteBlob(result.blob, "vinted-" + row.external_id + "-photos.png");
+      flash("Photo sheet downloaded." + favouritePhotoNotice(result)
+        + (row.detail_complete ? "" : " Item details are incomplete; more photos may exist."));
     }
   } catch (error) {
-    flash(error.message + " You can use Copy text or Download image instead.", true);
+    flash(error.message + " You can use Copy text or Download photos instead.", true);
   } finally { button.disabled = false; }
 });
 
