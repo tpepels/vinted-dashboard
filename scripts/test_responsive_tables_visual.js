@@ -7,6 +7,7 @@ const {execFileSync} = require("node:child_process");
 
 const app = fs.readFileSync("app/product_static/app.js", "utf8");
 const styles = fs.readFileSync("app/product_static/styles.css", "utf8");
+const categoryTables = fs.readFileSync("app/product_static/category_tables.js", "utf8");
 const sortStart = app.indexOf("const tableNumberFormat =");
 const sortEnd = app.indexOf('document.addEventListener("click",', sortStart);
 const resizeStart = app.indexOf("const tableResizeSeen = new WeakSet();");
@@ -55,11 +56,12 @@ fs.mkdirSync("ui-evidence",{recursive:true});
 const results=[];
 for(const width of widths){
   const tables=makeTable("inventory-table",inventoryLabels,inventoryRows,true)
+    +'<select id="listing-category"><option value="">All</option><option value="bag">Bags</option></select>'
     +makeTable("listings-table",listingLabels,listingRows)
     +makeTable("sales-table",salesLabels,salesRows)
     +'<div id="favourite-count"></div><div id="favourites-sync-note"></div><div id="favourites-table" class="card table-wrap"></div>'
     +'<div id="editable-table" class="card table-wrap"><table class="stock-scan-table"><thead><tr><th>SKU</th><th>Description</th><th>Quantity</th></tr></thead><tbody><tr><td><input value="BOOK-001"></td><td><input value="Example"></td><td><input value="1"></td></tr></tbody></table></div>';
-  const inline='const $=selector=>document.querySelector(selector);\n'+realHelpers + [
+  const inline='const $=selector=>document.querySelector(selector);\n'+realHelpers+"\n"+categoryTables+"\n"+ [
     'const shell=document.querySelector(".shell");',
     'const esc='+esc.toString()+';',
     'const money=(c,currency)=>currency+" "+(c/100).toFixed(2);',
@@ -83,6 +85,28 @@ for(const width of widths){
     '  handle.dispatchEvent(new MouseEvent("dblclick",{bubbles:true}));',
     '  if(Math.abs(favMeasure().title-favBefore.title)>2)throw Error("Favourite width reset did not restore baseline");',
     '}',
+    'const listingHost=document.querySelector("#listings-table");',
+    'const listingMarkup=listingHost.innerHTML;',
+    'const prefs={category:"bag",layouts:{bag:{order:["base:Price","attr:model","base:Views"],hidden:["base:Status"],shown:["attr:model"]}}};',
+    'const me={user:{id:"user"},workspace:{id:"ws",settings:{reseller_table_preferences:{user:{listing:prefs}}}}};',
+    'const sample=[{table_attributes:{brand:"APC",model:"Grace"}},{table_attributes:{brand:"Sézane",model:"Claude"}}];',
+    'CategoryTables.category("listing",me,()=>{});',
+    'const configured=CategoryTables.markup("listing",listingMarkup,sample);',
+    'replaceStableTable("#listings-table",configured);',
+    'const viewName=document.querySelector("#listing-table-settings input[aria-label=\"Name of saved view\"]");',
+    'viewName.value="Unsaved view";',
+    'CategoryTables.markup("listing",listingMarkup,sample);',
+    'const preservedControl=document.querySelector("#listing-table-settings input[aria-label=\"Name of saved view\"]")===viewName&&viewName.value==="Unsaved view";',
+    'const categoryTable=listingHost.querySelector("table");',
+    'const categoryHeader=Array.from(categoryTable.tHead.rows[0].cells);',
+    'const categoryRows=Array.from(categoryTable.tBodies[0].rows);',
+    'const categoryKeys=categoryHeader.map(cell=>cell.dataset.columnKey);',
+    'const identityAligned=categoryRows.every(row=>Array.from(row.cells).every((cell,i)=>cell.dataset.columnKey===categoryKeys[i])&&row.cells.length===categoryHeader.length);',
+    'const priceIndex=categoryKeys.indexOf("base:Price");',
+    'const categoryNumeric=categoryHeader[priceIndex].dataset.columnAlign==="end"&&categoryRows.every(row=>row.cells[priceIndex].dataset.columnAlign==="end");',
+    'const rect=c=>c.getBoundingClientRect();',
+    'const categoryGeometry=categoryRows.reduce((max,row)=>Math.max(max,...categoryHeader.map((h,i)=>Math.max(Math.abs(rect(h).left-rect(row.cells[i]).left),Math.abs(rect(h).width-rect(row.cells[i]).width)))),0);',
+    'const categoryMetrics={keys:categoryKeys,identityAligned,categoryNumeric,preservedControl,alignment:categoryGeometry,display:getComputedStyle(categoryRows[0]).display};',
     'const inventory=document.querySelector("#inventory-table table");',
     'const headerSelect=document.querySelector("#inventory-select-all");',
     'headerSelect.addEventListener("change",()=>{inventory.querySelectorAll(".inventory-select").forEach(box=>box.checked=headerSelect.checked);});',
@@ -122,7 +146,7 @@ for(const width of widths){
     'const measure=id=>{const host=document.getElementById(id);const table=host.querySelector("table");const tr=table.tBodies[0].rows[0];return {host:host.clientWidth,hostScroll:host.scrollWidth,table:Math.round(table.getBoundingClientRect().width),tableDisplay:getComputedStyle(table).display,rowDisplay:getComputedStyle(tr).display,gridColumns:getComputedStyle(tr).gridTemplateColumns.trim().split(/\\s+/).filter(Boolean).length,cards:table.classList.contains("mobile-cards"),labels:tr.cells[1].dataset.label||null};};',
     'const output=document.createElement("output");',
     'output.id="responsive-table-metrics";',
-    'output.dataset.state=encodeURIComponent(JSON.stringify({requestedWidth:parseInt(shell.dataset.width),shellWidth:shell.clientWidth,shellScroll:shell.scrollWidth,bodyScroll:document.documentElement.scrollWidth,viewport:innerWidth,buttonClicked:clicked,selected,sorted,columnShift,identicalRenderSkipped:skipped,mobileSortVisible,favourites:favBefore,inventory:measure("inventory-table"),listings:measure("listings-table"),sales:measure("sales-table"),editable:measure("editable-table")}));',
+    'output.dataset.state=encodeURIComponent(JSON.stringify({requestedWidth:parseInt(shell.dataset.width),shellWidth:shell.clientWidth,shellScroll:shell.scrollWidth,bodyScroll:document.documentElement.scrollWidth,viewport:innerWidth,buttonClicked:clicked,selected,sorted,columnShift,identicalRenderSkipped:skipped,mobileSortVisible,category:categoryMetrics,favourites:favBefore,inventory:measure("inventory-table"),listings:measure("listings-table"),sales:measure("sales-table"),editable:measure("editable-table")}));',
     'document.body.appendChild(output);',
   ].join("\n");
   const html='<!doctype html><html lang="en"><head><meta charset="utf-8">'+
@@ -165,6 +189,12 @@ for(const width of widths){
         "Card facts should use available tablet/phone width: "+key+" at "+width);
     }
   }
+  assert.equal(data.category.identityAligned,true,"Shared category column identities must align after reordering");
+  assert.deepEqual(data.category.keys.slice(0,4),["base:Listing","base:Price","attr:model","base:Views"]);
+  assert(!data.category.keys.includes("base:Status"));
+  assert(data.category.categoryNumeric,"Numeric column metadata must match header and body");
+  assert(data.category.preservedControl,"Refreshing rows must preserve the reusable view controls");
+  if(data.category.display==="table-row") assert(data.category.alignment<=2,"Reordered table columns must align");
   const fav=data.favourites;
   assert.equal(fav.rowCells,8,"Favourite data/header count must stay aligned");
   assert.equal(fav.headers.length,8);
