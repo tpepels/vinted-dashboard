@@ -5217,11 +5217,14 @@ let listingFeedCache = null;
 let favouriteFeedCache = null;
 let listingFeedFlight = null;
 let favouriteFeedFlight = null;
+let listingRenderedRows = null;
+let favouriteRenderedRows = null;
 let feedEpoch = 0;
 const FEED_FRESH_MS = 60000;
 function clearListingFeeds() {
   feedEpoch++;
   listingFeedCache = favouriteFeedCache = listingFeedFlight = favouriteFeedFlight = null;
+  listingRenderedRows = favouriteRenderedRows = null;
   state.listings = [];
   state.vintedFavourites = [];
   state.favouriteSync = {};
@@ -5241,16 +5244,21 @@ function invalidateListingFeeds() {
 }
 function renderCachedListingFeed() {
   if (!listingFeedCache || (state.view && state.view !== "listings")) return;
-  if (state.listings === listingFeedCache.rows) return;
+  if (state.listings === listingFeedCache.rows && listingRenderedRows === listingFeedCache.rows) return;
   state.listings = listingFeedCache.rows;
+  const started = Date.now();
   renderListings();
+  listingRenderedRows = listingFeedCache.rows;
+  if (typeof diagnosticLog === "function") diagnosticLog("info", "listings.render",
+    state.listings.length + " rows · " + (Date.now() - started) + "ms");
 }
 function renderCachedFavouriteFeed() {
   if (!favouriteFeedCache || (state.view && state.view !== "sourcing")) return;
-  if (state.vintedFavourites === favouriteFeedCache.rows) return;
+  if (state.vintedFavourites === favouriteFeedCache.rows && favouriteRenderedRows === favouriteFeedCache.rows) return;
   state.vintedFavourites = favouriteFeedCache.rows;
   state.favouriteSync = favouriteFeedCache.sync;
   renderVintedFavourites();
+  favouriteRenderedRows = favouriteFeedCache.rows;
 }
 function listingFeedNote() {
   return listingFeedCache?.agePending ? "Listings loaded · recovering missing posting ages…"
@@ -5259,10 +5267,13 @@ function listingFeedNote() {
 function recoverListingAges(snapshot, epoch) {
   if (!snapshot.agePending || snapshot.ageFlight) return;
   snapshot.ageFlight = (async () => {
+    const started = Date.now();
     try {
       const data = await api("/api/app/listings?age_only=true");
       if (epoch !== feedEpoch || listingFeedCache !== snapshot || !state.me) return;
       const recovered = new Map((data.listings || []).map(row => [row.id, row]));
+      if (typeof diagnosticLog === "function") diagnosticLog("info", "listings.age_recovery",
+        recovered.size + " known ages · " + (Date.now() - started) + "ms");
       let changed = false;
       const ageFields = ["listed_at", "listed_at_source", "listed_age_seconds",
         "listed_age_source", "listed_age_text", "age_calculated_at"];
@@ -5288,12 +5299,19 @@ function recoverListingAges(snapshot, epoch) {
   })();
 }
 async function loadListingFeed(force = false) {
-  if (!force && listingFeedCache && Date.now() - listingFeedCache.at < FEED_FRESH_MS) return;
+  if (!force && listingFeedCache && Date.now() - listingFeedCache.at < FEED_FRESH_MS) {
+    renderCachedListingFeed();
+    recoverListingAges(listingFeedCache, feedEpoch);
+    return;
+  }
   if (listingFeedFlight) return listingFeedFlight;
   const epoch = feedEpoch;
   const flight = (async () => {
+    const started = Date.now();
     const data = await api("/api/app/listings?recover_ages=false");
     if (epoch !== feedEpoch || !state.me) return;
+    if (typeof diagnosticLog === "function") diagnosticLog("info", "listings.initial_feed",
+      (data.listings || []).length + " rows · " + (Date.now() - started) + "ms");
     listingFeedCache = {rows:(data.listings || []).filter(row => row.channel !== "biblio"),
       at:Date.now(), agePending:Boolean(data.age_history_pending)};
     renderCachedListingFeed();
@@ -5416,8 +5434,7 @@ function renderListings() {
     .filter((row) => duplicateMode !== "unique" || !duplicates.counts.has(row._index))
     .sort(listingComparator(sort));
 
-  const statsDuplicates = duplicateInfo(filtered);
-  renderListingStats(filtered, duplicateMode === "unique" ? statsDuplicates : duplicates);
+  renderListingStats(filtered, duplicateMode === "unique" ? duplicateInfo(filtered) : duplicates);
   $("#listing-count").textContent = filtered.length + " of " + rows.length;
 
   // A filter must never add or remove columns: that causes the entire
