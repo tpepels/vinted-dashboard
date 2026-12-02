@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 from app import models
-from app.product_models import SellerWorkflowState
+from app.product_models import SellerWorkflowState, ResellerRecord
 from app.stock_policy import sale_counts_as_sold
 from app.stock_relations import is_physical
 
@@ -107,6 +107,14 @@ def operational_tasks(session, workspace_id, states, shipping, prep, now):
         tasks.append({"id":"drop:"+str(fav.id)+":"+change["at"],"kind":"price_drop","priority":55,
                       "title":fav.title,"label":"Review price drop","url":fav.url,
                       "detail":f'{change["before"]/100:.2f} → {change["after"]/100:.2f} {change["currency"]}'})
+    for record in session.execute(select(ResellerRecord).where(
+        ResellerRecord.workspace_id==workspace_id,ResellerRecord.kind=="source"
+    )).scalars():
+        data=record.data
+        if data.get("status")=="review":
+            tasks.append({"id":"source:"+str(record.id),"kind":"source","priority":55,
+                "title":data.get("title","Candidate"),"label":"Assess purchase","view":"listings","target_id":str(record.id),
+                "detail":" · ".join(filter(None,[data.get("brand"),data.get("model"),"Shortlist"]))})
     return tasks
 
 
@@ -114,7 +122,7 @@ def visible_tasks(tasks, states, now):
     visible = []
     for task in tasks:
         # Never snooze a shipping deadline, reconciliation or connector failure.
-        if task["kind"] in {"listing", "prep", "price_drop"}:
+        if task["kind"] in {"listing", "prep", "price_drop", "source"}:
             local = states.get("snooze:" + task["id"], {})
             try:
                 until = datetime.fromisoformat(local["until"]) if local.get("until") else None

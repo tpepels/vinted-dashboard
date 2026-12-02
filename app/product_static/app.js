@@ -996,6 +996,10 @@ function activateWorkspaceTab(group, tab) {
   const selected = bar.querySelector('[data-workspace-tab="' + tab + '"]');
   if (!selected) return false;
   workspaceTabState[group] = tab;
+  if (group === "analytics" && state.view === "analytics" && globalThis.ResellerTools) {
+    if (tab === "finance") globalThis.ResellerTools.loadFinance().catch(error=>flash(error.message,true));
+    else if (!globalThis.ResellerTools.analyticsLoaded()) analytics().catch(error=>flash(error.message,true));
+  }
   // The cost review has its own tab. Never hide it based on the order filter.
   if (group === "sales" && tab === "shipping" && state.view === "sales") loadSellerWorkflows().catch(error => flash(error.message,true));
   if (group === "inventory" && tab === "prep" && state.view === "inventory") loadSellerWorkflows().catch(error => flash(error.message,true));
@@ -1418,6 +1422,8 @@ function renderTodayWorkQueue(rows, total) {
   $$(".today-nav").forEach((button) => {
     button.onclick = async () => {
       const view = button.dataset.view;
+      if (button.dataset.kind === "source" && globalThis.ResellerTools) { await globalThis.ResellerTools.openSource(button.dataset.target); return; }
+      if (button.dataset.kind === "duplicates" && globalThis.ResellerTools) { await globalThis.ResellerTools.openDuplicates(); return; }
       if (["shipping","prep","listing"].includes(button.dataset.kind)) {
         const mode = button.dataset.kind === "prep" ? "prep" : button.dataset.kind === "listing" ? "review" : "shipping";
         await openSellerWorkflow(mode,button.dataset.target);
@@ -1573,6 +1579,7 @@ function updateInventorySelection() {
   const ids = selectedInventoryIds();
   $("#inventory-selected").textContent = ids.length + " selected";
   $("#bulk-edit").disabled = ids.length === 0;
+  $("#bundle-open")?.classList.toggle("hidden", ids.length === 0);
   const all = $("#inventory-select-all");
   if (all) {
     const boxes = $$(".inventory-select");
@@ -3404,7 +3411,8 @@ async function inventory() {
         ).join(" ") || "—")
         + "</td><td>" + esc(item.status) + '</td><td class="row-actions">'
         + inventoryCrossListAction(item)
-        + '<button class="btn edit-item" data-id="' + item.id + '">Edit</button></td></tr>'
+        + '<button class="btn edit-item" data-id="' + item.id + '">Edit</button>'
+        + '<button class="btn" type="button" data-reseller-action="item" data-id="'+esc(item.id)+'">'+(item.category==="bag"?"Restoration":"Costs")+'</button></td></tr>'
       ).join("")
       + "</tbody></table>"
     : '<div class="empty">No inventory yet. Add an item or import a file.</div>';
@@ -5462,7 +5470,7 @@ function renderVintedFavourites() {
             + esc(row.external_id || "") + "</div></div></div></td>"
           + '<td class="favourite-number">' + (row.price_cents == null ? "—" : money(row.price_cents, row.currency)) + "</td>"
           + "<td>" + esc(row.seller || "—") + "</td>"
-          + '<td class="favourite-actions"><button class="btn" type="button" data-favourite-action="image">Copy item + photos</button>'
+          + '<td class="favourite-actions"><button class="btn primary" type="button" data-reseller-action="assess" data-id="'+esc(row.id)+'">Assess</button><button class="btn" type="button" data-favourite-action="image">Copy item + photos</button>'
           + '<button class="btn" type="button" data-favourite-action="text">Copy text</button>'
           + '<button class="btn" type="button" data-favourite-action="download">Download image</button></td>'
           + "<td>" + esc(row.status || "—") + "</td>"
@@ -5682,6 +5690,7 @@ $("#listing-reset").onclick = () => {
   $("#listing-price-min").value = "";
   $("#listing-price-max").value = "";
   $("#listing-sort").value = "newest";
+  globalThis.CategoryTables?.resetCategory("listing");
   renderListings();
 };
 
@@ -6059,7 +6068,8 @@ function renderSales() {
         + "</td><td>" + esc(sale.direction) + "</td><td>"
         + esc(sale.status || "—") + "</td><td>" + money(sale.total_cents, sale.currency)
         + "</td><td>" + saleQuantityControls(sale)
-        + "</td><td>" + saleCostControls(sale) + "</td></tr>"
+        + "</td><td>" + saleCostControls(sale)
+        + (sale.direction==="sell" ? '<button class="btn" type="button" data-reseller-action="sale" data-id="'+esc(sale.id)+'">Costs</button>' : '') + "</td></tr>"
       ).join("")
       + "</tbody></table>"
     : '<div class="empty">No matching orders.</div>';
@@ -6374,6 +6384,7 @@ function renderSalesTrends(history,summary) {
 
 let analyticsLoadSequence = 0;
 async function analytics() {
+  if (workspaceTabState.analytics === "finance" && globalThis.ResellerTools) return globalThis.ResellerTools.loadFinance();
   const period=$("#analytics-days").value || "90";
   const requestId=++analyticsLoadSequence;
   const isCurrent=()=>requestId===analyticsLoadSequence
@@ -6449,6 +6460,7 @@ async function analytics() {
   }
   const history=historyResult.value;
   renderSalesTrends(history,summary);
+  globalThis.ResellerTools?.markAnalyticsLoaded();
   seriesChart("#views-chart",history.daily,"views_gained");
   seriesChart("#favourites-chart",history.daily,"favourites_gained");
   seriesChart("#followers-chart",history.followers,"followers");
@@ -8669,11 +8681,11 @@ function renderSellerWorkflows() {
     const stage=r.remote_sent?"dispatched":r.stage;
     return '<form class="workflow-card" data-workflow-kind="shipping" data-id="'+esc(r.id)+'"><h3>'+esc(r.title)+'</h3><p class="muted">'+esc([r.channel,r.order_id,r.sku,r.location].filter(Boolean).join(" · "))+'</p><p><strong>Marketplace:</strong> '+esc(r.lifecycle_status||r.status||"Unknown")+'</p>'
       +(!r.ready&&!r.remote_sent&&stage==="pending"?'<p class="muted">Verify payment and shipping requirements before packing.</p>':'')
-      +'<div class="form-grid"><label>Local stage<select name="stage">'+opt("pending","Pending",stage)+opt("packed","Packed",stage)+opt("dispatched","Dispatched",stage)+'</select></label><label>Ship by<input name="deadline" type="date" value="'+esc(r.deadline||"")+'"></label><label>Carrier<input name="carrier" maxlength="100" value="'+esc(r.carrier||"")+'"></label><label>Tracking<input name="tracking" maxlength="200" value="'+esc(r.tracking||"")+'"></label></div><label>Notes<input name="note" maxlength="1000" value="'+esc(r.note||"")+'"></label><div class="actions"><button type="submit" class="btn primary">Save shipping record</button></div></form>';
+      +'<div class="form-grid"><label>Local stage<select name="stage">'+opt("pending","Pending",stage)+opt("packed","Packed",stage)+opt("dispatched","Dispatched",stage)+'</select></label><label>Ship by<input name="deadline" type="date" value="'+esc(r.deadline||"")+'"></label><label>Carrier<input name="carrier" maxlength="100" value="'+esc(r.carrier||"")+'"></label><label>Tracking<input name="tracking" maxlength="200" value="'+esc(r.tracking||"")+'"></label></div><label>Notes<input name="note" maxlength="1000" value="'+esc(r.note||"")+'"></label><div class="actions"><button type="submit" class="btn primary">Save shipping record</button><button class="btn" type="button" data-reseller-action="sale" data-id="'+esc(r.id)+'">Order costs</button></div></form>';
   }).join(""):'<p class="muted">No matching open orders.</p>';
   const ps=$("#prep-search").value.toLowerCase(),pc=$("#prep-category").value,pf=$("#prep-filter").value;
   const ready=sellerWorkflowData.preparation.filter(r=>(!pc||r.category===pc)&&(!pf||r.stage===pf)&&(!ps||[r.title,r.sku,r.location].join(" ").toLowerCase().includes(ps)));
-  prep.innerHTML=ready.length?ready.map(r=>'<form class="workflow-card" data-workflow-kind="prep" data-id="'+esc(r.id)+'"><h3>'+esc(r.title)+'</h3><p class="muted">'+esc([r.category,r.sku,r.location,"Qty "+r.quantity].filter(Boolean).join(" · "))+'</p><label>Stage<select name="stage">'+opt("inspect","Inspect / clean",r.stage)+(r.category==="bag"?opt("restore","Restoration",r.stage):"")+opt("photograph","Photograph",r.stage)+opt("ready","Ready to list",r.stage)+'</select></label><label>Notes<input name="note" maxlength="1000" value="'+esc(r.note||"")+'"></label><div class="actions"><button class="btn primary" type="submit">Save stage</button></div></form>').join(""):'<p class="muted">No matching unlisted physical stock.</p>';
+  prep.innerHTML=ready.length?ready.map(r=>'<form class="workflow-card" data-workflow-kind="prep" data-id="'+esc(r.id)+'"><h3>'+esc(r.title)+'</h3><p class="muted">'+esc([r.category,r.sku,r.location,"Qty "+r.quantity].filter(Boolean).join(" · "))+'</p><label>Stage<select name="stage">'+opt("inspect","Inspect / clean",r.stage)+(r.category==="bag"?opt("restore","Restoration",r.stage):"")+opt("photograph","Photograph",r.stage)+opt("ready","Ready to list",r.stage)+'</select></label><label>Notes<input name="note" maxlength="1000" value="'+esc(r.note||"")+'"></label><div class="actions"><button class="btn primary" type="submit">Save stage</button>'+(r.category==="bag"?'<button class="btn" type="button" data-reseller-action="item" data-id="'+esc(r.id)+'">Restoration details</button>':'')+'</div></form>').join(""):'<p class="muted">No matching unlisted physical stock.</p>';
 }
 async function openSellerWorkflow(mode,id) {
   if (mode==="review") {

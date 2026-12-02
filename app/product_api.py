@@ -40,7 +40,7 @@ from app.marketplace_operations import (
 )
 from app.product_models import MarketplaceOperation, CrossChannelAction, ListingIntervention
 from app.listing_performance import change_history
-from app.product_models import SellerWorkflowState
+from app.product_models import SellerWorkflowState, ResellerRecord
 from app.seller_workflows import states_for, shipping_rows, preparation_rows, operational_tasks, visible_tasks
 
 from app.auth import (
@@ -154,7 +154,7 @@ from app.workspace_bootstrap import (
 )
 
 
-from app.reseller_tools import router as reseller_router
+from app.reseller_tools import router as reseller_router, inventory_financial_fields
 
 router = APIRouter()
 router.include_router(reseller_router)
@@ -858,10 +858,9 @@ def inventory(
         for listing in listings:
             if listing.inventory_item_id:
                 by_item.setdefault(listing.inventory_item_id, []).append(listing)
-        return {
-            "items": [_serialize_item(item, by_item.get(item.id, [])) for item in items],
-            "count": len(items),
-        }
+        serialized = [_serialize_item(item, by_item.get(item.id, [])) for item in items]
+        inventory_financial_fields(session, context.workspace.id, items, serialized)
+        return {"items": serialized, "count": len(items)}
 
 
 @router.get("/api/app/listings")
@@ -4713,15 +4712,15 @@ def update_seller_workflow(kind: str, target: str, payload: WorkflowInput,
                 data.update(deadline=payload.deadline or None, carrier=payload.carrier, tracking=payload.tracking)
         elif kind == "snooze":
             prefix, _, identity = target.partition(":")
-            if prefix not in {"listing", "prep", "drop"} or len(target) > 190:
+            if prefix not in {"listing", "prep", "drop", "source"} or len(target) > 190:
                 raise HTTPException(422, "Task cannot be snoozed")
             try:
                 ident = uuid.UUID(identity.split(":", 1)[0])
             except ValueError:
                 raise HTTPException(422, "Invalid task identity")
-            model = {"listing":models.ChannelListing, "prep":models.InventoryItem, "drop":models.VintedFavourite}[prefix]
+            model = {"listing":models.ChannelListing, "prep":models.InventoryItem, "drop":models.VintedFavourite, "source":ResellerRecord}[prefix]
             obj = session.get(model, ident)
-            if obj is None or obj.workspace_id != workspace_id:
+            if obj is None or obj.workspace_id != workspace_id or (prefix=="source" and obj.kind!="source"):
                 raise HTTPException(404, "Task not found")
             key = "snooze:" + target
             data = {"until": (now + timedelta(days=payload.days)).isoformat()}

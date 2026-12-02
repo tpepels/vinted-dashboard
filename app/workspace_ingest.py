@@ -608,7 +608,10 @@ def _record_favourites(session, workspace, account, snapshot, captured_at):
                                              observed, favourite.metadata_json)
         favourite.metadata_json = merge_favourite_details(favourite.metadata_json, metadata, row, observed, favourite.image_url)
         if price_change:
-            favourite.metadata_json = {**favourite.metadata_json, "_price_change": price_change}
+            history = list(favourite.metadata_json.get("_price_history") or [])
+            if not history or history[-1] != price_change:
+                history.append(price_change)
+            favourite.metadata_json = {**favourite.metadata_json, "_price_change": price_change, "_price_history": history[-100:]}
         elif "_price_change" in favourite.metadata_json:
             favourite.metadata_json = {key: value for key, value in favourite.metadata_json.items() if key != "_price_change"}
         photos = favourite.metadata_json.get("_listing", {}).get("image_urls", [])

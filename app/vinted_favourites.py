@@ -82,6 +82,8 @@ def merge_favourite_details(previous, metadata, row, captured_at, previous_photo
 def serialize_favourite(row) -> dict:
     metadata = dict(row.metadata_json or {})
     details = metadata.pop("_listing", {}) or {}
+    price_change = metadata.pop("_price_change", None)
+    price_history = metadata.pop("_price_history", [])
     photos = _photo_urls(details.get("image_urls")) or _photo_urls([row.image_url])
     age = _integer(details.get("listed_age_seconds"))
     observed = _date(details.get("age_observed_at"))
@@ -93,6 +95,7 @@ def serialize_favourite(row) -> dict:
         "seller": row.seller, "price_cents": row.price_cents, "currency": row.currency,
         "status": row.status, "url": row.url, "image_url": photos[0] if photos else None,
         "image_urls": photos, "favourites": row.favourites, "metadata": metadata,
+        "price_change": price_change, "price_history": price_history,
         "views": details.get("views"), "listed_at": details.get("listed_at"),
         "listed_at_source": details.get("listed_at_source"), "listed_age_seconds": age,
         "listed_age_source": details.get("listed_age_source"),

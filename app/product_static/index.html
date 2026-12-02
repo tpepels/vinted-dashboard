@@ -140,7 +140,7 @@
           <select id="inventory-status" aria-label="Inventory status"><option value="">All statuses</option><option value="active">Active</option><option value="sold">Sold</option><option value="archived">Archived</option></select>
           <span id="inventory-count" class="toolbar-count"></span>
           <span id="inventory-selected" class="toolbar-count">0 selected</span>
-          <button id="bulk-edit" class="btn" type="button" disabled>Bulk edit</button>
+          <button id="bulk-edit" class="btn" type="button" disabled>Bulk edit</button><button id="bundle-open" class="btn hidden" type="button" data-reseller-action="bundle">Bundle / offer</button>
           <button id="inventory-average-cost-open" class="btn" type="button" aria-controls="inventory-average-cost-form" aria-expanded="false">Set average cost</button>
           <button id="inventory-refresh" class="btn" type="button" title="Reload current inventory without resetting filters">Refresh stock</button>
           <button id="add-stock" class="btn primary" type="button">Add stock</button>
@@ -175,6 +175,7 @@
           <div id="inventory-relation-report" class="hidden" role="status"></div>
           </div>
         </details>
+        <details class="dashboard-task-disclosure" id="reseller-duplicates"><summary>Repeated books, bags and photos</summary><div class="form"><div class="actions"><button type="button" class="btn" data-reseller-action="duplicates">Scan stock and shortlist</button><button type="button" class="btn" data-reseller-action="match-stock">Match stock</button></div><div id="reseller-duplicate-results" class="table-wrap"></div></div></details>
         <details id="store-stock-audit-panel" class="card store-stock-audit">
           <summary><strong>Store stock check</strong><span class="muted">WooCommerce, Shopify and Wix · read-only</span></summary>
           <div class="store-stock-audit-body">
@@ -516,7 +517,7 @@
       <section id="listings" class="view">
         <div class="dashboard-tabbar dashboard-section-tabs" role="tablist" aria-label="Listings" data-workspace-tabs="listings">
         <button class="dashboard-tab active" role="tab" type="button" aria-selected="true" aria-controls="listings-browse-panel" data-workspace-tab="browse">Browse listings</button>
-        <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="listings-favourites-panel" data-workspace-tab="favourites">My favourites</button>
+        <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="listings-favourites-panel" data-workspace-tab="favourites">Sourcing</button>
         <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="listings-insights-panel" data-workspace-tab="insights">Listing insights</button>
         </div>
         <div id="listings-insights-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="listings:insights">
@@ -621,6 +622,7 @@
           <button id="favourites-copy" class="btn" type="button">Copy shown text + links</button>
           <button id="favourites-photos" class="btn" type="button">Copy one / download photo PDF</button>
           <button id="favourites-refresh" class="btn" type="button">Refresh table</button>
+          <button class="btn primary" type="button" data-reseller-action="sources">Shortlist</button><button class="btn" type="button" data-reseller-action="catalog">Brand &amp; model library</button>
         </div>
         <div id="favourites-table" class="card table-wrap"></div>
         </div>
@@ -728,6 +730,7 @@
              role="tablist" aria-label="Analytics dashboards" data-workspace-tabs="analytics">
           <button class="dashboard-tab active" type="button" role="tab" aria-selected="true"
                   aria-controls="analytics-overview-panel" data-workspace-tab="overview">Sales performance</button>
+          <button class="dashboard-tab" type="button" role="tab" aria-selected="false" aria-controls="analytics-finance-panel" data-workspace-tab="finance">Profit &amp; cash flow</button>
           <button class="dashboard-tab" type="button" role="tab" aria-selected="false"
                   aria-controls="analytics-demand-panel" data-workspace-tab="demand">Vinted reach</button>
           <button class="dashboard-tab" type="button" role="tab" aria-selected="false"
@@ -778,6 +781,10 @@
             <button id="analytics-edit-sale-costs" type="button" class="link">Sales → Record purchase costs</button>.</p>
         </div>
 
+        <div id="analytics-finance-panel" class="dashboard-tab-panel analytics-dashboard hidden" role="tabpanel" data-workspace-panel="analytics:finance">
+          <div class="toolbar standard-toolbar"><label>From <input type="date" id="finance-start"></label><label>To <input type="date" id="finance-end"></label><button class="btn" type="button" data-reseller-action="finance">Refresh</button><a class="btn" id="finance-export" href="/api/app/reseller/finance.csv">CSV</a><button type="button" class="btn primary" data-reseller-action="expense">Record expense</button><button type="button" class="btn" data-reseller-action="budget">Set budget</button></div>
+          <div id="finance-report"></div>
+        </div>
         <div id="analytics-demand-panel" class="dashboard-tab-panel analytics-dashboard hidden"
              role="tabpanel" data-workspace-panel="analytics:demand">
           <div class="analytics-panel-heading"><div><h2>Vinted reach</h2>
@@ -1063,6 +1070,8 @@
     </main>
   </div>
   <script src="/app-static/category_tables.js"></script>
+  <dialog id="reseller-dialog" aria-labelledby="reseller-dialog-title"><div class="reseller-dialog-header"><h2 id="reseller-dialog-title">Details</h2><button class="btn" type="button" data-reseller-action="close">Close</button></div><div id="reseller-dialog-body"></div><p id="reseller-dialog-error" role="alert" class="error"></p></dialog>
   <script src="/app-static/app.js"></script>
+  <script src="/app-static/reseller_tools.js"></script>
 </body>
 </html>

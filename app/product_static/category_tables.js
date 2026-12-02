@@ -15,6 +15,7 @@ globalThis.CategoryTables = (() => {
     pages:"Pages", brand:"Brand", model:"Model", material:"Material", colour:"Colour", measurements:"Measurements",
     hardware:"Hardware", serial_number:"Serial / date code", authenticity_status:"Authentication notes",
     size:"Size", barcode:"Barcode", condition:"Condition",
+    restoration_stage:"Restoration",repair_cost_cents:"Repair cost",target_price_cents:"Target price",expected_profit_cents:"Expected margin",
   };
   const fields = {
     book:["author","isbn","publisher","edition","language","binding","subtitle","publish_date","publication_year","pages"],
@@ -96,6 +97,12 @@ globalThis.CategoryTables = (() => {
     if (key.startsWith("custom:")) {
       const custom=object(attrs.custom_fields), name=key.slice(7);
       return Object.hasOwn(custom,name) ? custom[name] ?? "" : "";
+    }
+    if (Object.hasOwn(object(row.reseller_fields), key)) {
+      const value=row.reseller_fields[key];
+      if(value==null)return "";
+      if(key.endsWith("_cents"))return new Intl.NumberFormat(undefined,{style:"currency",currency:row.currency||"EUR"}).format(value/100);
+      return value;
     }
     if (key === "colour") return attrs.colour || attrs.color || "";
     if (key === "condition") return row.condition || attrs.condition || "";
@@ -313,15 +320,17 @@ globalThis.CategoryTables = (() => {
     });
     const extraFields=[...(fields[category]||[])];
     if(category && kind==="inventory") extraFields.push("condition","barcode");
+    const computed = new Set(["restoration_stage","repair_cost_cents","target_price_cents","expected_profit_cents"]);
+    if(category==="bag" && kind==="inventory") extraFields.push(...computed);
     const custom=kind==="favourite" ? [] : customFields(rows,layout.customNames);
     const extras=[...new Set([...extraFields,...custom.map(name=>"custom:"+name)])].map(key=>{
       const label=labels[key] || key.replace(/^custom:/,"");
-      const d={key:"attr:"+key,label,defaultVisible:(initialVisible[category]||[]).includes(key),
+      const d={key:"attr:"+key,label,defaultVisible:(initialVisible[category]||[]).includes(key) || (kind==="inventory" && ["restoration_stage","expected_profit_cents"].includes(key)),
         pinned:false,required:false};
       const th=node("th",label);th.dataset.columnKey=d.key;header.append(th);
       bodyRows.forEach((tr,i)=>{
         const td=node("td");const value=valueOf(rows[i],key);
-        if(kind==="inventory" && callbacks.edit)editableCell(td,rows[i],key,value);
+        if(kind==="inventory" && callbacks.edit && !computed.has(key))editableCell(td,rows[i],key,value);
         else td.textContent=value===""?"—":String(value);
         tr.append(td);
       });
@@ -351,7 +360,7 @@ globalThis.CategoryTables = (() => {
   function bulkFields() {
     const runtime=sessions.get("inventory");
     if (!runtime) return [];
-    return runtime.definitions.filter(d=>d.key.startsWith("attr:") && !["attr:condition"].includes(d.key))
+    return runtime.definitions.filter(d=>d.key.startsWith("attr:") && !["attr:condition","attr:restoration_stage","attr:repair_cost_cents","attr:target_price_cents","attr:expected_profit_cents"].includes(d.key))
       .map(d=>({key:d.key.slice(5),label:d.label}));
   }
   return {category,resetCategory,markup,resolveLayout,customFields,valueOf,preferencesKey,bulkFields};
