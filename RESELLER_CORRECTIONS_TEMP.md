@@ -44,6 +44,8 @@ PR #125; remove this file in the final pre-merge commit. Do not mark a phase com
 
 - CI 46902627966 (f79898c2): Python 670 passed, 39 skipped; responsive tables, category tables, listing feed cache and listed frontend checks passed. Revenue browser harness failed with duplicate `$` declaration due to replacement-string interpolation of inline JS. Fixed harness to use callback replacement, added nine-icon assertion, and normalized moved legacy tab URLs and default tab history. New CI needed for the purchase reconciliation and these changes.
 
+- Follow-up: browser regression now inlines category_tables.js, app.js and reseller_tools.js in production order, with the mocked API installed before all modules. Cash-ledger exclusion now requires a unique explicitly linked source purchase, matching stock/workspace/currency/amount and a known closed order date; unresolved acquisition records remain visible and are disclosed in Finances. Added focused regression coverage for different sources on merged stock, conflicts and ambiguous links; removed unused restoration query from finance. CI, full integration tests and explicit manual purchase resolution remain open.
+
 ## Remaining acceptance blockers
 - Explicit resolution of ambiguous/manual purchases; precise cash reconciliation for batches with multiple acquisitions; regression tests for purchase arrival order and conflicts.
 - Custom-field definition rename/removal and validation across layouts, stronger dirty-form transition coverage, full multi-item shipping contents and batch interaction checks, grouped before/after repair photo presentation, and remaining finance/sourcing refresh and catalog interaction tests.
