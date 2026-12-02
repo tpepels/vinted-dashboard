@@ -36,6 +36,18 @@ globalThis.CategoryTables = (() => {
   function read(key) {
     try { return object(JSON.parse(localStorage.getItem(key) || "{}")); } catch (_) { return {}; }
   }
+  function queueSave(runtime) {
+    clearTimeout(runtime.saveTimer);runtime.saveTimer=null;
+    const value=runtime.queuedValue;runtime.queuedValue=null;
+    if(!value)return runtime.pendingSave || Promise.resolve();
+    const epoch=typeof resellerSessionEpoch==="number"?resellerSessionEpoch:null;
+    runtime.pendingSave=(runtime.pendingSave||Promise.resolve()).catch(()=>{}).then(()=>{
+      if(typeof resellerSessionEpoch==="number"&&resellerSessionEpoch!==epoch)return;
+      return api("/api/app/reseller/table-preferences/"+runtime.kind,{method:"PUT",body:JSON.stringify(value)});
+    });
+    runtime.pendingSave.catch(e=>{if(typeof flash==="function")flash("Could not sync table view: "+e.message,true);});
+    return runtime.pendingSave;
+  }
   function write(runtime) {
     try { localStorage.setItem(runtime.key, JSON.stringify(runtime.preferences)); } catch (_) {}
     if(!runtime.me?.user?.id||!runtime.me?.workspace?.id||typeof api!=="function")return;
@@ -43,15 +55,32 @@ globalThis.CategoryTables = (() => {
     const settings=runtime.me.workspace.settings ||= {};
     const all=settings.reseller_table_preferences ||= {};
     (all[runtime.me.user.id] ||= {})[runtime.kind]=value;
+    runtime.queuedValue=value;
     clearTimeout(runtime.saveTimer);
-    const epoch=typeof resellerSessionEpoch==="number"?resellerSessionEpoch:null;
-    runtime.saveTimer=setTimeout(()=>{
-      if(typeof resellerSessionEpoch==="number"&&resellerSessionEpoch!==epoch)return;
-      runtime.pendingSave=(runtime.pendingSave||Promise.resolve()).catch(()=>{}).then(()=>{
-        if(typeof resellerSessionEpoch==="number"&&resellerSessionEpoch!==epoch)return;
-        return api("/api/app/reseller/table-preferences/"+runtime.kind,{method:"PUT",body:JSON.stringify(value)});
-      }).catch(e=>{if(typeof flash==="function")flash("Could not sync table view: "+e.message,true);});
-    },250);
+    runtime.saveTimer=setTimeout(()=>queueSave(runtime),250);
+  }
+  async function changeCustomField(runtime, old, replacement) {
+    const verb=replacement?"Rename":"Remove";
+    if(!window.confirm(verb+" custom field '"+old+"' across all stock and saved views?"+(replacement?"":" Its stored values will be deleted.")))return;
+    try {
+      await Promise.all([...sessions.values()].map(queueSave));
+      const data=await api("/api/app/reseller/custom-fields/change",{method:"POST",
+        body:JSON.stringify({name:old,replacement,confirm:true})});
+      const settings=runtime.me.workspace.settings ||= {};
+      const all=settings.reseller_table_preferences ||= {};
+      all[runtime.me.user.id]=data.preferences;
+      const identity=String(runtime.me.workspace.id)+":"+String(runtime.me.user.id);
+      for(const kind of Object.keys(config)){
+        const key=preferencesKey(kind,identity);
+        try{
+          if(data.preferences[kind])localStorage.setItem(key,JSON.stringify(data.preferences[kind]));
+          else localStorage.removeItem(key);
+        }catch(_){}
+      }
+      resetSession();
+      runtime.rerender();
+      if(typeof flash==="function")flash(verb+"d field on "+data.updated_items+" stock item(s).");
+    } catch(error){if(typeof flash==="function")flash(error.message,true);}
   }
   function currentCategory(runtime) { return runtime.select.value; }
   function currentLayout(runtime) {
@@ -260,7 +289,8 @@ globalThis.CategoryTables = (() => {
       runtime.preferences.views={...views,[title]:{category:currentCategory(runtime),
         filters:filters(runtime),layout:{...currentLayout(runtime)},widths:widths(runtime)}};
       runtime.preferences.activeView=title;
-      write(runtime); runtime.rerender();
+      setLayout(runtime,{...currentLayout(runtime),widths:widths(runtime)});
+      runtime.rerender();
     }),button("Delete view",() => {
       const title=select.value;
       if (!title || !Object.hasOwn(views,title)) return;
@@ -296,7 +326,7 @@ globalThis.CategoryTables = (() => {
       input.setAttribute("aria-label","New custom field name");
       custom.append(input,button("Add field",()=>{
         const field=input.value.trim();
-        if (!field || /[\u0000-\u001f]/.test(field)) {input.focus();return;}
+        if (!field || /[\u0000-\u001f\u007f]/.test(field)) {input.focus();return;}
         const names=new Set(Array.isArray(layout.customNames)?layout.customNames:[]);
         if(names.size>=50 && !names.has(field)) return;
         names.add(field);
@@ -305,7 +335,19 @@ globalThis.CategoryTables = (() => {
         setLayout(runtime,{...layout,customNames:[...names],shown:[...shown],hidden});
         runtime.rerender();
       }));
-      contents.push(custom,node("p","Click a stock field to edit it. Saved views sync to your workspace.","muted"));
+      const manager=node("div",undefined,"actions category-field-manager");
+      const existing=node("select");existing.setAttribute("aria-label","Custom field to manage");
+      const empty=node("option","Choose custom field");empty.value="";existing.append(empty);
+      for(const d of runtime.definitions.filter(d=>d.key.startsWith("attr:custom:"))){
+        const option=node("option",d.label);option.value=d.key.slice(12);existing.append(option);
+      }
+      const replacement=node("input");replacement.maxLength=48;replacement.placeholder="New name";
+      replacement.setAttribute("aria-label","Replacement custom field name");
+      const rename=button("Rename field",()=>{const next=replacement.value.trim();if(!next){replacement.focus();return;}changeCustomField(runtime,existing.value,next);},true);
+      const remove=button("Remove field",()=>changeCustomField(runtime,existing.value,null),true);
+      existing.onchange=()=>{rename.disabled=remove.disabled=!existing.value;};
+      manager.append(existing,replacement,rename,remove);
+      contents.push(custom,manager,node("p","Click a stock field to edit it. Renaming or removing a custom field affects all stock and saved views.","muted"));
     }
     details.replaceChildren(...contents); details.open=wasOpen;
   }
