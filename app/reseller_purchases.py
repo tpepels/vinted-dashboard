@@ -68,3 +68,29 @@ def reconcile_existing_purchases(session, source):
     for sale in purchases:
         if str((sale.extra or {}).get("item_external_id") or "") == favourite.external_id:
             reconcile_sourcing_purchase(session, sale)
+
+
+def acquisition_cash_match(expense, purchases):
+    """Match one cash expense to one explicitly identified marketplace purchase.
+
+    Stock identity alone is insufficient: an item can represent several
+    acquisitions after a stock merge. A missing amount, date or conflicting
+    currency must never cause a recorded expense to disappear.
+    """
+    if expense.scope != "acquisition" or expense.source_id is None:
+        return None
+    candidates = [
+        sale for sale in purchases
+        if usable_purchase(sale)
+        and sale.workspace_id == expense.workspace_id
+        and sale.inventory_item_id == expense.item_id
+        and str((sale.extra or {}).get("reseller_source_id") or "") == str(expense.source_id)
+    ]
+    if len(candidates) != 1:
+        return None
+    sale = candidates[0]
+    if (not sale.is_closed or sale.occurred_at is None
+            or sale.currency != expense.currency
+            or sale.total_cents is None or sale.total_cents != expense.amount_cents):
+        return None
+    return sale
