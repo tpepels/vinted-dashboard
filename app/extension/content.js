@@ -195,6 +195,23 @@ async function enrichFavouriteDetails(rows,reason,{budget=3,spacing=6000,deadlin
   return{blocked,rateLimited,attempted};
 }
 
+function orderContents(raw){
+  for(const name of ["items","bundle_items","transaction_items"]){
+    const entries=raw?.[name];
+    if(!Array.isArray(entries)||!entries.length||entries.length>1000)continue;
+    const rows=entries.map(entry=>{
+      const item=first(entry,"item","listing","product")||entry;
+      const itemId=idOf(first(entry,"item_id","listing_id")||item);
+      const title=String(first(item,"title","name")||first(entry,"item_title","title")||"").trim();
+      const rawQty=first(entry,"quantity","item_count");
+      const quantity=rawQty==null?1:Number(rawQty);
+      return (itemId||title)&&Number.isInteger(quantity)&&quantity>=1&&quantity<=1000
+        ?{item_id:itemId||null,title,quantity}:null;
+    });
+    if(rows.every(Boolean)&&rows.reduce((n,r)=>n+r.quantity,0)<=1000)return rows;
+  }
+  return [];
+}
 function orderQuantity(raw){
   // Only accept explicit item counts or actual bundle item arrays.
   // Avoid inferring from a single product field: bundles may have a cover item.
@@ -216,7 +233,7 @@ function orderQuantity(raw){
   const count=Number(rawQty);
   return Number.isInteger(count)&&count>=1&&count<=1000?count:null;
 }
-function orderRow(raw,direction){const [price,currency]=money(first(raw,"price","total_price","total","amount"));const lifecycle=String(first(raw,"transaction_user_status","state")||"").toLowerCase().trim().replaceAll(" ","_").replaceAll("-","_");const status=String(first(raw,"status")||lifecycle||"open").toLowerCase().trim().replaceAll(" ","_").replaceAll("-","_");const thread=first(raw,"conversation_id","thread_id");const oid=first(raw,"id","transaction_id","order_id")||thread;const item=first(raw,"item","transaction_item","listing","item_snapshot");const itemId=idOf(first(raw,"item_id","listing_id")||item);let url=first(raw,"url","web_url","link");if(!url&&thread)url=`${location.origin}/inbox/${thread}`;else if(url)url=new URL(String(url),location.origin).href;return{id:String(oid||""),thread_id:String(thread||""),item_id:itemId,direction,quantity:orderQuantity(raw),title:String(first(raw,"title","item_title","name")||first(item,"title","name")||"Vinted order"),counterparty:nameOf(first(raw,"opposite_user","other_user","user")),total_cents:price,currency,status,lifecycle_status:lifecycle||status,is_closed:closed(lifecycle||status),tracking_code:first(raw,"tracking_code","tracking_number","shipment_tracking_code"),updated_at:stamp(first(raw,"updated_at","date","created_at","created_at_ts")),vinted_url:url||null}}
+function orderRow(raw,direction){const [price,currency]=money(first(raw,"price","total_price","total","amount"));const lifecycle=String(first(raw,"transaction_user_status","state")||"").toLowerCase().trim().replaceAll(" ","_").replaceAll("-","_");const status=String(first(raw,"status")||lifecycle||"open").toLowerCase().trim().replaceAll(" ","_").replaceAll("-","_");const thread=first(raw,"conversation_id","thread_id");const oid=first(raw,"id","transaction_id","order_id")||thread;const item=first(raw,"item","transaction_item","listing","item_snapshot");const itemId=idOf(first(raw,"item_id","listing_id")||item);let url=first(raw,"url","web_url","link");if(!url&&thread)url=`${location.origin}/inbox/${thread}`;else if(url)url=new URL(String(url),location.origin).href;return{id:String(oid||""),thread_id:String(thread||""),item_id:itemId,direction,quantity:orderQuantity(raw),contents:orderContents(raw),title:String(first(raw,"title","item_title","name")||first(item,"title","name")||"Vinted order"),counterparty:nameOf(first(raw,"opposite_user","other_user","user")),total_cents:price,currency,status,lifecycle_status:lifecycle||status,is_closed:closed(lifecycle||status),tracking_code:first(raw,"tracking_code","tracking_number","shipment_tracking_code"),updated_at:stamp(first(raw,"updated_at","date","created_at","created_at_ts")),vinted_url:url||null}}
 function notificationRow(raw){let body=first(raw,"body","text","message","description");if(body&&typeof body==="object")body=first(body,"text","value");body=String(body||"");const title=String(first(raw,"title","subject","heading")||body||"Vinted notification");let url=first(raw,"link","url","deep_link","target_url");if(url)url=new URL(String(url),location.origin).href;let category="other",item_id=null,item_title=null,actor=null;if(String(url||"").includes("/want_it/")){category="favorite";item_id=String(url).match(/\/items\/(\d+)/)?.[1]||null;const m=body.match(/^(.+?) adicionou o teu (.+?) aos seus favoritos\.?$/i)||body.match(/^(.+?) added your (.+?) to (?:their|his|her) favou?rites\.?$/i);if(m){actor=m[1].trim();item_title=m[2].trim()}}return{id:String(first(raw,"id","notification_id")||""),kind:String(first(raw,"entry_type","type","notification_type","event_type")||"notification"),category,item_id,item_title,actor,title,body,occurred_at:stamp(first(raw,"updated_at","created_at","created_at_ts","timestamp")),read:Boolean(first(raw,"is_read","read","seen")||first(raw,"read_at","seen_at")),url:url||null}}
 
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
