@@ -217,22 +217,36 @@ def _paint_photo(image, photo, index, box):
 
 
 def export_png(row: dict) -> tuple[bytes, int, int]:
-    """A single pasteable image containing all available data and actual photos."""
-    photos = _photos([row])
-    urls = row["image_urls"]
-    lines = _wrapped(item_lines(row), width=96)
-    header = 80 + 33 * len(lines)
-    cell = 590
-    image = Image.new("RGB", (1280, header + ((len(urls)+1)//2)*cell + 40), "white")
-    _paint_text(image, lines)
+    """One photo-only sheet, preserving the stored photo order and aspect ratios."""
+    urls = _photo_urls(row.get("image_urls"))
+    photos = _photos([{"image_urls": urls}])
+    # Keep one slot per stored URL, including failed downloads. A missing photo
+    # must be visible rather than silently presenting an incomplete sheet.
+    columns = min(3, max(1, len(urls)))
+    rows = max(1, (len(urls) + columns - 1) // columns)
+    cell, gap, padding = 600, 12, 12
+    image = Image.new("RGB", (
+        2 * padding + columns * cell + (columns - 1) * gap,
+        2 * padding + rows * cell + (rows - 1) * gap,
+    ), "white")
+    draw = ImageDraw.Draw(image)
     if not urls:
-        _paint_text(image, ["No photo URLs were supplied by Vinted."], y=header-35, size=20)
+        draw.text((padding + 20, padding + 20), "No listing photos saved yet.",
+                  font=_font(24), fill=(20, 28, 35))
     for index, url in enumerate(urls):
-        _paint_photo(image, photos[url], index+1,
-                     (40+(index%2)*600, header+(index//2)*cell, 590, cell-10))
+        x = padding + (index % columns) * (cell + gap)
+        y = padding + (index // columns) * (cell + gap)
+        photo = photos.get(url)
+        if photo is None:
+            draw.rectangle((x, y, x + cell - 1, y + cell - 1), fill=(240, 242, 244))
+            draw.text((x + 20, y + 20), f"Photo {index + 1} unavailable",
+                      font=_font(24), fill=(20, 28, 35))
+            continue
+        fitted = ImageOps.contain(photo, (cell, cell), Image.Resampling.LANCZOS)
+        image.paste(fitted, (x + (cell - fitted.width)//2, y + (cell - fitted.height)//2))
     buf = io.BytesIO()
     image.save(buf, format="PNG", optimize=False)
-    return buf.getvalue(), sum(photos[url] is not None for url in urls), len(urls)
+    return buf.getvalue(), sum(photos.get(url) is not None for url in urls), len(urls)
 
 
 def export_pdf(rows: list[dict]) -> tuple[bytes, int, int]:
