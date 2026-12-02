@@ -1,7 +1,7 @@
 (() => {
-if (globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ === 21) return;
-globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ = 21;
-const BRIDGE_CONTENT_PROTOCOL=21;
+if (globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ === 22) return;
+globalThis.__RESELLER_DASHBOARD_VINTED_CONTENT_PROTOCOL__ = 22;
+const BRIDGE_CONTENT_PROTOCOL=22;
 // Keep these bounded presets identical in the background and content contexts.
 const AGE_RECOVERY_PRESETS=Object.freeze({
   normal:Object.freeze({budget:3,spacing:6000}),
