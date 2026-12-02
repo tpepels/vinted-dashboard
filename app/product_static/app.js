@@ -314,7 +314,7 @@ function parseSortableDate(text) {
 
   const numeric = raw.match(/^(\d{1,4})\D(\d{1,2})\D(\d{1,4})(?:\D+(\d{1,2})[:.](\d{2})(?::(\d{2}))?\s*(AM|PM)?)?/i);
   if (numeric) {
-    const order = new Intl.DateTimeFormat(undefined, {
+    const order = parseSortableDate.order ??= new Intl.DateTimeFormat(undefined, {
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
@@ -485,28 +485,37 @@ function resetTableColumnWidths(table, key) {
 // Fixed baseline column widths keep long titles or missing values from
 // reshaping adjacent rows. Users may still resize columns and save overrides.
 const STABLE_TABLE_WIDTHS = {
-  "inventory-table": [48,280,150,120,75,125,100,105,110,150,100,160],
-  "listings-table": [300,120,108,138,95,100,90,110,168],
-  "sales-table": [148,115,285,170,105,115,115],
-  // Match the explicit favourites headers below; give the item and description
-  // space while keeping the numbers, status and short attributes compact.
-  "favourites-table": [320,92,145,164,92,100,115,245],
+  "inventory-table": {Select:48,Item:280,SKU:150,Category:120,Qty:75,Location:125,Cost:100,Ask:105,Margin:110,Channels:150,Status:100,Actions:160},
+  "listings-table": {Listing:300,Marketplace:120,Status:108,Listed:138,Age:95,Favourites:100,Views:90,Price:110,Actions:168},
+  "sales-table": {Date:148,Channel:115,Item:285,Person:170,Direction:105,Status:115,Amount:115,Books:190,"Total acquisition cost":240},
+  "favourites-table": {Favourite:320,Price:92,Seller:145,Actions:164,Status:92,Favourites:100,"Listing age":115,Details:245},
+};
+const TABLE_ATTRIBUTE_WIDTHS = {
+  author:170,isbn:135,publisher:165,subtitle:220,model:170,brand:140,
+  pages:80,size:95,colour:105,publication_year:105,barcode:140,
+  restoration_stage:135,measurements:180,authenticity_status:210,
 };
 function stableTableWidths(table, labels) {
   const root = table.closest(".table-wrap");
   const widths = STABLE_TABLE_WIDTHS[root?.id];
-  if (table.dataset?.layoutKey && widths) {
+  if (!widths) return null;
+  if (table.dataset?.layoutKey) {
     const headers = Array.from(table.tHead?.rows[0]?.cells || []);
     let saved = null;
     try { saved = JSON.parse(table.dataset.viewWidths || "null"); } catch (_) {}
     return headers.map((header, i) => {
-      const explicit = saved?.[header.dataset.columnKey];
+      const key = header.dataset.columnKey || "base:" + (labels[i] || "Select");
+      const explicit = saved?.[key];
       if (Number.isInteger(explicit) && explicit >= TABLE_MIN_COLUMN_WIDTH && explicit <= TABLE_MAX_COLUMN_WIDTH) return explicit;
-      const base = header.dataset.baseIndex;
-      return base !== undefined && widths[Number(base)] ? widths[Number(base)] : 145;
+      if (key.startsWith("base:")) return widths[key.slice(5)] || 145;
+      const field = key.slice(5);
+      return TABLE_ATTRIBUTE_WIDTHS[field] || (field.endsWith("_cents") ? 125 : 145);
     });
   }
-  return widths?.length === labels.length ? widths.slice() : null;
+  // Old tables without category metadata still use the same schema, but
+  // an unrelated table with a different set of headers must not inherit it.
+  if (labels.length !== Object.keys(widths).length || labels.some(label => !Object.hasOwn(widths,label || "Select"))) return null;
+  return labels.map(label => widths[label || "Select"]);
 }
 
 function activateResizableTable(table) {
@@ -517,7 +526,7 @@ function activateResizableTable(table) {
       || Array.from(row.cells).some(cell => cell.colSpan !== 1)
       || table.classList.contains("stock-scan-table")
       || table.classList.contains("editable-table")
-      || table.querySelector('tbody input:not([type="checkbox"]), tbody select, tbody textarea')) return;
+      || (!table.dataset?.layoutKey && table.querySelector('tbody input:not([type="checkbox"]), tbody select, tbody textarea'))) return;
   tableResizeSeen.add(table);
   const headers = Array.from(row.cells);
   const labels = headers.map(cell => cell.textContent.replace(/\s+/g, " ").trim());
@@ -628,7 +637,7 @@ function activateMobileCardTable(table) {
   const headers = Array.from(headerRow.cells);
   if (!headers.length || headers.some(cell => cell.colSpan !== 1)) return;
   mobileCardSeen.add(table);
-  const labels = headers.map(cell => cell.textContent.replace(/\\s+/g, " ").trim());
+  const labels = headers.map(cell => cell.textContent.replace(/\s+/g, " ").trim());
   const kind = scope.id === "inventory-table" ? "inventory"
     : scope.id === "listings-table" ? "listings"
     : scope.id === "sales-table" ? "sales"
