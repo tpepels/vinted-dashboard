@@ -4674,15 +4674,15 @@ def seller_workflows(include_closed: bool=False, context: RequestContext = Depen
                 "preparation": preparation_rows(session, context.workspace.id, states)}
 
 
-def _apply_workflow(session,workspace_id,kind,target,payload,now):
+def _apply_workflow(session,workspace_id,kind,target,payload,now, *, prepared=None):
     if kind in {"shipping", "prep"}:
         try:
             identity = uuid.UUID(target)
         except ValueError:
             raise HTTPException(422, "Invalid task identity")
-        states = states_for(session, workspace_id)
+        states = prepared[0] if prepared is not None else states_for(session, workspace_id)
         if kind == "shipping":
-            rows = shipping_rows(session, workspace_id, states)
+            rows = prepared[1] if prepared is not None else shipping_rows(session, workspace_id, states)
             valid = {"pending", "packed", "dispatched"}
             if payload.stage == "dispatched" and not payload.confirm:
                 raise HTTPException(422, "Confirm physical dispatch first")
@@ -4766,8 +4766,10 @@ def batch_shipping(payload: WorkflowBatchInput, context: RequestContext=Depends(
         ws=context.workspace.id
         _lock_workflow_workspace(session,ws)
         now=datetime.now(timezone.utc)
+        states = states_for(session, ws)
+        rows = shipping_rows(session, ws, states)
         for identity in payload.ids:
-            _apply_workflow(session,ws,"shipping",str(identity),WorkflowInput(stage=payload.stage,confirm=payload.confirm),now)
+            _apply_workflow(session,ws,"shipping",str(identity),WorkflowInput(stage=payload.stage,confirm=payload.confirm),now,prepared=(states, rows))
         return {"updated":len(payload.ids)}
 
 
