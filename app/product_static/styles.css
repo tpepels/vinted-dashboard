@@ -2611,3 +2611,47 @@ main > header .eyebrow{color:#436e65}
   #connections .marketplace-directory .marketplace-card-grid{grid-template-columns:minmax(0,1fr)}
   .marketplace-card-brand{min-height:32px}
 }
+
+/* Shared workflow surfaces, including narrow windows and contextual dialogs. */
+#flash:empty{display:none}
+#flash:not(:empty){position:sticky;top:8px;z-index:45;margin:0 0 12px;max-width:100%}
+#flash .flash{margin:0;overflow-wrap:anywhere;white-space:normal}
+.shipping-row{border-color:var(--line);min-width:0;background:var(--card)}
+.shipping-row-summary{grid-template-columns:24px minmax(0,2fr) minmax(0,1fr) minmax(0,1fr) minmax(0,.75fr) minmax(0,1fr)}
+.shipping-row-summary>*{min-width:0;overflow-wrap:anywhere}
+.shipping-row-summary>.btn{white-space:normal;min-height:40px}
+.shipping-row-summary>.pill{justify-self:start;white-space:normal}
+.shipping-select-placeholder{width:24px}
+#shipping-batch-controls{align-items:center;gap:8px}
+#shipping-batch-controls .shipping-select-all{display:flex;align-items:center;gap:8px;margin:0;min-height:40px}
+#shipping-batch-controls .shipping-select-all input{width:18px;height:18px;flex:none;margin:0}
+#shipping-selection-count{font-variant-numeric:tabular-nums}
+.repair-photo-group{margin:12px 0;padding:12px;border:1px solid var(--line);border-radius:8px;min-width:0}
+.repair-photo-group h4,.repair-photo-phase h5{margin:0 0 8px}
+.repair-photo-phases{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.repair-photo-phase{min-width:0;padding:8px;background:var(--layout-panel-soft,var(--bg));border-radius:6px}
+.repair-photo-phase .reseller-photo-grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,110px),1fr))}
+.repair-photo-phase .reseller-photo-grid img{object-fit:contain;background:var(--card)}
+.repair-photo-phase figcaption{overflow-wrap:anywhere}
+#reseller-dialog-body .form-grid>*,.workflow-card .form-grid>*{min-width:0}
+#reseller-dialog-body :is(input,textarea,select):not([type=checkbox]){max-width:100%;min-width:0}
+#reseller-dialog-body input[type=checkbox]{width:18px;height:18px;min-height:0;flex:none}
+#reseller-dialog-body label.check{display:flex;align-items:center;gap:8px}
+.category-column-option label{overflow-wrap:anywhere}
+@container data-table (max-width:580px){
+  .table-wrap table.mobile-cards td[data-column-key="base:Actions"]{grid-column:1/-1}
+  .table-wrap table.mobile-cards td[data-column-key="base:Total acquisition cost"]{grid-column:1/-1}
+}
+@media(max-width:900px){
+  .shipping-row-summary{grid-template-columns:24px minmax(0,1fr) minmax(0,1fr);gap:8px}
+  .shipping-row-summary>.shipping-title{grid-column:2/-1}
+  .shipping-row-summary>.shipping-select-placeholder{grid-column:1}
+  .shipping-row-summary>.pill{justify-self:start}
+  .shipping-row-summary>.btn{grid-column:2/-1;justify-self:stretch}
+  .repair-photo-phases{grid-template-columns:minmax(0,1fr)}
+}
+@media(max-width:480px){
+  #shipping-batch-controls>.btn{flex:1 1 130px}
+  .reseller-dialog-header{padding:10px 12px}
+  .reseller-dialog-header .btn{flex:none}
+}
