@@ -11,7 +11,7 @@ const start = app.indexOf("function marketplaceLogo(");
 const end = app.indexOf("async function connections()", start);
 assert(start >= 0 && end > start);
 const panelStart = index.indexOf('<div id="connections-marketplaces-panel"');
-const panelEnd = index.indexOf('<details id="biblio-compare-panel"', panelStart);
+const panelEnd = index.indexOf('<form id="connector-config"', panelStart);
 assert(panelStart >= 0 && panelEnd > panelStart);
 const panel = index.slice(panelStart,panelEnd) + "</div>";
 const names = {vinted:"Vinted",vestiaire:"Vestiaire Collective",ebay:"eBay",etsy:"Etsy",

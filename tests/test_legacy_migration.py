@@ -82,12 +82,12 @@ def _build_legacy_db(path: Path) -> float:
         "'EUR','https://vinted.example/v2',?,?,'{}')",
         (now - 5000, now - 4000),
     )
-    # BIBLIO (has sku + isbn) and eBay (isbn only, no sku) for the same
+    # Etsy (has sku + isbn) and eBay (isbn only, no sku) for the same
     # physical book: must merge into a single InventoryItem via the shared
-    # ISBN, even though only the BIBLIO row carries a SKU.
+    # ISBN, even though only the Etsy row carries a SKU.
     conn.execute(
-        "INSERT INTO channel_items VALUES ('biblio','B1','BK-100','9780306406157','Shared Book',NULL,'desc',"
-        "'active',3,999,'USD','https://biblio.example/b1',?,?,'{}')",
+        "INSERT INTO channel_items VALUES ('etsy','B1','BK-100','9780306406157','Shared Book',NULL,'desc',"
+        "'active',3,999,'USD','https://etsy.example/b1',?,?,'{}')",
         (now - 2000, now),
     )
     conn.execute(
@@ -95,16 +95,16 @@ def _build_legacy_db(path: Path) -> float:
         "'active',1,1099,'USD','https://ebay.example/e1',?,?,'{}')",
         (now - 1500, now),
     )
-    # A second, unrelated BIBLIO book (no shared identifier with anything else).
+    # A second, unrelated Etsy book (no shared identifier with anything else).
     conn.execute(
-        "INSERT INTO channel_items VALUES ('biblio','B2','BK-200',NULL,'Another Book','Jane Author',NULL,'active',"
-        "2,1299,'USD','https://biblio.example/b2',?,?,'{}')",
+        "INSERT INTO channel_items VALUES ('etsy','B2','BK-200',NULL,'Another Book','Jane Author',NULL,'active',"
+        "2,1299,'USD','https://etsy.example/b2',?,?,'{}')",
         (now - 1800, now),
     )
 
     conn.execute(
         "INSERT INTO channel_sync_runs(source, synced_at, item_count, active_count, note) "
-        "VALUES ('biblio', ?, 2, 2, NULL)",
+        "VALUES ('etsy', ?, 2, 2, NULL)",
         (now,),
     )
     conn.execute(
@@ -202,10 +202,10 @@ def test_backfill_maps_every_legacy_table(app_session_factory, legacy_db):
         summary = legacy_migration.run_legacy_backfill(session, legacy_path=legacy_db)
 
     assert summary is not None
-    assert summary.channel_accounts == 3  # vinted, biblio, ebay
+    assert summary.channel_accounts == 3  # vinted, etsy, ebay
     assert summary.inventory_items == 4  # V1, V2, (B1+E1 merged), B2
     assert summary.channel_listings == 5
-    assert summary.connector_sync_runs == 5
+    assert summary.connector_sync_runs == 3
     assert summary.listing_snapshots == 1
     assert summary.profile_observations == 1
     assert summary.favorite_events == 2
@@ -214,16 +214,16 @@ def test_backfill_maps_every_legacy_table(app_session_factory, legacy_db):
 
 
 def test_backfill_merges_items_sharing_isbn_even_without_shared_sku(app_session_factory, legacy_db):
-    """Regression test for the union-find merge logic: a BIBLIO row with
+    """Regression test for the union-find merge logic: a Etsy row with
     both a SKU and an ISBN must link an eBay row that only has the ISBN into
     the *same* inventory item, not leave them as two separate items."""
 
     with app_session_factory() as session:
         legacy_migration.run_legacy_backfill(session, legacy_path=legacy_db)
 
-        biblio_listing = session.execute(
+        etsy_listing = session.execute(
             select(models.ChannelListing).where(
-                models.ChannelListing.channel == "biblio", models.ChannelListing.external_id == "B1"
+                models.ChannelListing.channel == "etsy", models.ChannelListing.external_id == "B1"
             )
         ).scalar_one()
         ebay_listing = session.execute(
@@ -232,9 +232,9 @@ def test_backfill_merges_items_sharing_isbn_even_without_shared_sku(app_session_
             )
         ).scalar_one()
 
-        assert biblio_listing.inventory_item_id == ebay_listing.inventory_item_id
-        assert biblio_listing.inventory_item.sku == "BK-100"
-        assert biblio_listing.inventory_item.attributes.get("isbn") == "9780306406157"
+        assert etsy_listing.inventory_item_id == ebay_listing.inventory_item_id
+        assert etsy_listing.inventory_item.sku == "BK-100"
+        assert etsy_listing.inventory_item.attributes.get("isbn") == "9780306406157"
 
 
 def test_backfill_is_idempotent(app_session_factory, legacy_db):
@@ -293,7 +293,7 @@ def test_backfill_without_legacy_file_is_a_noop(app_session_factory, tmp_path):
 
 
 def test_backfill_tolerates_partial_legacy_schema(app_session_factory, tmp_path):
-    """A legacy database that only ever ran the Vinted sync (never BIBLIO or
+    """A legacy database that only ever ran the Vinted sync (never Etsy or
     eBay) only has ``app.channels``'s tables, not ``app.intelligence``'s -
     the backfill must not assume every legacy table exists."""
 

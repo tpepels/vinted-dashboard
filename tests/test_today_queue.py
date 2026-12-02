@@ -171,7 +171,7 @@ def test_today_ignores_old_connector_error_after_later_success(monkeypatch):
         session.add(
             BackgroundJob(
                 workspace_id=workspace_id,
-                job_type="biblio_sync",
+                job_type="ebay_sync",
                 payload={},
                 status="error",
                 available_at=NOW - timedelta(hours=2),
@@ -183,7 +183,7 @@ def test_today_ignores_old_connector_error_after_later_success(monkeypatch):
         session.add(
             BackgroundJob(
                 workspace_id=workspace_id,
-                job_type="biblio_sync",
+                job_type="ebay_sync",
                 payload={},
                 status="success",
                 available_at=NOW - timedelta(hours=1),

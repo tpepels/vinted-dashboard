@@ -77,7 +77,7 @@ def test_exact_isbn_is_suggested_without_automatic_merge():
             status="active",
             attributes={"author": "John Williams", "isbn": "9780099561545"},
         )
-        biblio = models.InventoryItem(
+        etsy = models.InventoryItem(
             workspace_id=workspace_id,
             sku="BOOK-42",
             title="Stoner",
@@ -86,14 +86,14 @@ def test_exact_isbn_is_suggested_without_automatic_merge():
             status="active",
             attributes={"author": "John Williams", "isbn": "978-0-09-956154-5"},
         )
-        session.add_all([vinted, biblio])
+        session.add_all([vinted, etsy])
         session.flush()
         _listing(session, workspace_id, vinted, channel="vinted", external_id="1")
         _listing(
             session,
             workspace_id,
-            biblio,
-            channel="biblio",
+            etsy,
+            channel="etsy",
             external_id="BOOK-42",
             external_sku="BOOK-42",
         )
@@ -201,7 +201,7 @@ def test_explicit_merge_moves_channels_and_sales_without_double_counting_stock()
             session,
             workspace_id,
             target,
-            channel="biblio",
+            channel="etsy",
             external_id="MASTER-1",
             external_sku="MASTER-1",
         )

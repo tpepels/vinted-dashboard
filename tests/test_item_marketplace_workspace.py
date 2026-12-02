@@ -38,7 +38,7 @@ def test_item_marketplace_status_is_workspace_scoped_read_only(monkeypatch):
         session.add(item)
         session.flush()
         listing = models.ChannelListing(
-            workspace_id=workspace, inventory_item_id=item.id, channel="biblio",
+            workspace_id=workspace, inventory_item_id=item.id, channel="ebay",
             external_id="ONE-COPY", external_sku="ONE-COPY", title="One real book",
             quantity=1, status=ListingStatus.ACTIVE,
             extra={
@@ -51,9 +51,9 @@ def test_item_marketplace_status_is_workspace_scoped_read_only(monkeypatch):
         session.add(listing)
         session.flush()
         operation = MarketplaceOperation(
-            workspace_id=workspace, channel="biblio", operation_type="photos",
+            workspace_id=workspace, channel="ebay", operation_type="photos",
             target_key=str(listing.id), channel_listing_id=listing.id,
-            inventory_item_id=item.id, job_type="biblio_sync",
+            inventory_item_id=item.id, job_type="ebay_sync",
             job_payload={}, status="attention", verification="manual_required",
             attempts=1, result={"photos_missing_or_failed":1},
             last_error="photo failed",
@@ -73,11 +73,9 @@ def test_item_marketplace_status_is_workspace_scoped_read_only(monkeypatch):
     assert len(info["listings"]) == before["listings"]
     status = info["listings"][0]
     assert status["listing_id"] == str(listing_id)
-    assert status["verification"] == "differs"
-    assert status["photo_error"] == "one missing cover"
+    assert status["verification"] == "not_checked"
     assert status["attention"] is True
     assert status["last_operation"]["status"] == "attention"
-    assert status["can_inspect_photos"] is True
     assert len(info["operations"]) == before["operations"]
     assert "not inferred" in info["notes"]["close"]
     assert other.get(f"/api/app/inventory/{item_id}/marketplace-status").status_code == 404
@@ -87,7 +85,7 @@ def test_item_marketplace_status_is_workspace_scoped_read_only(monkeypatch):
         assert session.get(models.ChannelListing, listing_id).extra["photo_sync_error"] == "one missing cover"
 
 
-def test_marketplace_view_displays_unverified_non_biblio_without_invented_controls(monkeypatch):
+def test_marketplace_view_displays_unverified_manual_marketplace_without_invented_controls(monkeypatch):
     monkeypatch.setattr("app.product_api.rate_limiter.check", lambda *a, **k: None)
     client, workspace = register("phase3-etsy@example.test")
     with db.session_scope() as session:
@@ -106,6 +104,5 @@ def test_marketplace_view_displays_unverified_non_biblio_without_invented_contro
         item_id = item.id
     data = client.get(f"/api/app/inventory/{item_id}/marketplace-status").json()
     assert data["listings"][0]["verification"] == "not_checked"
-    assert data["listings"][0]["can_inspect_photos"] is False
     assert data["listings"][0]["last_operation"] is None
     assert data["operations"] == []

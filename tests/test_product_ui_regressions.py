@@ -366,23 +366,6 @@ def test_universal_cross_listing_is_available_from_inventory_and_vinted_listings
     assert ">Cross-list</button>" in APP_JS
     assert '"/cross-list" + suffix' in APP_JS
     assert '"/cross-list/" + encodeURIComponent(channel)' in APP_JS
-    assert 'id="biblio-publish-panel"' in html
-    assert "function openBiblioPublish(itemId, sourceListingId = null)" in APP_JS
-
-
-def test_biblio_preflight_shows_source_and_reviewable_prefilled_fields():
-    assert "Using the linked <strong>Vinted listing</strong> as the source" in APP_JS
-    assert 'class="biblio-review-input"' in APP_JS
-    assert "data-required" in APP_JS
-    assert 'field_sources' in APP_JS
-    assert "ISBN lookup" in APP_JS
-
-
-def test_biblio_publish_posts_source_listing_and_inline_repairs():
-    assert 'const payload = { source_listing_id: current.sourceListingId || null };' in APP_JS
-    assert 'payload.price_cents = Math.round(Number(value) * 100);' in APP_JS
-    assert 'BIBLIO listing and available Vinted photos queued for FTP publication.' in APP_JS
-
 
 
 def test_vinted_age_is_first_class_and_supports_relative_vinted_age():
@@ -425,8 +408,6 @@ def test_vinted_age_columns_remain_visible_when_dates_are_unknown():
     assert 'const showViews = true;' in APP_JS
     assert 'replaceStableTable("#listings-table", listingsMarkup)' in APP_JS
     assert 'replaceStableTable("#inventory-table", inventoryMarkup, {preserveSelection: true})' in APP_JS
-    assert 'state.biblioListingsTimer = setTimeout' not in APP_JS
-    assert 'state.biblioInventoryTimer = setTimeout' not in APP_JS
     assert 'row?.listed_at || null' in APP_JS
 
 
@@ -491,34 +472,6 @@ def test_cross_list_actions_explain_link_and_destination_gates():
     assert "Not writable yet" in APP_JS
 
 
-def test_biblio_preflight_has_direct_stock_repair_and_book_id_override():
-    html = (
-        Path(__file__).resolve().parents[1] / "app" / "product_static" / "index.html"
-    ).read_text(encoding="utf-8")
-    assert 'id="biblio-edit-stock"' in html
-    assert 'id="biblio-edit-book"' not in html
-    assert 'const bookIdEditable = !data.book_id_locked;' in APP_JS
-    assert '"Book ID (locked after first upload)"' in APP_JS
-    assert "changing it after upload could leave a duplicate remote listing" in APP_JS
-    assert '"unique BIBLIO Book ID"' in APP_JS
-    assert 'data.book_id_suggestion' in APP_JS
-    assert 'missing.includes("available stock")' in APP_JS
-
-
-def test_biblio_preflight_shows_automatic_vinted_photo_upload():
-    html = (
-        Path(__file__).resolve().parents[1] / "app" / "product_static" / "index.html"
-    ).read_text(encoding="utf-8")
-    assert 'id="biblio-photo-preview"' in html
-    assert '["photos", "Photos"' in APP_JS
-    assert '" Vinted photo"' in APP_JS
-    assert '" - automatic BIBLIO upload"' in APP_JS
-    assert "will be uploaded automatically to BIBLIO" in APP_JS
-    assert "slice(0, 12)" in APP_JS
-    assert "No manual image upload is required." in APP_JS
-    assert "source.image_urls" in APP_JS
-
-
 def test_inventory_items_always_surface_cross_list_action():
     assert "function inventoryCrossListAction(item)" in APP_JS
     assert 'class="btn cross-list"' in APP_JS
@@ -544,7 +497,6 @@ def test_cross_list_panel_shows_all_destination_states_and_actions():
     assert "Not writable yet" in APP_JS
     assert "cross-destination-publish" in APP_JS
     assert "cross-destination-connect" in APP_JS
-    assert "cross-destination-biblio" in APP_JS
     assert "openCrossListConnection(channel)" in APP_JS
 
 
@@ -561,81 +513,6 @@ def test_cross_list_is_one_universal_action_not_one_column_per_connector():
     assert "Already listed" in APP_JS
     assert "Not writable yet" in APP_JS
     assert "<th>Channels</th><th>Status</th><th>Actions</th>" in APP_JS
-
-
-def test_biblio_review_gate_is_repaired_inside_cross_list():
-    assert 'destination.action === "biblio_classify"' in APP_JS
-    assert "Mark as book & review" in APP_JS
-    assert 'body: JSON.stringify({ category: "book" })' in APP_JS
-    assert "Marked as Book. Review the BIBLIO fields below." in APP_JS
-    assert "function reviewBiblioItem" not in APP_JS
-    assert "Review BIBLIO" not in APP_JS
-
-
-
-def test_biblio_preflight_prepares_isbn_metadata_and_vinted_description():
-    assert "ISBN lookup" in APP_JS
-    assert "Preparing listing from Vinted, ISBN metadata and master data" in APP_JS
-    assert '["description", "Description", fields.description || "", sources.description, true, true]' in APP_JS
-
-
-
-def test_biblio_prefilled_fields_remain_editable_and_are_posted_as_reviewed_values():
-    assert 'class="biblio-review-input"' in APP_JS
-    assert '["title", "Title", fields.title || "", sources.title, true, true]' in APP_JS
-    assert '["author", "Author", fields.author || "", sources.author, true, true]' in APP_JS
-    assert '["isbn", "ISBN", fields.isbn || "", sources.isbn, true, false]' in APP_JS
-    assert '["publisher", "Publisher", enrichment.publisher || "", bibliographicSources.publisher || null, true, false]' in APP_JS
-    assert '["edition", "Edition", enrichment.edition || "", bibliographicSources.edition || null, true, false]' in APP_JS
-    assert '["publish_date", "Publish date", enrichment.publish_date || "", bibliographicSources.publish_date || null, true, false]' in APP_JS
-    assert 'document.querySelectorAll(".biblio-review-input").forEach' in APP_JS
-    assert 'const required = field.dataset.required === "true";' in APP_JS
-    assert 'payload[field.dataset.field] = value' in APP_JS
-    assert "bibliographic_enrichment" in APP_JS
-
-
-
-@pytest.mark.skip(reason="Legacy BIBLIO transfer workflow retired; covered by test_biblio_retirement.py")
-def test_biblio_connections_expose_plain_language_tasks_and_recovery_controls():
-    assert 'api("/api/app/connectors/biblio/activity")' in APP_JS
-    assert "function renderBiblioActivity(activity, operational)" in APP_JS
-    assert "biblio-go-inventory" in APP_JS
-    assert "biblio-fix-photos" in APP_JS
-    assert "biblio-verify" in APP_JS
-    assert "Check a book’s photos" in APP_JS
-    assert "Resend every photo for this book" in APP_JS
-    assert "Other troubleshooting" in APP_JS
-    assert "Resend all photos" in APP_JS
-    assert "Resend all listings" in APP_JS
-    assert "Check BIBLIO after sending to confirm the books appear" in APP_JS
-    assert '"/api/app/connectors/biblio/retry-photos"' in APP_JS
-    assert '"/api/app/connectors/biblio/full-sync"' in APP_JS
-    assert "photos sent " in APP_JS
-    assert "BIBLIO may take time to show new books and photos" in APP_JS
-
-def test_biblio_inventory_and_listing_rows_show_publication_state():
-    assert "function biblioListingState(sync)" in APP_JS
-    assert "function marketplaceListingBadge(listing)" in APP_JS
-    assert '"queued"' in APP_JS
-    assert '"uploading"' in APP_JS
-    assert '"FTP uploaded"' in APP_JS
-    assert "photo error" in APP_JS
-
-    assert "function biblioListingDetails(row)" in APP_JS
-    assert "Submitted locally by FTP; not yet verified" in APP_JS
-    assert "Verified in BIBLIO inventory" in APP_JS
-    assert "Remote verification is stale" in APP_JS
-    assert "remote_mismatch_fields" in APP_JS
-
-
-
-def test_biblio_ui_explains_deferred_photo_retry_and_filename_warning():
-    assert "photo retry scheduled" in APP_JS
-    assert "dashboard schedules one later photo follow-up" in APP_JS
-    assert "Photo warning:" in APP_JS
-    assert "BookID.jpg, BookID_1.jpg, BookID_2.jpg" in APP_JS
-    assert "Multiple photos require BIBLIO to map" in APP_JS
-
 
 
 def test_cross_list_preview_surfaces_all_prefilled_reusable_metadata():
@@ -678,66 +555,6 @@ def test_quick_listing_can_capture_and_enrich_all_book_metadata():
 
 
 
-def test_biblio_review_exposes_every_supported_prefilled_book_field():
-    for row in (
-        '["subtitle", "Subtitle", enrichment.subtitle || "", bibliographicSources.subtitle || null, true, false]',
-        '["publisher", "Publisher", enrichment.publisher || "", bibliographicSources.publisher || null, true, false]',
-        '["edition", "Edition", enrichment.edition || "", bibliographicSources.edition || null, true, false]',
-        '["binding", "Binding", enrichment.binding || "", bibliographicSources.binding || null, true, false]',
-        '["language", "Language", enrichment.language || "", bibliographicSources.language || null, true, false]',
-        '["publish_date", "Publish date", enrichment.publish_date || "", bibliographicSources.publish_date || null, true, false]',
-        '["pages", "Pages", enrichment.pages || "", bibliographicSources.pages || null, true, false]',
-        '["condition", "Condition", enrichment.condition || "", bibliographicSources.condition || null, true, false]',
-        '["publication_place", "Publication place", enrichment.publication_place || "", bibliographicSources.publication_place || null, true, false]',
-        '["first_edition", "First edition", enrichment.first_edition ?? "", bibliographicSources.first_edition || null, true, false]',
-        '["signed", "Signed", enrichment.signed ?? "", bibliographicSources.signed || null, true, false]',
-        '["dust_jacket_present", "Dust jacket present", enrichment.dust_jacket_present ?? "", bibliographicSources.dust_jacket_present || null, true, false]',
-        '["dust_jacket_condition", "Dust jacket condition", enrichment.dust_jacket_condition || "", bibliographicSources.dust_jacket_condition || null, true, false]',
-        '["dust_jacket_description", "Dust jacket description", enrichment.dust_jacket_description || "", bibliographicSources.dust_jacket_description || null, true, false]',
-        '["illustrator", "Illustrator", enrichment.illustrator || "", bibliographicSources.illustrator || null, true, false]',
-        '["keywords", "Keywords", enrichment.keywords || "", bibliographicSources.keywords || null, true, false]',
-        '["catalog_1", "Catalog 1", enrichment.catalog_1 || "", bibliographicSources.catalog_1 || null, true, false]',
-        '["catalog_8", "Catalog 8", enrichment.catalog_8 || "", bibliographicSources.catalog_8 || null, true, false]',
-    ):
-        assert row in APP_JS
-    assert 'master_barcode: "Master barcode"' in APP_JS
-    assert 'vinted_barcode: "Vinted barcode"' in APP_JS
-    assert 'review: "Reviewed"' in APP_JS
-    assert 'data-type="boolean"' in APP_JS
-    assert ">Not set</option>" in APP_JS
-    assert 'payload[field.dataset.field] = value === "" ? null : value === "true";' in APP_JS
-
-
-def test_biblio_extended_upload_profile_is_automatic():
-    assert '["upload_profile", "Upload profile (core or extended)"' not in APP_JS
-    assert "The extended BIBLIO format will send" in APP_JS
-    assert 'data.upload_profile === "core"' not in APP_JS
-    assert "The extended BIBLIO format will send" in APP_JS
-
-
-def test_biblio_safe_compare_first_workflow_is_separate_from_credentials():
-    html = (
-        Path(__file__).resolve().parents[1] / "app" / "product_static" / "index.html"
-    ).read_text(encoding="utf-8")
-    assert '["host", "FTP host"' not in APP_JS
-    assert '"allow_plain_ftp"' in APP_JS
-    assert '"auto_sync"' in APP_JS
-    assert "Automatically upload after Vinted updates (saves immediately)" in APP_JS
-    assert "/api/app/connectors/biblio/preferences" in APP_JS
-    assert "Saving them does not upload any listings" in APP_JS
-    assert 'id="biblio-compare-panel"' in html
-    assert 'id="verify-biblio"' in html
-    assert 'id="biblio-import-authoritative"' in html
-    assert 'id="import-biblio" class="btn danger" type="button" disabled' in html
-    assert '"/api/app/connectors/biblio/verify"' in APP_JS
-    assert '"/api/app/connectors/biblio/import"' in APP_JS
-    assert "Compare the selected BIBLIO file before applying it" in APP_JS
-    assert "if (!window.confirm(message)) return;" in APP_JS
-    assert 'id="biblio-compare-result"' in html
-    assert "Read-only. Nothing changes on BIBLIO or in the dashboard." in html
-    assert 'id="biblio-import-advanced" class="connection-danger-zone hidden"' in html
-    assert '$("#biblio-import-advanced").classList.remove("hidden")' in APP_JS
-
 def test_connector_forms_prefill_saved_nonsecret_settings_only():
     assert "connector?.saved_values || {}" in APP_JS
     assert 'const value = type === "password" ? "" : (savedValues[name] ?? "");' in APP_JS
@@ -762,13 +579,6 @@ def test_universal_cross_list_reviews_missing_fields_inline_instead_of_leaving_p
         APP_JS.index("function renderCrossList(data)"):
         APP_JS.index("async function openCrossList(itemId")
     ]
-
-
-def test_biblio_review_never_falls_back_to_generic_inventory_edit():
-    assert 'destination.action === "biblio_classify"' in APP_JS
-    assert "Mark as book & review" in APP_JS
-    assert "Review / publish" in APP_JS
-    assert "Review BIBLIO" not in APP_JS
 
 
 def test_cross_list_remains_one_action_when_connector_count_grows():
@@ -804,17 +614,6 @@ def test_diagnostics_controls_and_dev_log_console_are_wired():
     assert 'diagnostics-log-' in APP_JS
 
 
-def test_biblio_photo_recovery_ui_has_scoped_actions_and_feedback():
-    assert 'id="biblio-photo-book-id"' in APP_JS
-    assert 'id="biblio-inspect-photos"' in APP_JS
-    assert 'id="biblio-retry-listing-photos"' in APP_JS
-    assert "/api/app/connectors/biblio/photo-status?book_id=" in APP_JS
-    assert 'api("/api/app/connectors/biblio/retry-listing-photos"' in APP_JS
-    assert "biblioPhotoInspectionHtml" in APP_JS
-    assert "last_ftp_photo_count" in APP_JS
-    assert "Vinted and staged BIBLIO photo counts differ" in APP_JS
-
-
 def test_marketplace_contract_matrix_is_rendered_and_not_confused_with_verification():
     assert 'id="marketplace-development"' in (
         Path(__file__).resolve().parents[1] / "app" / "product_static" / "index.html"
@@ -823,7 +622,6 @@ def test_marketplace_contract_matrix_is_rendered_and_not_confused_with_verificat
     assert 'function renderMarketplaceDevelopment(definitions)' in APP_JS
     assert "marketplaceSelected" in APP_JS
     assert "marketplaceRuntimeDetails" in APP_JS
-    assert "Vinted and staged BIBLIO photo counts differ" in APP_JS
     assert "A successful job does not establish that a marketplace published the result" in APP_JS
     assert "Provisional stock references:" in APP_JS
 
@@ -852,8 +650,8 @@ def test_connections_prioritizes_actions_and_keeps_dev_matrix_collapsed():
     assert 'id="connections-inventory"' in index
     assert 'id="connections-reconcile"' in index
     assert 'id="connector-other-grid"' in index
-    assert 'featured.map(overviewHtml)' in APP_JS
-    assert 'other.map(overviewHtml)' in APP_JS
+    assert 'featured.map(marketplaceOverviewHtml)' in APP_JS
+    assert 'other.map(marketplaceOverviewHtml)' in APP_JS
     assert 'current ? connectorHtml(current)' in APP_JS
     assert 'data-connector-channel="' in APP_JS
     assert 'id="connector-detail"' in index
@@ -861,45 +659,24 @@ def test_connections_prioritizes_actions_and_keeps_dev_matrix_collapsed():
     assert 'id="sidebar-toggle"' in index
     assert 'const development = await api("/api/app/connectors/development");' in APP_JS
     assert index.index('id="settings"') < index.index('id="marketplace-development"')
-    assert "biblioActivityTimer = setTimeout" not in APP_JS
 
 
 def test_connections_uses_multi_element_queries_for_action_handlers():
     # querySelector returns one HTMLElement, not an array; the previous
     # implementation raised TypeError before connection cards were rendered.
-    for selector in (".market-select", ".biblio-retry-photos", ".biblio-full-sync"):
+    for selector in (".market-select",):
         assert f'$$("{selector}").forEach' in APP_JS
         assert f' $("{selector}").forEach' not in APP_JS
-    assert '[".biblio-history-panel", "biblioActivityExpanded"]' in APP_JS
     assert 'Go to connection controls' in APP_JS
-
-
-def test_biblio_photo_repair_has_title_picker_and_confirmation():
-    assert 'id="biblio-photo-book-select"' in APP_JS
-    assert 'api("/api/app/listings?channel=biblio")' in APP_JS
-    assert "Choose a book by title" in APP_JS
-    assert "The book details will not be resent" in APP_JS
-    assert "Resend every photo for this book" in APP_JS
-    assert "loadBiblioPhotoChoices()" in APP_JS
-    assert "Use saved Vinted photos" in APP_JS
-    assert '"/api/app/connectors/biblio/refresh-photo-sources"' in APP_JS
-    assert "biblio-photo-advanced" in APP_JS
 
 
 def test_connections_hides_advanced_tools_and_separates_comparison_from_settings():
     html = (
         Path(__file__).resolve().parents[1] / "app" / "product_static" / "index.html"
     ).read_text(encoding="utf-8")
-    assert '<details id="biblio-compare-panel"' in html
     assert '<details id="marketplace-operations-panel"' in html
     assert '<details id="paired-browsers-panel"' in html
     assert '<details id="marketplace-development-panel"' in html
-    assert "biblio-photos-panel" in APP_JS
-    assert "biblio-history-panel" in APP_JS
-    assert "biblio-recovery-panel" in APP_JS
-    assert 'panel.addEventListener("toggle"' in APP_JS
-    assert 'data-connector-channel="biblio"' in APP_JS
-    assert html.index('id="biblio-compare-panel"') < html.index('id="connector-config"')
 
 
 def test_item_marketplace_panel_exposes_safe_real_actions():
@@ -913,11 +690,7 @@ def test_item_marketplace_panel_exposes_safe_real_actions():
     assert '/marketplace-status' in APP_JS
     assert 'function renderItemMarketplacePanel(data)' in APP_JS
     assert 'class="btn item-marketplaces"' in APP_JS
-    assert 'class="btn item-marketplace-photos"' in APP_JS
-    assert 'class="btn item-marketplace-verify"' in APP_JS
     assert 'class="btn item-marketplace-retry"' in APP_JS
-    assert 'data-book=' in APP_JS
-    assert 'state.biblioPhotoTarget = button.dataset.book' in APP_JS
     assert "WooCommerce regular prices, Shopify base prices and Wix actual prices change only" in APP_JS
     assert 'listing.can_sync_woocommerce_price || listing.can_sync_shopify_price || listing.can_sync_wix_price' in APP_JS
     assert '$(".item-price-check").forEach' in APP_JS
@@ -926,27 +699,6 @@ def test_item_marketplace_panel_exposes_safe_real_actions():
     assert '"/marketplaces/" + channel + "/check-price"' in APP_JS
     assert '"/marketplaces/" + channel + "/price"' in APP_JS
     assert "Stock and price changes are separate, explicit actions" in APP_JS
-
-
-def test_biblio_selective_photo_repair_keeps_safe_full_resend_choice():
-    assert 'id="biblio-retry-failed-photos"' in APP_JS
-    assert 'id="biblio-retry-listing-photos"' in APP_JS
-    assert "Retry files without an FTP receipt" in APP_JS
-    assert "Resend every photo for this book" in APP_JS
-    assert "body: JSON.stringify({book_id: selected.book_id, failed_only: true})" in APP_JS
-    assert "unconfirmed_file_transfers" in APP_JS
-    assert "successful_file_transfers" in APP_JS
-    assert "No matching successful FTP receipt" in APP_JS
-    assert "Previously accepted by FTP" in APP_JS
-    assert "photos_skipped" in APP_JS
-    assert "does not prove BIBLIO displays" in APP_JS
-    assert "info.file_progress" in APP_JS
-    assert "Step 1 of 3" in APP_JS
-    assert "Step 2 of 3" in APP_JS
-    assert "Step 3 of 3" in APP_JS
-    assert 'id="biblio-confirm-selected-photos"' in APP_JS
-    assert 'biblioPhotoConnectionChecked' in APP_JS
-    assert 'function biblioPhotoAccessProblem(info)' in APP_JS
 
 
 def test_cross_channel_refunds_warn_about_already_closed_marketplace_listings():
@@ -981,7 +733,6 @@ def test_connections_shows_tasks_and_keeps_verbose_help_collapsed():
     assert "Choose a marketplace to publish books" not in html
     assert "Manage individual books in Inventory." not in html
     assert 'details class="connection-technical-help"' in APP_JS
-    assert 'class="biblio-photo-manual-id"' in APP_JS
     assert "Refresh this overview" not in APP_JS
 
 
@@ -991,7 +742,6 @@ def test_connector_pages_have_accessible_navigation_and_one_shared_configuration
     assert 'class="nav nav-connector"' not in html
     assert 'connectorPageChannels' in APP_JS
     assert html.count('id="connector-config"') == 1
-    assert html.count('id="biblio-compare-panel"') == 1
     assert html.count('id="paired-browsers-panel"') == 1
     assert 'id="connector-page-activity"' in html
     assert 'aria-controls="workspace-navigation"' in html
