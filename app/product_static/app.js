@@ -8843,6 +8843,18 @@ async function loadSellerWorkflows() {
   }
   renderSellerWorkflows();
 }
+function shippingContents(row) {
+  const contents = row.contents || [];
+  const notice = row.contents_complete ? "" : '<p class="muted">Complete order contents have not been verified. Check the marketplace order before packing.</p>';
+  return '<div class="shipping-contents"><h4>Items to pack</h4>'+notice+
+    (contents.length?'<ul>'+contents.map(item=>'<li><strong>'+esc(item.title)+'</strong><span>'+esc(["Qty "+item.quantity,item.sku,item.location||"Location unknown"].filter(Boolean).join(" · "))+'</span></li>').join("")+'</ul>':'')+'</div>';
+}
+const workflowDrafts = new Map();
+function workflowDraftKey(form) { return (state.me?.workspace?.id||"")+":"+form.dataset.workflowKind+":"+form.dataset.id; }
+document.addEventListener("input",event=>{
+  const form=event.target.closest("[data-workflow-kind]");
+  if(form)workflowDrafts.set(workflowDraftKey(form),Object.fromEntries(new FormData(form)));
+});
 function renderSellerWorkflows() {
   const ships=$("#shipping-workflows"), prep=$("#prep-workflows");
   if (!ships || !prep) return;
@@ -8858,13 +8870,21 @@ function renderSellerWorkflows() {
   ships.innerHTML=rows.length?rows.map(r=>{
     const stage=r.remote_sent?"dispatched":r.stage;
     return '<article class="shipping-row"><div class="shipping-row-summary">'+(!r.closed&&!r.remote_sent&&stage!=="dispatched"?'<input type="checkbox" class="shipping-select" value="'+esc(r.id)+'" aria-label="Select '+esc(r.title)+'"'+(selectedIds.has(r.id)?' checked':'')+'>':'<span class="shipping-select-placeholder" aria-hidden="true"></span>')+'<div class="shipping-title"><strong>'+esc(r.title)+'</strong><span class="sub">'+esc([r.channel,r.order_id,r.sku,r.quantity!=null?"Qty "+r.quantity+(["manual","marketplace"].includes(r.quantity_source)?"":" (estimated)"):"Quantity unknown"].filter(Boolean).join(" · "))+'</span></div><span>'+esc(r.location||"—")+'</span><span>'+esc(r.deadline||"No deadline")+'</span><span class="pill">'+esc(r.closed?"Closed":stage==="packed"?"Packed":stage==="dispatched"?"Dispatched":"Pending")+'</span>'+(!r.closed&&stage!=="dispatched"?'<button type="button" class="btn primary" data-quick-workflow="shipping" data-id="'+esc(r.id)+'" data-stage="'+(stage==="packed"?"dispatched":"packed")+'">'+(stage==="packed"?"Dispatch":r.ready?"Pack":"Verify & pack")+'</button>':"")+'</div><details'+(expandedIds.has(r.id)?' open':'')+'><summary>Order details</summary><form class="workflow-card" data-workflow-kind="shipping" data-id="'+esc(r.id)+'"><p><strong>Marketplace:</strong> '+esc(r.lifecycle_status||r.status||"Unknown")+'</p>'
-      +(!r.ready&&!r.remote_sent&&stage==="pending"?'<p class="muted">Verify payment and shipping requirements before packing.</p>':'')
+      +shippingContents(r)+(!r.ready&&!r.remote_sent&&stage==="pending"?'<p class="muted">Verify payment and shipping requirements before packing.</p>':'')
       +'<div class="form-grid"><label>Local stage<select name="stage">'+opt("pending","Pending",stage)+opt("packed","Packed",stage)+opt("dispatched","Dispatched",stage)+'</select></label><label>Ship by<input name="deadline" type="date" value="'+esc(r.deadline||"")+'"></label><label>Carrier<input name="carrier" maxlength="100" value="'+esc(r.carrier||"")+'"></label><label>Tracking<input name="tracking" maxlength="200" value="'+esc(r.tracking||"")+'"></label></div><label>Notes<input name="note" maxlength="1000" value="'+esc(r.note||"")+'"></label><div class="actions"><button type="submit" class="btn primary">Save shipping record</button><button class="btn" type="button" data-reseller-action="sale" data-id="'+esc(r.id)+'">Order costs</button></div></form></details></article>';
   }).join(""):'<p class="muted">No matching orders.</p>';
   syncShippingSelection();
   const ps=$("#prep-search").value.toLowerCase(),pc=$("#prep-category").value,pf=$("#prep-filter").value;
   const ready=sellerWorkflowData.preparation.filter(r=>(!pc||r.category===pc)&&(!pf||r.stage===pf)&&(!ps||[r.title,r.sku,r.location].join(" ").toLowerCase().includes(ps)));
   prep.innerHTML=ready.length?ready.map(r=>'<form class="workflow-card" data-workflow-kind="prep" data-id="'+esc(r.id)+'"><h3>'+esc(r.title)+'</h3><p class="muted">'+esc([r.category,r.sku,r.location,"Qty "+r.quantity].filter(Boolean).join(" · "))+'</p><label>Stage<select name="stage">'+opt("inspect","Inspect / clean",r.stage)+(r.category==="bag"?opt("restore","Restoration",r.stage):"")+opt("photograph","Photograph",r.stage)+opt("ready","Ready to list",r.stage)+'</select></label><label>Notes<input name="note" maxlength="1000" value="'+esc(r.note||"")+'"></label><div class="actions"><button class="btn primary" type="submit">Save stage</button>'+(r.category==="bag"?'<button class="btn" type="button" data-reseller-action="item" data-id="'+esc(r.id)+'">Restoration details</button>':'')+'</div></form>').join(""):'<p class="muted">No matching unlisted physical stock.</p>';
+  for(const form of [...ships.querySelectorAll("[data-workflow-kind]"),...prep.querySelectorAll("[data-workflow-kind]")]){
+    const draft=workflowDrafts.get(workflowDraftKey(form));
+    if(!draft)continue;
+    for(const [key,value] of Object.entries(draft)){
+      const field=form.elements.namedItem(key);
+      if(field)field.value=value;
+    }
+  }
 }
 async function openSellerWorkflow(mode,id) {
   if (mode==="review") {
@@ -8910,6 +8930,7 @@ document.addEventListener("click",async e=>{
       const stage=quick?.dataset.stage||batch.dataset.shippingBatch,kind=quick?.dataset.quickWorkflow||"shipping";
       const ids=quick?[quick.dataset.id]:$$(".shipping-select:checked").map(e=>e.value);
       if(!ids.length)return flash("Select orders first.",true);
+      if(ids.some(id=>workflowDrafts.has((state.me?.workspace?.id||"")+":"+kind+":"+id)))return flash("Save the edited workflow records before changing their stage.",true);
       if(kind==="shipping"&&!window.confirm(stage==="dispatched"?"Confirm physical dispatch of "+ids.length+" order(s).":"Confirm payment and packing of "+ids.length+" order(s)."))return;
       const button=quick||batch;button.disabled=true;
       try{await api(batch?"/api/app/workflows/shipping/batch":"/api/app/workflows/"+kind+"/"+encodeURIComponent(ids[0]),{method:batch?"POST":"PUT",body:JSON.stringify({stage,confirm:true,...(batch?{ids}:{} )})});if(state.view==="today")await today();else await loadSellerWorkflows();}finally{button.disabled=false;}
@@ -8935,6 +8956,7 @@ document.addEventListener("submit",async e=>{
   button.disabled=true;
   try {
     await api("/api/app/workflows/"+kind+"/"+encodeURIComponent(form.dataset.id),{method:"PUT",body:JSON.stringify(values)});
+    workflowDrafts.delete(workflowDraftKey(form));
     await loadSellerWorkflows();flash("Local workflow updated.");
   } catch(error){flash(error.message,true);}finally{button.disabled=false;}
 });
