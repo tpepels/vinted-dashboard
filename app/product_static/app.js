@@ -5856,10 +5856,16 @@ $("#favourites-photos").onclick = async () => {
   if (!rows.length) return flash("There are no shown favourites to export.", true);
   // One item can be pasted as a real image; multiple items use a real-photo PDF.
   if (rows.length === 1) {
+    if (!(rows[0].image_urls || []).length) return flash("No saved photos. Open the favourite on Vinted and sync its details.", true);
+    const button = $("#favourites-photos");
+    button.disabled = true;
     try {
       const result = await copyFavouriteImage(rows[0]);
-      flash("Item image copied." + favouritePhotoNotice(result));
-    } catch (error) { flash(error.message + " Use the row's Download image button.", true); }
+      if (result.copyPage) flash("Secure copy page opened. Click Copy photos there.");
+      else flash("Photo sheet copied." + favouritePhotoNotice(result)
+        + (rows[0].detail_complete ? "" : " Item details are incomplete; more photos may exist."));
+    } catch (error) { flash(error.message + " Use the row's Download photos button.", true); }
+    finally { button.disabled = false; }
     return;
   }
   if (rows.length > 15) return flash("Filter to at most 15 favourites per photo PDF. Copy shown text has no such limit.", true);
