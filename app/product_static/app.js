@@ -1158,14 +1158,26 @@ function setSidebarCollapsed(collapsed, persist = true) {
 }
 try {
   const remembered = window.localStorage.getItem("reseller-sidebar-collapsed");
-  setSidebarCollapsed(remembered === null
-    ? window.matchMedia("(max-width: 900px)").matches
-    : remembered === "1", false);
+  setSidebarCollapsed(window.matchMedia("(max-width: 900px)").matches || remembered === "1", false);
 } catch {
   setSidebarCollapsed(window.matchMedia("(max-width: 900px)").matches, false);
 }
 $("#sidebar-toggle").onclick = () =>
-  setSidebarCollapsed(!$("#shell").classList.contains("sidebar-collapsed"));
+  setSidebarCollapsed(!$("#shell").classList.contains("sidebar-collapsed"), !window.matchMedia("(max-width: 900px)").matches);
+const compactNavigationMedia = window.matchMedia("(max-width: 900px)");
+compactNavigationMedia.addEventListener?.("change", event => {
+  if (event.matches) setSidebarCollapsed(true, false);
+  else {
+    try { setSidebarCollapsed(window.localStorage.getItem("reseller-sidebar-collapsed") === "1", false); }
+    catch { setSidebarCollapsed(false, false); }
+  }
+});
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && compactNavigationMedia.matches) setSidebarCollapsed(true, false);
+});
+document.addEventListener("click", event => {
+  if (compactNavigationMedia.matches && !event.target.closest("#app-sidebar")) setSidebarCollapsed(true, false);
+});
 window.addEventListener("popstate", () => {
   const view = routeFromHash();
   if (state.me && state.view !== view) selectView(view, {historyMode:"none"});

@@ -300,3 +300,20 @@ class SellerWorkflowState(Base):
     task_key: Mapped[str] = mapped_column(String(200), primary_key=True)
     data: Mapped[dict[str, Any]] = mapped_column(JSONVariant, nullable=False, default=dict)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=_utcnow)
+
+
+class ResellerRecord(Base):
+    """Typed, workspace-owned sourcing, cost, catalog and restoration records."""
+    __tablename__ = "reseller_records"
+    __table_args__ = (
+        Index("ix_reseller_records_workspace_kind_subject", "workspace_id", "kind", "subject_id"),
+        UniqueConstraint("workspace_id", "kind", "record_key", name="uq_reseller_record_key"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False)
+    kind: Mapped[str] = mapped_column(String(30), nullable=False)
+    subject_id: Mapped[Optional[uuid.UUID]] = mapped_column(nullable=True)
+    record_key: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    data: Mapped[dict[str, Any]] = mapped_column(JSONVariant, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=_utcnow)

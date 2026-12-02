@@ -2446,3 +2446,24 @@ main > header .eyebrow{color:#436e65}
 
 /* Task cards remain usable on touch screens without horizontal table scrolling. */
 .workflow-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:12px;margin-top:12px}.workflow-card{padding:14px;border:1px solid var(--line);border-radius:11px;min-width:0;scroll-margin-top:16px;overflow-wrap:anywhere}.workflow-card h3{margin:0 0 5px}.workflow-card p{margin:5px 0}.workflow-shortcuts{display:flex;flex-wrap:wrap;gap:8px}.workflow-card label{margin:7px 0}.workflow-card .form-grid{grid-template-columns:repeat(2,minmax(0,1fr))}@media(max-width:700px){.workflow-card .form-grid{grid-template-columns:1fr}.workflow-card input,.workflow-card select,.workflow-card button,.workflow-shortcuts .btn,.today-work .btn{min-height:44px;font-size:14px}.workflow-shortcuts{width:100%;display:grid;grid-template-columns:1fr 1fr}.today-work .inline-head{flex-wrap:wrap}.workflow-card input,.workflow-card select{font-size:16px}}
+
+/* Compact header. The mobile menu overlays content instead of resizing the grid. */
+@media(max-width:900px){
+  .shell,.shell.sidebar-collapsed{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);align-content:start}
+  .shell #app-sidebar,.shell.sidebar-collapsed #app-sidebar{position:relative;z-index:40;align-self:start;height:auto;min-height:0;padding:7px 12px;overflow:visible}
+  .shell #app-sidebar .sidebar-top{height:36px;margin:0;gap:8px;align-items:center}
+  .shell #app-sidebar .brand{padding:0 3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .shell #app-sidebar .brand strong{font-size:15px;overflow:hidden;text-overflow:ellipsis}
+  .shell #app-sidebar .brand small{display:none}
+  .shell #app-sidebar .sidebar-toggle{width:36px;height:36px;flex-basis:36px}
+  .shell #app-sidebar #workspace-navigation{position:absolute;top:100%;left:0;right:0;margin:0;padding:10px 12px;max-height:min(65dvh,460px);overflow-y:auto;background:var(--layout-sidebar);box-shadow:0 12px 24px #0003;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .shell #app-sidebar #workspace-navigation .nav-group-connectors{display:none}
+  .shell #app-sidebar #workspace-navigation .nav{min-height:40px;padding:8px}
+  .shell.sidebar-collapsed #app-sidebar #workspace-navigation{display:none}
+  .shell main{padding:12px 12px 48px;min-height:0}
+  .shell main>header{display:flex;flex-direction:row;align-items:center;gap:8px;padding:9px 13px;margin:0 0 12px;border-radius:10px;min-height:0}
+  .shell main>header .eyebrow{display:none}
+  .shell main>header h1{font-size:22px;line-height:1.2}
+  .shell .dashboard-tabbar{flex-wrap:nowrap;overflow-x:auto;overscroll-behavior-x:contain;max-width:100%}
+  .shell .dashboard-tabbar .dashboard-tab{flex:0 0 auto;white-space:nowrap}
+}

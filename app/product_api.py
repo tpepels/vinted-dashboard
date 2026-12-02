@@ -154,7 +154,10 @@ from app.workspace_bootstrap import (
 )
 
 
+from app.reseller_tools import router as reseller_router
+
 router = APIRouter()
+router.include_router(reseller_router)
 APP_NAME = os.getenv("APP_NAME", "Reseller Dashboard").strip() or "Reseller Dashboard"
 
 
