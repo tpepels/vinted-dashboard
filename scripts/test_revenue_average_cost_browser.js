@@ -19,6 +19,16 @@ const bootstrap=String.raw`
   window.addEventListener("error",e=>window.dashboardTestErrors.push(String(e.message)+" @ "+String(e.filename)+":"+e.lineno+":"+e.colno));
   window.addEventListener("unhandledrejection",e=>window.dashboardTestErrors.push(String(e.reason)));
   window.confirm=()=>true;
+  window.fixture={empty:false,failTodayAnalytics:false,failFavourites:false,failShortlist:false};
+  const bag={id:"stock-bag",sku:"BAG-1",title:"Vintage leather bag",category:"bag",quantity:1,location:"Shelf B",cost_cents:1000,recorded_cost_cents:1000,effective_ask_cents:9000,potential_margin_cents:8000,currency:"EUR",stock_authority:"physical",status:"active",attributes:{brand:"Example",model:"Tote",default_price_cents:9000},listings:[]};
+  const listingRows=[
+    {id:"listing-high",title:"Vintage bag",channel:"vinted",external_id:"10",inventory_category:"bag",inventory_item_id:"stock-bag",status:"active",currency:"EUR",price_cents:9000,favourites:4,views:20,listed_at:"2026-09-01T00:00:00Z"},
+    {id:"listing-low",title:"Vintage bag",channel:"vinted",external_id:"11",inventory_category:"bag",status:"active",currency:"EUR",price_cents:1000,favourites:0,views:3,listed_at:"2026-10-01T00:00:00Z"},
+    {id:"listing-unknown",title:"Unpriced bag",channel:"vinted",external_id:"12",inventory_category:"bag",status:"active",currency:"EUR",price_cents:null,favourites:null,views:null}
+  ];
+  const favourites=listingRows.slice(0,2).map((r,i)=>({...r,id:"fav-"+i,seller:"Seller "+i,metadata:{brand:"Example",description:"A leather bag"},image_urls:[],last_seen_at:"2026-10-02T00:00:00Z",detail_complete:true}));
+  const workspace={id:"test",slug:"test",name:"Test",settings:{}};
+  const connectors=[{channel:"vinted",display_name:"Vinted",configured:true,operational:true,last_synced_at:new Date().toISOString()},{channel:"vestiaire",display_name:"Vestiaire Collective"},{channel:"etsy",display_name:"Etsy",configured:false}];
   let historicalBulkApplied=false;
   let historicalManualCost=null;
   let historicalQuantity=5;
@@ -42,7 +52,7 @@ const bootstrap=String.raw`
   };
   const bodyFor=(url,options)=>{
     if(url.includes("/api/auth/me"))return {
-      app_name:"Reseller Dashboard",workspace:{id:"test",slug:"test",name:"Test"},
+      app_name:"Reseller Dashboard",workspace,user:{id:"test-user"},
       bridge_version:"3.4.5", billing:{enabled:false}
     };
     if(url.includes("/api/app/inventory/average-cost"))return {
@@ -54,7 +64,20 @@ const bootstrap=String.raw`
       shippingStage=payload.stage;return {updated:payload.ids.length};
     }
     if(url.includes("/api/app/workflows?"))return {shipping:shippingRows.map(r=>({...r,stage:shippingStage})),preparation:[]};
-    if(url.includes("/api/app/inventory?"))return {items:[]};
+    if(url.includes("/api/app/inventory"))return {items:window.fixture.empty?[]:[bag]};
+    if(url.includes("/api/app/listings"))return {listings:window.fixture.empty?[]:listingRows,age_history_pending:false};
+    if(url.includes("/api/app/vinted-favourites"))return window.fixture.failFavourites?null:{favourites:window.fixture.empty?[]:favourites,sync:{state:"complete",received:favourites.length}};
+    if(url.includes("/api/app/today"))return {work_queue:[{id:"task-1",kind:"shipping",title:"Pack the pending order",detail:"Shelf B",view:"sales",priority:"urgent"}]};
+    if(url.includes("/api/app/onboarding"))return {completed:true};
+    if(url.includes("/api/app/connectors"))return {connectors};
+    if(url.includes("/api/app/extension/devices"))return {devices:[],latest_version:"3.4.27"};
+    if(url.includes("/api/app/settings"))return {workspace,billing:{enabled:false},security:{derived_encryption_key:false}};
+    if(url.includes("/api/app/diagnostics/status"))return {runtime:{environment:"test"},worker:{healthy:true},jobs:[],connector_runs:[]};
+    if(url.includes("/api/app/reseller/items/stock-bag/restoration"))return {ok:true};
+    if(url.includes("/api/app/reseller/items/stock-bag"))return {item:bag,restoration:{stage:"inspect",tasks:[]},photos:[],expenses:[],extra_unit_cents:0,minutes_per_unit:0};
+    if(url.includes("/api/app/reseller/sourcing"))return window.fixture.failShortlist?null:{sources:[{id:"candidate-1",title:"Candidate bag",category:"bag",status:"watch",brand:"Example",model:"Tote",difficulty:"easy",deal:{currency:"EUR",purchase_cents:1000,sale_cents:9000},calculation:{profit_cents:7000,max_purchase_cents:3000}}]};
+    if(url.includes("/api/app/reseller/catalog"))return {catalog:[{id:"model-1",brand:"Example",model:"Tote",currency:"EUR",max_buy_cents:3000,resale_low_cents:7000,resale_high_cents:10000,observed:{stock:1,sold:0}}],observed:[]};
+    if(url.includes("/api/app/reseller/finance"))return {totals:[{currency:"EUR",orders:2,complete:1,revenue_cents:10000,profit_cents:7000,net_after_overhead_cents:6500,profit_per_item_cents:7000}],capital:[{currency:"EUR",known_cents:1000,estimated_cents:0,unknown_items:0}],groups:{category:[{label:"Bags",currency:"EUR",orders:2,complete:1,profit_cents:7000}]},months:[],sales:[],expenses:[],cash:[],unknown_date_orders:0};
     if(url.includes("/api/app/sales/historical-test/book-quantity")){
       historicalQuantity=JSON.parse(options.body).quantity;
       return {ok:true,book_quantity:historicalQuantity,
@@ -98,7 +121,7 @@ const bootstrap=String.raw`
        ||url.includes("/api/app/purchase-cost-suggestions"))return null;
     if(url.includes("/api/app/analytics")) {
       const period=new URL(url,"https://dashboard.example").searchParams.get("period");
-      if(!period)return analytics; // Sales page intentionally stays lifetime.
+      if(!period)return window.fixture.failTodayAnalytics?null:analytics; // Sales page intentionally stays lifetime.
       const qty=period==="30"?2:period==="ytd"?20:9;
       return {...analytics,
         period_label:period==="ytd"?"YTD":period+" days",
@@ -242,16 +265,92 @@ const browserTest=String.raw`
     document.querySelector('[data-workspace-tab="detail"]').click();
     result.stockDashboardVisible=!document.querySelector("#analytics-detail-panel").classList.contains("hidden")
       && document.querySelector("#analytics-overview-panel").classList.contains("hidden");
+    const q=s=>document.querySelector(s), click=s=>q(s).click();
+    const nav=async view=>{
+      if(getComputedStyle(q("#workspace-navigation")).display==="none")click("#sidebar-toggle");
+      click('.nav[data-view="'+view+'"]');await sleep(180);
+    };
+    const tab=async(group,name)=>{click('[data-workspace-tabs="'+group+'"] [data-workspace-tab="'+name+'"]');await sleep(180);};
+    const input=(selector,value,event="input")=>{const el=q(selector);el.value=value;el.dispatchEvent(new Event(event,{bubbles:true}));};
+    result.pages={};
+    const measure=name=>{
+      const main=q("main"), shell=q("#shell"), active=q(".view.active");
+      result.pages[name]={view:active?.id,viewport:innerWidth,body:document.documentElement.scrollWidth,
+        main:main.clientWidth,mainScroll:main.scrollWidth,shell:shell.clientWidth,shellScroll:shell.scrollWidth,
+        current:!!q('.nav[aria-current="page"]')};
+    };
+    window.fixture.failTodayAnalytics=true;await nav("today");measure("today");
+    result.todayIsolation=q("#today-actions").textContent.includes("Pack the pending order")&&q("#today-metrics").textContent.includes("unavailable");
+    window.fixture.failTodayAnalytics=false;
+    await nav("inventory");measure("inventory");
+    result.inventoryActions=!!q("#inventory-table .edit-item")&&!!q("#inventory-table .item-marketplaces")&&!!q("#inventory-table .row-action-menu");
+    q("#inventory-table .row-action-menu").open=true;
+    click('#inventory-table [data-reseller-action="item"]');await sleep(180);
+    const repair=q('[data-reseller-form="restoration"]'),photo=q('[data-reseller-form="photo"]');
+    result.restorationSections=!!repair&&!!photo&&repair.querySelectorAll("details").length===3;
+    photo.elements.label.value="Pending photo caption";photo.elements.label.dispatchEvent(new Event("input",{bubbles:true}));
+    repair.elements.inspection.value="Repair scratch";repair.elements.inspection.dispatchEvent(new Event("input",{bubbles:true}));
+    repair.requestSubmit();await sleep(180);
+    result.photoDraftPreserved=q('[data-reseller-form="photo"]').elements.label.value==="Pending photo caption";
+    click('[data-reseller-action="close"]');await sleep(60);
+    await tab("inventory","checks");q("#reconcile-disclosure").open=true;await sleep(180);measure("stock-checks");
+    result.stockMatchingNested=q("#reconcile-disclosure").open&&q("#reconcile-summary").textContent.includes("No candidate matches");
+    await nav("sourcing");measure("sourcing");
+    result.favouriteMenus=!!q("#favourites-table .row-action-menu")&&q("#favourites-table .row-action-menu").querySelectorAll("[data-favourite-action]").length===3;
+    const favPrice=q('#favourites-table th[data-column-key="base:Price"]');favPrice.click();await sleep(60);
+    result.favouriteSort=q("#favourite-sort").value.startsWith("column:")&&favouritesInDisplayOrder()[0].price_cents===1000;
+    input("#favourite-sort","price-desc","change");
+    result.favouriteToolbarSort=favouritesInDisplayOrder()[0].price_cents===9000;
+    window.fixture.failFavourites=true;click("#favourites-refresh");await sleep(180);
+    result.favouriteFailurePreserved=!!q("#favourites-table tbody tr");window.fixture.failFavourites=false;flash("");
+    await tab("sourcing","shortlist");measure("shortlist");
+    result.shortlistLoaded=q("#sourcing-shortlist-content").textContent.includes("Candidate bag");
+    window.fixture.failShortlist=true;await tab("sourcing","models");measure("models");await tab("sourcing","shortlist");await sleep(80);
+    result.shortlistFailurePreserved=q("#sourcing-shortlist-content").textContent.includes("Candidate bag");
+    window.fixture.failShortlist=false;flash("");
+    await nav("listings");measure("listings");
+    result.listingInitial=q("#listings-table").querySelectorAll("tbody tr").length===3;
+    q("#listings-insights-panel").open=true;result.listingStatsVisible=q("#listing-stat-count").textContent==="3";
+    q("#listings-insights-panel").open=false;
+    q('#listings-table th[data-column-key="base:Price"]').click();await sleep(60);
+    result.listingHeaderSort=q("#listing-sort").value.startsWith("column:")&&q("#listings-table tbody tr").textContent.includes("11");
+    input("#listing-sort","price-desc","change");
+    result.listingToolbarSort=q("#listings-table tbody tr").textContent.includes("10");
+    input("#listing-price-min","50");input("#listing-duplicate","duplicates","change");
+    result.duplicateScope=q("#listings-table").querySelectorAll("tbody tr").length===1&&q("#listings-table").textContent.includes("2 copies");
+    input("#listing-price-min","");input("#listing-duplicate","","change");input("#listing-interest","unliked","change");
+    result.zeroFavourites=q("#listings-table").querySelectorAll("tbody tr").length===1&&q("#listings-table").textContent.includes("11");
+    click("#listing-reset");window.fixture.empty=true;click("#listings-refresh");await sleep(180);
+    result.emptyListings=q("#listings-table").textContent.includes("No matching listings");
+    window.fixture.empty=false;click("#listings-refresh");await sleep(180);
+    await nav("sales");await tab("sales","shipping");measure("orders-shipping");
+    input("#shipping-search","BAG-1");result.bundleSearch=q("#shipping-workflows").querySelectorAll(".shipping-row").length===2;
+    input("#shipping-search","");await tab("sales","orders");measure("sales");
+    await nav("finance");await tab("finance","overview");measure("finance");
+    result.financePriority=q("#finance-report .finance-primary").textContent.includes("Revenue")&&q("#finance-report").textContent.includes("Capital in unsold stock");
+    await nav("analytics");measure("analytics");
+    await nav("connections");measure("connections");
+    result.marketplaceCards=!!q(".marketplace-card")&&!!q(".marketplace-logo");
+    await nav("settings");measure("settings");
+    input("#settings-name","Unsaved workspace name");await tab("settings","support");measure("diagnostics");await tab("settings","account");
+    result.settingsDraft=q("#settings-name").value==="Unsaved workspace name";
+    result.settingsTabAccessibility=q('[data-workspace-tab="support"]').getAttribute("aria-controls")==="settings-support-tab-panel";
+    flash("First operation failed",true);flash("Second operation failed",true);
+    result.concurrentNotices=q("#flash").textContent.includes("First operation failed")&&q("#flash").textContent.includes("Second operation failed");
+    q("#flash .flash-dismiss").click();
+    result.noticeDismiss=!q("#flash").textContent.includes("First operation failed")&&q("#flash").textContent.includes("Second operation failed");
     result.errors=window.dashboardTestErrors;
     const out=document.createElement("output");
     out.id="e2e-revenue-and-average-cost";
     out.textContent=JSON.stringify(result);
     document.body.append(out);
+    if(parent!==window)parent.postMessage(result,"*");
   })().catch(e=>{
     const out=document.createElement("output");
     out.id="e2e-revenue-and-average-cost";
     out.textContent=JSON.stringify({error:String(e),stack:String(e.stack),errors:window.dashboardTestErrors});
     document.body.append(out);
+    if(parent!==window)parent.postMessage(JSON.parse(out.textContent),"*");
   });
 `;
 let resultHtml=html.replace('<link rel="stylesheet" href="/app-static/styles.css">',
@@ -275,10 +374,14 @@ try {
   const browser=process.env.CHROME_BIN||execFileSync("bash",["-lc",
     "command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser"],
     {encoding:"utf8"}).trim();
+  const evidence=[];
+  for(const width of [360,390,768,1024,1440]){
+  const frame=path.join(tmp,"frame-"+width+".html");
+  fs.writeFileSync(frame,'<!doctype html><meta charset="utf-8"><style>body{margin:0}iframe{display:block;border:0}</style><script>window.addEventListener("message",e=>{const out=document.createElement("output");out.id="e2e-revenue-and-average-cost";out.textContent=JSON.stringify(e.data);document.body.append(out);});</script><iframe src="'+pathToFileURL(file).href+'" width="'+width+'" height="1100"></iframe>');
   const rendered=execFileSync(browser,[
     "--headless=new","--no-sandbox","--disable-gpu","--disable-dev-shm-usage",
-    "--disable-features=Translate","--virtual-time-budget=6000",
-    "--dump-dom","file://"+file],{encoding:"utf8",timeout:30000,maxBuffer:8*1024*1024});
+    "--disable-features=Translate","--virtual-time-budget=16000","--window-size="+Math.max(500,width)+",1200",
+    "--dump-dom","file://"+frame],{encoding:"utf8",timeout:45000,maxBuffer:8*1024*1024});
   const match=rendered.match(/<output id="e2e-revenue-and-average-cost">([^<]+)<\/output>/);
   assert(match,"Headless browser did not finish the interaction test");
   const result=JSON.parse(match[1].replace(/&quot;/g,'"').replace(/&amp;/g,"&"));
@@ -308,7 +411,20 @@ try {
       && result.monthlyOrdersYtd.includes("20"),
     "Monthly table must follow period and cumulative order totals");
   assert(result.salesRevenue.includes("37"),"Sales lifetime metrics must remain unchanged");
-  console.log("Browser E2E: average-cost workflow, independent lifetime Sales and period-aware Analytics: PASS");
+  for(const key of ["todayIsolation","inventoryActions","restorationSections","photoDraftPreserved","stockMatchingNested","favouriteMenus","favouriteSort","favouriteToolbarSort","favouriteFailurePreserved","shortlistLoaded","shortlistFailurePreserved","listingInitial","listingStatsVisible","listingHeaderSort","listingToolbarSort","duplicateScope","zeroFavourites","emptyListings","bundleSearch","financePriority","marketplaceCards","settingsDraft","settingsTabAccessibility","concurrentNotices","noticeDismiss"]){
+    assert.equal(result[key],true,width+"px "+key+": "+JSON.stringify(result));
+  }
+  for(const [name,metrics] of Object.entries(result.pages)){
+    assert.equal(metrics.viewport,width,name+" must use exact viewport");
+    assert(metrics.current,name+" must have an active navigation item");
+    assert(metrics.body<=width+3 && metrics.shellScroll<=metrics.shell+3 && metrics.mainScroll<=metrics.main+3,
+      width+"px "+name+" overflows page: "+JSON.stringify(metrics));
+  }
+  evidence.push({width,pages:result.pages});
+  }
+  fs.mkdirSync("ui-evidence",{recursive:true});
+  fs.writeFileSync("ui-evidence/workspace-browser-matrix.json",JSON.stringify(evidence,null,2));
+  console.log("Browser E2E: all nine workspace pages, workflow and layout checks at five viewports: PASS");
 } finally {
   fs.rmSync(tmp,{recursive:true,force:true});
 }
