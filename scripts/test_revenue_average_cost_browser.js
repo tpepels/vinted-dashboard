@@ -404,7 +404,7 @@ const browserTest=String.raw`
     result.bookReviewBack=!!q('[data-reseller-form="book-discovery"]')&&q('[data-reseller-form="book-discovery"]').elements.discount_bps.value==="10";
     click('[data-reseller-action="close"]');await sleep(60);
     await tab("inventory","checks");
-    click('[data-reseller-action="stock-ageing"][data-id="stock"]');await sleep(180);
+    click('[data-reseller-action="stock-ageing"][data-id="ageing-stock"]');await sleep(180);
     const age=q('[data-reseller-form="stock-ageing"]');
     result.ageingHoldings=!!age&&age.textContent.includes("120 days")&&age.textContent.includes("BAG-1");
     input('[data-reseller-form="stock-ageing"] [name="ageing_view"]',"listings","change");

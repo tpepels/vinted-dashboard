@@ -676,7 +676,7 @@ globalThis.ResellerTools = (() => {
       else if(a==="photo-batch")await photoBatch();
       else if(a==="sale")await saleTools(id);
       else if(a==="bundle")await bundleForm();
-      else if(a==="stock-ageing")await stockAgeing(id||"stock");
+      else if(a==="stock-ageing")await stockAgeing(id?.replace(/^ageing-/,"")||"stock");
       else if(a==="age-page"){const node=button.closest("form");if(node)renderAgeing(node,Number(id));}
       else if(a==="book-discovery")await bookDiscovery(ctx?.values||{});
       else if(a==="book-review"){const proposal=ctx?.data?.candidates?.[Number(id)];if(!proposal)throw Error("Suggestion expired");await bundleForm(proposal,ctx.values);}
