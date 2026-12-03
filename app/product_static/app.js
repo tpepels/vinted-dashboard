@@ -325,7 +325,7 @@ function sortableCellValue(cell) {
   if (explicit != null && explicit !== "") {
     const numeric = Number(explicit);
     return Number.isFinite(numeric)
-      ? { kind: "number", value: numeric }
+      ? { kind: "number", value: numeric, currency: cell?.dataset?.sortCurrency || "" }
       : { kind: "text", value: explicit };
   }
   const text = cell?.innerText?.replace(/\s+/g, " ").trim() || "";
@@ -343,6 +343,8 @@ function compareSortableValues(left, right, direction) {
   if (right.kind === "empty") return -1;
   let result;
   if (left.kind === "number" && right.kind === "number") {
+    // Currency groups remain in ISO-code order, regardless of amount direction.
+    if ((left.currency || "") !== (right.currency || "")) return (left.currency || "").localeCompare(right.currency || "");
     result = left.value - right.value;
   } else {
     result = String(left.value).localeCompare(String(right.value), undefined, {
@@ -353,8 +355,14 @@ function compareSortableValues(left, right, direction) {
   return direction === "asc" ? result : -result;
 }
 
-function sortableValueAttribute(value) {
-  return ' data-sort-value="' + esc(value == null || value === "" || !Number.isFinite(Number(value)) ? "" : Number(value)) + '"';
+function sortableValueAttribute(value, currency = null) {
+  return ' data-sort-value="' + esc(value == null || value === "" || !Number.isFinite(Number(value)) ? "" : Number(value)) + '"'
+    + (currency == null ? "" : ' data-sort-currency="' + esc(String(currency || "EUR").toUpperCase()) + '"');
+}
+function compareMoneyRows(a,b,direction) {
+  const value = row => row.price_cents == null || row.price_cents === "" || !Number.isFinite(Number(row.price_cents))
+    ? {kind:"empty"} : {kind:"number",value:Number(row.price_cents),currency:String(row.currency || "EUR").toUpperCase()};
+  return compareSortableValues(value(a),value(b),direction);
 }
 
 function feedSortControl(table) {
@@ -999,6 +1007,10 @@ async function init() {
     if (previousIdentity !== state.me?.user?.id + ":" + state.me?.workspace?.id) {
       resellerSessionEpoch++;
       settingsDraftDirty=false;
+      settingsDraftRevision++; settingsSave=null; settingsLoadSequence++;
+      $("#settings-form").removeAttribute("aria-busy");
+      const settingsButton = $("#settings-form button[type=submit], #settings-form button:not([type])");
+      if (settingsButton) settingsButton.disabled=false;
       globalThis.ResellerTools?.resetSession();
       clearListingFeeds();
       analyticsLoadSequence++;
@@ -1481,12 +1493,7 @@ function renderTodaySourceStatus(connectors) {
     .filter((row) => row.configured || row.operational)
     .sort((a, b) => String(a.display_name || a.channel).localeCompare(String(b.display_name || b.channel)));
 
-  const needsAttention = rows.filter(row => {
-    if (!row.operational) return true;
-    if (!row.last_synced_at) return false;
-    const age = Date.now() - Date.parse(row.last_synced_at);
-    return Number.isFinite(age) && age > 7 * 86400000;
-  }).length;
+  const needsAttention = rows.filter(row => ["attention","unverified","setup"].includes(connectorHealth(row).state)).length;
   const overview = $("#today-sources-overview");
   if (overview) overview.textContent = rows.length
     ? needsAttention
@@ -1497,26 +1504,10 @@ function renderTodaySourceStatus(connectors) {
   $("#today-source-status").innerHTML = rows.length
     ? rows.map((row) => {
       const synced = relativeTimestamp(row.last_synced_at);
-      const syncTime = row.last_synced_at ? new Date(row.last_synced_at).getTime() : null;
-      const ageHours = Number.isFinite(syncTime) ? Math.max(0, (Date.now() - syncTime) / 3600000) : null;
-      let status = "No update yet";
-      let dot = "warn";
-      if (!row.operational) {
-        status = "Check connection";
-        dot = "error";
-      } else if (ageHours != null && ageHours <= 24) {
-        status = "Updated today";
-        dot = "ok";
-      } else if (ageHours != null && ageHours <= 168) {
-        status = "Updated this week";
-        dot = "ok";
-      } else if (ageHours != null) {
-        status = "Check last update";
-        dot = "warn";
-      }
-      const detail = row.operational
-        ? (synced ? "Last update " + synced : "Connected - no update yet")
-        : (row.note || "Connection needs attention");
+      const health = connectorHealth(row);
+      const status = health.label;
+      const dot = health.state === "attention" ? "error" : ["ready","verified"].includes(health.state) ? "ok" : "warn";
+      const detail = health.message + (synced ? " · Last update " + synced : "");
       return '<div class="source-row"><span class="source-dot ' + dot + '"></span>'
         + '<div class="source-copy"><strong>' + esc(row.display_name || row.channel)
         + '</strong><span>' + esc(detail) + '</span></div>'
@@ -2648,6 +2639,7 @@ async function linkListingToInventory(listingId) {
   if (!select || !Array.from(select.options).some((option) => option.value === listingId)) {
     return flash("Listing could not be found in reconciliation.", true);
   }
+  activateWorkspaceTab("reconcile", "manual");
   select.value = listingId;
   select.scrollIntoView({ behavior: "smooth", block: "center" });
   flash("Choose the physical inventory item, then click Link to master item. Cross-listing will become available after linking.");
@@ -2845,7 +2837,7 @@ async function inventory() {
           : item.stock_authority === "provisional" ? "Provisional import" : "Legacy · unclassified") + '</div>'
         + "</td><td>" + esc(item.category)
         + "</td><td" + sortableValueAttribute(item.quantity) + ">" + item.quantity + "</td><td>" + esc(item.location || "—")
-        + "</td><td" + sortableValueAttribute(item.cost_cents) + ">" + money(item.cost_cents, item.currency)
+        + "</td><td" + sortableValueAttribute(item.cost_cents,item.currency || "EUR") + ">" + money(item.cost_cents, item.currency)
         + (item.attributes?.cost_source
           ? '<div class="sub">' + esc(
             item.attributes.cost_source === "vinted_purchase"
@@ -2854,9 +2846,9 @@ async function inventory() {
               : item.attributes.cost_source
           ) + "</div>"
           : "")
-        + "</td><td" + sortableValueAttribute(item.effective_ask_cents) + ">" + money(item.effective_ask_cents, item.currency)
+        + "</td><td" + sortableValueAttribute(item.effective_ask_cents,item.currency || "EUR") + ">" + money(item.effective_ask_cents, item.currency)
         + (item.effective_ask_source === "marketplace" ? '<div class="sub">marketplace</div>' : "")
-        + "</td><td" + sortableValueAttribute(item.potential_margin_cents) + ">" + money(item.potential_margin_cents, item.currency)
+        + "</td><td" + sortableValueAttribute(item.potential_margin_cents,item.currency || "EUR") + ">" + money(item.potential_margin_cents, item.currency)
         + "</td><td>"
         + ((item.listings || []).map((listing) =>
           marketplaceListingBadge(listing)
@@ -4227,6 +4219,7 @@ function reconciliationItemLabel(item) {
   return item.sku + " · " + item.title + " · " + channels;
 }
 
+let reconciliationInventory = [], reconciliationListings = [], reconciliationSequence = 0;
 function renderReconciliation(data, crossData) {
   const suggestions = data.suggestions || [];
   state.crossChannelActions = crossData.actions || [];
@@ -4265,16 +4258,16 @@ function renderReconciliation(data, crossData) {
       + "</tbody></table>"
     : '<div class="empty">No safe cross-channel matches found. You can still reconcile a listing manually below.</div>';
 
-  $("#reconcile-listing").innerHTML = state.listings.length
-    ? state.listings.map((listing) =>
+  $("#reconcile-listing").innerHTML = reconciliationListings.length
+    ? reconciliationListings.map((listing) =>
       '<option value="' + esc(listing.id) + '">' + esc(
         listing.channel + " · " + listing.title + " · " + (listing.external_sku || listing.external_id)
       ) + "</option>"
     ).join("")
     : '<option value="">No listings</option>';
 
-  $("#reconcile-item").innerHTML = state.inventoryItems.length
-    ? state.inventoryItems.map((item) =>
+  $("#reconcile-item").innerHTML = reconciliationInventory.length
+    ? reconciliationInventory.map((item) =>
       '<option value="' + esc(item.id) + '">' + esc(
         item.sku + " · " + item.title + " · "
         + ((item.listings || []).map((row) => row.channel).join(", ") || "master only")
@@ -4301,7 +4294,7 @@ function renderReconciliation(data, crossData) {
     const selectedSale = state.unlinkedSales.find((sale) => sale.id === $("#reconcile-sale").value);
     const candidateIds = new Set(selectedSale?.candidate_item_ids || []);
     const candidates = candidateIds.size
-      ? state.inventoryItems.filter((item) => candidateIds.has(item.id))
+      ? reconciliationInventory.filter((item) => candidateIds.has(item.id))
       : [];
     $("#reconcile-sale-item").innerHTML = candidates.length
       ? candidates.map((item) =>
@@ -4330,8 +4323,10 @@ function renderReconciliation(data, crossData) {
 }
 
 let reconciliationPanelFlight = null;
+let reconciliationFlightEpoch = -1;
 function loadReconciliationPanel() {
-  if (reconciliationPanelFlight) return reconciliationPanelFlight;
+  if (reconciliationPanelFlight && reconciliationFlightEpoch === resellerSessionEpoch) return reconciliationPanelFlight;
+  reconciliationFlightEpoch = resellerSessionEpoch;
   const flight = reconcile().finally(() => {
     if (reconciliationPanelFlight === flight) reconciliationPanelFlight = null;
   });
@@ -4343,14 +4338,16 @@ $("#reconcile-disclosure").addEventListener("toggle", () => {
     loadReconciliationPanel().catch(error=>flash(error.message,true));
 });
 async function reconcile() {
+  const sequence = ++reconciliationSequence, epoch = resellerSessionEpoch;
   const [data, inventoryData, listingData, crossData] = await Promise.all([
     api("/api/app/reconciliation"),
     api("/api/app/inventory"),
     api("/api/app/listings?recover_ages=false"),
     api("/api/app/cross-channel-actions"),
   ]);
-  state.inventoryItems = inventoryData.items || [];
-  state.listings = (listingData.listings || []);
+  if (sequence !== reconciliationSequence || epoch !== resellerSessionEpoch) return;
+  reconciliationInventory = inventoryData.items || [];
+  reconciliationListings = listingData.listings || [];
   renderReconciliation(data, crossData);
 }
 
@@ -4410,7 +4407,7 @@ $("#reconcile-manual").onclick = async () => {
   const targetItemId = $("#reconcile-item").value;
   if (!listingId || !targetItemId) return flash("Choose a listing and master item.", true);
 
-  const listing = state.listings.find((row) => row.id === listingId);
+  const listing = reconciliationListings.find((row) => row.id === listingId);
   if (!listing) return flash("Listing is no longer available.", true);
   if (listing.inventory_item_id === targetItemId) {
     return flash("That listing is already linked to this master item.", true);
@@ -4542,6 +4539,12 @@ function listingAgeLabel(row) {
   return (approximate ? "≈ " : "") + days + " day" + (days === 1 ? "" : "s");
 }
 
+function listingSortTimestamp(row) {
+  const exact = timeValue(listingDisplayDate(row));
+  if (exact > 0) return exact;
+  const seconds = listingAgeSeconds(row);
+  return seconds == null ? null : Date.now() - seconds * 1000;
+}
 function listingShownDate(row) {
   const date = listingDisplayDate(row);
   if (date) return { text: dateOnly(date), approximate: false };
@@ -4568,8 +4571,8 @@ function listingComparator(sort) {
       return b._index - a._index;
     };
   }
-  if (sort === "price-asc") return (a, b) => number(a.price_cents, Infinity) - number(b.price_cents, Infinity);
-  if (sort === "price-desc") return (a, b) => number(b.price_cents, -1) - number(a.price_cents, -1);
+  if (sort === "price-asc") return (a, b) => compareMoneyRows(a,b,"asc");
+  if (sort === "price-desc") return (a, b) => compareMoneyRows(a,b,"desc");
   if (sort === "likes-desc") return (a, b) => number(b.favourites, -1) - number(a.favourites, -1) || a._index - b._index;
   if (sort === "views-desc") return (a, b) => number(b.views, -1) - number(a.views, -1) || a._index - b._index;
   if (sort === "title-asc") {
@@ -4731,11 +4734,15 @@ async function listings({force = false} = {}) {
 }
 
 function renderListingStats(rows, duplicates) {
-  const prices = rows.filter(row => row.price_cents != null && row.price_cents !== "").map(row => Number(row.price_cents)).filter(Number.isFinite);
-  const total = prices.reduce((sum, value) => sum + value, 0);
-  const average = prices.length ? Math.round(total / prices.length) : null;
-  const middle = median(prices);
-  const currency = rows.find((row) => row.currency)?.currency || "EUR";
+  const priceGroups = new Map();
+  for (const row of rows) {
+    const value = knownListingNumber(row.price_cents);
+    if (value === null) continue;
+    const currency = String(row.currency || "EUR").toUpperCase();
+    if (!priceGroups.has(currency)) priceGroups.set(currency,[]);
+    priceGroups.get(currency).push(value);
+  }
+  const priceSummary = calculate => Array.from(priceGroups).sort(([a],[b])=>a.localeCompare(b)).map(([currency,values])=>money(calculate(values),currency)).join(" · ") || "—";
   const favourites = rows.reduce((sum, row) => sum + (Number(row.favourites) || 0), 0);
   const zeroFavourites = rows.filter(row => row.favourites != null && row.favourites !== "" && Number(row.favourites) === 0).length;
 
@@ -4749,9 +4756,9 @@ function renderListingStats(rows, duplicates) {
   const unknownVinted = vinted.length - agedVinted.length;
 
   $("#listing-stat-count").textContent = String(rows.length);
-  $("#listing-stat-value").textContent = money(total, currency);
-  $("#listing-stat-average").textContent = money(average, currency);
-  $("#listing-stat-median").textContent = money(middle, currency);
+  $("#listing-stat-value").textContent = priceSummary(values=>values.reduce((sum,value)=>sum+value,0));
+  $("#listing-stat-average").textContent = priceSummary(values=>Math.round(values.reduce((sum,value)=>sum+value,0)/values.length));
+  $("#listing-stat-median").textContent = priceSummary(median);
   $("#listing-stat-favourites").textContent = String(favourites);
   $("#listing-stat-zero-favourites").textContent = String(zeroFavourites);
   $("#listing-stat-duplicate-groups").textContent = String(duplicates.duplicateGroups.length);
@@ -4861,12 +4868,12 @@ function renderListings() {
                   : "from Vinted relative age")
                 + "</div>"
               : "";
-            return '<td' + sortableValueAttribute(listingDisplayDate(row) ? Date.parse(listingDisplayDate(row)) : null) + '>' + shown.text + approximate
+            return '<td' + sortableValueAttribute(listingSortTimestamp(row)) + '>' + shown.text + approximate
               + '</td><td' + sortableValueAttribute(listingAgeSeconds(row)) + '>' + listingAgeLabel(row) + approximate + '</td>';
           })() : "")
           + (showFavourites ? "<td" + sortableValueAttribute(row.favourites) + ">" + esc(row.favourites == null ? "—" : row.favourites) + "</td>" : "")
           + (showViews ? "<td" + sortableValueAttribute(row.views) + ">" + esc(row.views == null ? "—" : row.views) + "</td>" : "")
-          + "<td" + sortableValueAttribute(row.price_cents) + ">" + money(row.price_cents, row.currency) + "</td>"
+          + "<td" + sortableValueAttribute(row.price_cents,row.currency || "EUR") + ">" + money(row.price_cents, row.currency) + "</td>"
           + '<td class="row-actions">'
           + listingCrossListAction(row)
           + "</td></tr>";
@@ -4883,10 +4890,10 @@ function favouriteComparator(sort) {
     return Number.isFinite(parsed) ? parsed : fallback;
   };
   if (sort === "price-asc") {
-    return (a, b) => number(a.price_cents, Infinity) - number(b.price_cents, Infinity);
+    return (a, b) => compareMoneyRows(a,b,"asc");
   }
   if (sort === "price-desc") {
-    return (a, b) => number(b.price_cents, -1) - number(a.price_cents, -1);
+    return (a, b) => compareMoneyRows(a,b,"desc");
   }
   if (sort === "likes-desc") {
     return (a, b) => number(b.favourites, -1) - number(a.favourites, -1)
@@ -4975,7 +4982,7 @@ function renderVintedFavourites() {
           + '<td class="favourite-item"><div class="favourite-title">' + photo + '<div class="favourite-title-text"><div class="title">' + title + '</div><div class="sub">'
             + esc(row.external_id || "") + " · " + photos.length + " saved photo" + (photos.length === 1 ? "" : "s")
             + (row.detail_complete ? "" : " · Details incomplete") + "</div></div></div></td>"
-          + '<td class="favourite-number"' + sortableValueAttribute(row.price_cents) + '>' + (row.price_cents == null ? "—" : money(row.price_cents, row.currency)) + "</td>"
+          + '<td class="favourite-number"' + sortableValueAttribute(row.price_cents,row.currency || "EUR") + '>' + (row.price_cents == null ? "—" : money(row.price_cents, row.currency)) + "</td>"
           + "<td>" + esc(row.seller || "—") + "</td>"
           + '<td class="favourite-actions"><button class="btn primary" type="button" data-reseller-action="assess" data-id="'+esc(row.id)+'">Assess</button>'
           + '<details class="row-action-menu" data-native-summary><summary>Copy / export</summary><div class="row-action-menu-items"><button class="btn" type="button" data-favourite-action="image">Copy photos</button>'
@@ -5597,7 +5604,7 @@ function renderSales() {
         + esc(sale.channel) + '">' + esc(sale.channel) + "</span></td><td>"
         + esc(sale.title || "—") + "</td><td>" + esc(sale.counterparty || "—")
         + "</td><td>" + esc(sale.direction) + "</td><td>"
-        + esc(sale.status || "—") + "</td><td" + sortableValueAttribute(sale.total_cents) + ">" + money(sale.total_cents, sale.currency)
+        + esc(sale.status || "—") + "</td><td" + sortableValueAttribute(sale.total_cents,sale.currency || "EUR") + ">" + money(sale.total_cents, sale.currency)
         + "</td><td>" + saleQuantityControls(sale)
         + "</td><td>" + saleCostControls(sale)
         + (sale.direction==="sell" ? '<button class="btn" type="button" data-reseller-action="sale" data-id="'+esc(sale.id)+'">Costs</button>' : '') + "</td></tr>"
@@ -7324,10 +7331,13 @@ async function downloadDiagnostics() {
   diagnosticLog("info", "diagnostics.download_complete", filename);
 }
 
-let settingsDraftDirty = false;
-$("#settings-form").addEventListener("input",()=>{settingsDraftDirty=true;});
+let settingsDraftDirty = false, settingsDraftRevision = 0, settingsSave = null;
+let settingsLoadSequence = 0;
+$("#settings-form").addEventListener("input",()=>{settingsDraftDirty=true;settingsDraftRevision++;});
 async function settings() {
+  const sequence = ++settingsLoadSequence, epoch = resellerSessionEpoch;
   const data = await api("/api/app/settings");
+  if (sequence !== settingsLoadSequence || epoch !== resellerSessionEpoch || settingsSave) return;
   if (!settingsDraftDirty) {
   $("#settings-name").value = data.workspace.name;
   const bookCost = (data.workspace.settings?.default_listing_cost_cents ?? data.workspace.settings?.default_book_cost_cents);
@@ -7408,9 +7418,16 @@ $("#delete-workspace").onclick = async () => {
 
 $("#settings-form").onsubmit = async (event) => {
   event.preventDefault();
+  if (settingsSave) return;
   const cost = $("#settings-listing-cost").value.trim();
   if (cost !== "" && (!/^\d+(?:\.\d{1,2})?$/.test(cost) || Number(cost) > 100000))
     return flash("Enter a valid book cost between €0 and €100,000, or leave blank to disable.", true);
+  const revision = settingsDraftRevision, epoch = resellerSessionEpoch;
+  const operation = {}; settingsSave = operation; settingsLoadSequence++;
+  const form = event.currentTarget || $("#settings-form");
+  const button = form.querySelector("button[type=submit], button:not([type])");
+  if (button) button.disabled=true;
+  form.setAttribute("aria-busy","true");
   try {
     const result = await api("/api/app/settings", {
       method: "PATCH",
@@ -7420,12 +7437,15 @@ $("#settings-form").onsubmit = async (event) => {
         bundle_discount_bps: Math.round(Number($("#settings-bundle-discount").value||0)*100),
       }),
     });
+    if (settingsSave !== operation || epoch !== resellerSessionEpoch) return;
     state.me.workspace = result.workspace;
-    settingsDraftDirty=false;
+    settingsDraftDirty=settingsDraftRevision !== revision;
     $("#workspace-name").textContent = result.workspace.name;
-    flash("Settings saved.");
+    flash(settingsDraftDirty ? "Settings saved. Newer edits are still unsaved." : "Settings saved.");
   } catch (error) {
-    flash(error.message, true);
+    if (settingsSave === operation && epoch === resellerSessionEpoch) flash(error.message, true);
+  } finally {
+    if (settingsSave === operation) { settingsSave=null; form.removeAttribute("aria-busy"); if (button) button.disabled=false; }
   }
 };
 
