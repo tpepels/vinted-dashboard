@@ -67,6 +67,7 @@ for(const width of widths){
     'const money=(c,currency)=>currency+" "+(c/100).toFixed(2);',
     'const favouriteHttpUrl=value=>/^(https:|data:image\\/)/.test(String(value||""))?value:"";',
     'const favouriteAge=row=>row.listed_age_seconds?"12 days":"—";',
+    'const listingAgeSeconds=row=>row.listed_age_seconds??null;',
     'const fixturePhoto="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20width=%2256%22%20height=%2256%22%3E%3Crect%20width=%2256%22%20height=%2256%22%20fill=%22%23898e95%22/%3E%3C/svg%3E";',
     'const state={vintedFavourites:[{id:"1",external_id:"10541022792",title:"3 English books - Aleksandr Solzhenitsyn",seller:"vendinhasdegaragem",price_cents:700,currency:"EUR",status:"active",favourites:10,views:0,image_urls:[fixturePhoto],url:"https://www.vinted.pt/items/10541022792",metadata:{}},{id:"2",external_id:"10539923752",title:"5 English books - Robert Graves",seller:"other seller",price_cents:1100,currency:"EUR",status:"active",favourites:8,views:45,image_urls:[fixturePhoto],url:"https://www.vinted.pt/items/10539923752",metadata:{brand:"Example",category:"Books",description:"A long description ".repeat(10)}}]};',
     'const filteredVintedFavourites=()=>state.vintedFavourites;',
