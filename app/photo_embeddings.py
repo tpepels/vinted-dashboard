@@ -94,3 +94,16 @@ def embedding(image):
         # Keep image storage and CPU appearance search available if model
         # provisioning, runtime or provider initialization is unavailable.
         return {"status":"unavailable"}
+
+
+def model_info():
+    path=model_path()
+    if not path.is_file():
+        return {"status":"not_configured"}
+    try:
+        stat=path.stat()
+        session,_,_,version=_load(str(path),stat.st_mtime_ns,stat.st_size,
+                                   os.getenv("PHOTO_EMBEDDING_DEVICE","auto"))
+        return {"status":"complete","version":version,"provider":session.get_providers()[0]}
+    except Exception:
+        return {"status":"unavailable"}
