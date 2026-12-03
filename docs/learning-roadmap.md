@@ -8,8 +8,8 @@ Use local models where practical, honest uncertainty and time-separated evaluati
 | Phase | Scope | Status |
 | --- | --- | --- |
 | 0 | Existing corrections, CI, deployment verification, shared UI consolidation | Main CI green (3426); local deployment and architectural consolidation open |
-| 1 | Historical event store, training datasets, model evaluation infrastructure | Implemented on learning-data-foundation; acceptance CI pending |
-| 2 | Photo management, image embeddings, OCR, automatic categorisation | Planned |
+| 1 | Historical event store, training datasets, model evaluation infrastructure | CI #3445 passed on learning-data-foundation (draft PR #127); not merged |
+| 2 | Photo management, image embeddings, OCR, automatic categorisation | Implemented on photo-intelligence; acceptance verification pending |
 | 3 | Bulk book management and intelligent bundle discovery | Planned |
 | 4 | Inventory ageing, survival analysis and sale probability | Planned |
 | 5 | Purchasing assistant, resale valuation and purchasing budget optimization | Planned |
@@ -92,3 +92,73 @@ See the individual implementation tests for concrete contracts.
   mutations must preserve the journal contract; runtime capture is attached
   to the canonical workspace ORM session, not migration sessions. Real
   survival/valuation models and scheduled retraining belong to later phases.
+
+
+## Phase 2 implementation
+
+- One existing item-photo table stores distinct listing and defect photos.
+  The migration preserves all repair photos, and refuses downgrade while new
+  listing images exist. Upgrades must retain the database backup.
+- Inventory → Stock details → Listing photos: multi-file upload, exact
+  prepared-image deduplication, order/cover selection, rotation and percentage
+  cropping, reset to the original prepared image, deletion and ordered ZIP.
+  Original raw files are not retained; prepared images are capped at 1600 px
+  and metadata is stripped except the camera-local capture timestamp.
+- Inventory → Import photo batches: conservative capture-order grouping using
+  EXIF time breaks and appearance vectors, preview thumbnails, explicit
+  per-group and per-image assignment to existing stock or skip, atomic import.
+  Missing timestamps are not interpreted as evidence that images belong together.
+- CPU appearance vectors are computed on upload. ISBN barcode evidence is
+  extracted automatically; local Tesseract OCR supports English, Portuguese,
+  Dutch and French in the container. Recognised text and ISBNs remain local.
+- Optional pretrained ResNet-18 embeddings run locally using ONNX Runtime,
+  identified by a model SHA-256. A compatible CUDA provider is preferred
+  when available; the standard container includes CPU runtime and falls back
+  to appearance vectors if no compatible pretrained model is configured.
+  Do not compare scores from different models or treat them as probabilities.
+- Similar-stock search and category proposals use ISBN evidence or agreement
+  among visually similar, explicitly user-categorised items. Category changes
+  require seller confirmation and use the canonical inventory patch API.
+- Background index rebuild uses the existing worker queue, exposes model and
+  OCR coverage, skips unchanged indexed photos and avoids replacing concurrent
+  edits. OCR is opt-in for bulk rebuild. Indexing performs no remote requests.
+- Vestiaire preview and manual ZIP prefer the ordered local listing photos
+  when available (first 12), without fetching remote images. Existing remote
+  source export remains the fallback.
+- Scope limits: batch import max 30 photos and 64 MB, max 8 MB/photo,
+  max 30 listing photos/item, max 20,000 indexed photos/workspace. These are
+  explicit bounds, not silent truncation. Grouping and appearance/semantic
+  proposals require review; there is no trained bag-model identification
+  classifier or calibrated category accuracy claim yet.
+
+### Provision optional pretrained weights
+
+The application does not download pretrained weights. On an administrator's
+machine with Python and compatible PyTorch/torchvision wheels, prepare the
+official ResNet-18 ImageNet feature extractor once:
+
+```bash
+python -m venv .photo-model-env
+. .photo-model-env/bin/activate
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+pip install onnx onnxruntime
+python scripts/prepare_photo_model.py --output data/models/resnet18-embedding.onnx
+```
+
+The script verifies ONNX output against the original PyTorch network before
+installing the file and prints its SHA-256. For the media-stack installation,
+place the file in the actual volume mounted at `/app/data/models`. Set
+`PHOTO_EMBEDDING_MODEL` to an administrator-owned local model path if
+different; `PHOTO_EMBEDDING_DEVICE=cpu` forces CPU. The normal image includes
+CPU ONNX Runtime. CUDA requires an administrator-provisioned compatible GPU
+runtime/container configuration; it is not assumed to be available.
+
+Then open **Inventory → Import photo batches → Local photo index & OCR** and
+select **Rebuild index**. Existing stored listing photos are reprocessed using
+the configured model. Refresh coverage to check progress. Legacy remote
+photo URLs are not automatically downloaded.
+
+Model provisioning and real pretrained-model accuracy on the user's inventory
+require local validation. CI tests real ONNX execution using a small
+deterministic graph and actual local OCR; it does not download the pretrained
+weights.
