@@ -53,14 +53,14 @@ def digest(blob):
 def appearance_embedding(image):
     """Normalized spatial RGB and texture vector; deterministic on CPU."""
     small = image.convert("RGB").resize((16, 16), Image.Resampling.BILINEAR)
-    pixels = list(small.getdata())
+    pixels = list(small.get_flattened_data())
     bins = [0.0] * 24
     for pixel in pixels:
         for channel, value in enumerate(pixel):
             bins[channel * 8 + min(7, value // 32)] += 1 / 256
-    spatial = [v / 255 for p in small.resize((4, 4), Image.Resampling.BOX).getdata() for v in p]
+    spatial = [v / 255 for p in small.resize((4, 4), Image.Resampling.BOX).get_flattened_data() for v in p]
     gray = small.convert("L")
-    vals = list(gray.getdata())
+    vals = list(gray.get_flattened_data())
     # Adjacent luminance gradients distinguish texture and coarse edges.
     gradients = []
     for y in range(0, 16, 4):
@@ -90,7 +90,7 @@ def similarity(left, right, dimensions=104):
 def analyze(blob, captured_at=None, *, include_semantic=True):
     with Image.open(io.BytesIO(blob)) as image:
         gray = image.convert("L").resize((128,128))
-        pixels = list(gray.getdata())
+        pixels = list(gray.get_flattened_data())
         # Exposure and sharpness indicators are descriptive, not calibrated
         # product-quality scores.
         dark = sum(v < 24 for v in pixels) / len(pixels)
