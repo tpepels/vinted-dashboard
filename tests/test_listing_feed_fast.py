@@ -34,8 +34,9 @@ def test_fast_listing_feed_and_background_age_recovery(monkeypatch):
             return row.id
 
         historical = listing(workspace, "historical", {})
-        unknown = listing(workspace, "unknown", {})
-        known = listing(workspace, "known", {"listed_at": exact, "listed_at_source": "vinted_page"})
+        unknown = listing(workspace, "unknown", {"image_urls": ["javascript:alert(1)", "http://example.test/photo.jpg"]})
+        known = listing(workspace, "known", {"listed_at": exact, "listed_at_source": "vinted_page",
+            "image_urls": ["https://images1.vinted.net/first.jpg", "https://images1.vinted.net/second.jpg"]})
         foreign = listing(other_workspace, "foreign", {"listed_at": exact, "listed_at_source": "vinted_page"})
         session.add_all([
             models.ListingSnapshot(channel_listing_id=historical, captured_at=now-timedelta(days=1),
@@ -64,6 +65,10 @@ def test_fast_listing_feed_and_background_age_recovery(monkeypatch):
         assert rows[str(historical)]["views"] == 42
         assert rows[str(historical)]["favourites"] == 3
         assert rows[str(known)]["listed_at"] == exact
+        assert rows[str(known)]["image_url"] == "https://images1.vinted.net/first.jpg"
+        assert "image_urls" not in rows[str(known)]
+        assert rows[str(unknown)]["image_url"] is None
+        assert rows[str(historical)]["image_url"] is None
         assert not scanned_history(), "Cold feed must not scan historical snapshot JSON"
 
         statements.clear()
@@ -73,6 +78,7 @@ def test_fast_listing_feed_and_background_age_recovery(monkeypatch):
         assert set(ages) == {str(historical), str(known)}
         assert ages[str(historical)]["listed_at"] == exact
         assert "price_cents" not in ages[str(historical)]
+        assert "image_url" not in ages[str(known)]
         assert scanned_history()
 
         statements.clear()
