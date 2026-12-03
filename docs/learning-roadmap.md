@@ -7,8 +7,8 @@ Use local models where practical, honest uncertainty and time-separated evaluati
 
 | Phase | Scope | Status |
 | --- | --- | --- |
-| 0 | Existing corrections, CI, deployment verification, shared UI consolidation | Open |
-| 1 | Historical event store, training datasets, model evaluation infrastructure | In development |
+| 0 | Existing corrections, CI, deployment verification, shared UI consolidation | Main CI green (3426); local deployment and architectural consolidation open |
+| 1 | Historical event store, training datasets, model evaluation infrastructure | Implemented on learning-data-foundation; acceptance CI pending |
 | 2 | Photo management, image embeddings, OCR, automatic categorisation | Planned |
 | 3 | Bulk book management and intelligent bundle discovery | Planned |
 | 4 | Inventory ageing, survival analysis and sale probability | Planned |
@@ -60,3 +60,35 @@ Use local models where practical, honest uncertainty and time-separated evaluati
   scheduled training, versioned models, validation gates, rollback and monitoring.
 
 See the individual implementation tests for concrete contracts.
+
+## Phase 1 implementation
+
+- `app.learning_data` projects canonical listing snapshots and seller
+  interventions, detects observed changes, and builds versioned fixed-horizon
+  datasets. First active observation is the anchor, not publication time.
+- `learning_observations` retains meaningful mutable order, expense and
+  financial-review revisions in the same workspace database transaction.
+  Migration seeds one latest known revision per existing record, marked
+  `legacy_latest`; prior unrecorded revisions cannot be reconstructed.
+  Runtime source deletion purges derived observations. The journal stores
+  only numeric/status facts and IDs, not customer names, titles or notes.
+- Report and export endpoints are authenticated and workspace-scoped.
+  Export includes schema version, source digest, dataset digest, provenance,
+  partition, outcome/censoring reasons, baseline scores and coverage. If
+  evidence changed after evaluation, export refuses the stale digest.
+- The evaluation target is a **detected sold listing state** within the
+  horizon, not confirmed payment or exact time-to-sale. Observations missing
+  follow-up or interrupted by non-active status remain censored. Candidate
+  predictors use anchor evidence only; later data is never substituted.
+  Training requires known labels before the temporal split; evaluation
+  excludes overlapping stock groups and historical features recorded late.
+- Analytics → Stock & listings → Learning data & model validation exposes
+  configurable horizons, baseline comparison and JSON export. No new
+  navigation destination or marketplace requests.
+- Current limitations: legacy snapshots may lack currency/metadata; relistings
+  lacking a linked master stock identity cannot be grouped retrospectively.
+  Existing intervention timestamps are seller-reported; an exact recording
+  timestamp is not available for old manual events. Future direct SQL
+  mutations must preserve the journal contract; runtime capture is attached
+  to the canonical workspace ORM session, not migration sessions. Real
+  survival/valuation models and scheduled retraining belong to later phases.
