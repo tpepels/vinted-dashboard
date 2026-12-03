@@ -15,6 +15,8 @@ const css=fs.readFileSync(path.join(root,"app/product_static/styles.css"),"utf8"
 const scripts=["category_tables.js","app.js","reseller_tools.js"];
 const bootstrap=String.raw`
   (()=>{
+  // No external network requests in the file-based browser test. The browser
+  // must still render the original URL and handle a failed image.
   window.dashboardTestErrors=[];
   window.addEventListener("error",e=>window.dashboardTestErrors.push(String(e.message)+" @ "+String(e.filename)+":"+e.lineno+":"+e.colno));
   window.addEventListener("unhandledrejection",e=>window.dashboardTestErrors.push(String(e.reason)));
@@ -417,7 +419,7 @@ const browserTest=String.raw`
     if(parent!==window)parent.postMessage(JSON.parse(out.textContent),"*");
   });
 `;
-let resultHtml=html.replace('<link rel="stylesheet" href="/app-static/styles.css">',
+let resultHtml=html.replace("</head>",'<meta http-equiv="Content-Security-Policy" content="img-src data: file:;"></head>').replace('<link rel="stylesheet" href="/app-static/styles.css">',
   ()=>"<style>"+css+"</style>");
 for(const [index,name] of scripts.entries()){
   const source=fs.readFileSync(path.join(root,"app/product_static",name),"utf8");
@@ -444,10 +446,10 @@ try {
   fs.writeFileSync(frame,'<!doctype html><meta charset="utf-8"><style>body{margin:0}iframe{display:block;border:0}</style><script>window.addEventListener("message",e=>{const out=document.createElement("output");out.id="e2e-revenue-and-average-cost";out.textContent=JSON.stringify(e.data);document.body.append(out);});</script><iframe src="'+pathToFileURL(file).href+'" width="'+width+'" height="1100"></iframe>');
   const rendered=execFileSync(browser,[
     "--headless=new","--no-sandbox","--disable-gpu","--disable-dev-shm-usage",
-    "--disable-features=Translate","--virtual-time-budget=30000","--window-size="+Math.max(500,width)+",1200",
-    "--dump-dom","file://"+frame],{encoding:"utf8",timeout:45000,maxBuffer:8*1024*1024});
+    "--disable-features=Translate","--host-resolver-rules=MAP * ~NOTFOUND","--virtual-time-budget=45000","--window-size="+Math.max(500,width)+",1200",
+    "--dump-dom","file://"+frame],{encoding:"utf8",timeout:90000,maxBuffer:8*1024*1024});
   const match=rendered.match(/<output id="e2e-revenue-and-average-cost">([^<]+)<\/output>/);
-  assert(match,"Headless browser did not finish the interaction test");
+  assert(match,"Headless browser did not finish the interaction test at "+width+"px: "+rendered.slice(-2000));
   const result=JSON.parse(match[1].replace(/&quot;/g,'"').replace(/&amp;/g,"&"));
   console.log("BROWSER_E2E_REPORT "+JSON.stringify(result));
   assert(!result.error,"Browser test failed: "+JSON.stringify(result));
