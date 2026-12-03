@@ -470,6 +470,7 @@ globalThis.CategoryTables = (() => {
           if (key.endsWith("_cents") && computed.has(key)) {
             const raw = rows[i].reseller_fields?.[key];
             td.dataset.sortValue = raw == null || !Number.isFinite(Number(raw)) ? "" : String(raw);
+            td.dataset.sortCurrency = String(rows[i].currency || "EUR").toUpperCase();
           }
           if(kind==="inventory" && callbacks.edit && !computed.has(key))editableCell(td,rows[i],key,value);
           else td.textContent=value===""?"—":String(value);
