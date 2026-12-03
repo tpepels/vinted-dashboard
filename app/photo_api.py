@@ -1,0 +1,259 @@
+"""Item photo-library API. Shared storage with repair photos, explicit role.
+
+All writes use the same workspace lock as reseller mutations. Images are
+local, bounded and normalized; no remote fetching or external inference.
+"""
+from __future__ import annotations
+
+import io
+import uuid
+import zipfile
+from datetime import datetime, timezone
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
+from pydantic import BaseModel, Field, StrictInt, model_validator
+from sqlalchemy import select, update
+from PIL import Image, UnidentifiedImageError
+
+from app import db, models, photo_library as library
+from app.auth import RequestContext, require_context, require_write_context
+from app.reseller_models import RestorationPhoto
+
+router = APIRouter(prefix="/api/app/reseller")
+Photo = RestorationPhoto
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def _lock(session, workspace_id):
+    session.execute(update(models.Workspace).where(models.Workspace.id == workspace_id)
+                    .values(updated_at=models.Workspace.updated_at))
+
+
+def _item(session, ws, item_id):
+    item = session.get(models.InventoryItem, item_id)
+    if item is None or item.workspace_id != ws:
+        raise HTTPException(404, "Stock item not found")
+    return item
+
+
+def _photos(session, ws, item_id):
+    _item(session, ws, item_id)
+    return list(session.scalars(select(Photo).where(Photo.workspace_id == ws,
+                                                    Photo.item_id == item_id,
+                                                    Photo.phase == "listing")
+                                .order_by(Photo.position, Photo.created_at, Photo.id)))
+
+
+def _photo(session, ws, item_id, photo_id):
+    _item(session, ws, item_id)
+    row = session.get(Photo, photo_id)
+    if row is None or row.workspace_id != ws or row.item_id != item_id or row.phase != "listing":
+        raise HTTPException(404, "Listing photo not found")
+    return row
+
+
+def photo_summary(row):
+    data = row.analysis or {}
+    return {"id": str(row.id), "label": row.label, "position": row.position,
+            "width": data.get("width"), "height": data.get("height"),
+            "sha256": data.get("sha256"), "capture_time_local": data.get("capture_time_local"),
+            "quality": data.get("quality"), "embedding_version": data.get("embedding_version"),
+            "ocr": data.get("ocr"),
+            "url": f"/api/app/reseller/photos/{row.id}?v={data.get('sha256','')}"}
+
+
+def list_photo_summaries(session, ws, item_id):
+    return [photo_summary(row) for row in _photos(session, ws, item_id)]
+
+
+@router.get("/items/{item_id}/listing-photos")
+def listing_photos(item_id: uuid.UUID, context: RequestContext = Depends(require_context)):
+    with db.session_scope() as session:
+        return {"photos": list_photo_summaries(session, context.workspace.id, item_id)}
+
+
+@router.post("/items/{item_id}/listing-photos")
+async def upload_listing_photos(item_id: uuid.UUID, photos: Annotated[list[UploadFile], File()],
+                                context: RequestContext = Depends(require_write_context)):
+    if not 1 <= len(photos) <= library.MAX_PHOTOS:
+        raise HTTPException(422, "Select 1–30 photos")
+    ws = context.workspace.id
+    with db.session_scope() as session:
+        _item(session, ws, item_id)
+    prepared = []
+    total = 0
+    for upload in photos:
+        blob = await upload.read(library.MAX_UPLOAD + 1)
+        total += len(blob)
+        if len(blob) > library.MAX_UPLOAD or total > library.MAX_BATCH_BYTES:
+            raise HTTPException(413, "Maximum 8 MB per photo and 64 MB per batch")
+        try:
+            image, captured = library.prepare(blob)
+            data = library.analyze(image, captured)
+        except (ValueError, OSError, Image.DecompressionBombError, UnidentifiedImageError) as exc:
+            raise HTTPException(422, "Invalid or unsupported still image") from exc
+        # The filename is only a display label; never a filesystem path.
+        name = (upload.filename or "Photo").replace("\\","/").rsplit("/",1)[-1][:200]
+        prepared.append((image, data, name))
+    with db.session_scope() as session:
+        _lock(session, ws)
+        existing = _photos(session, ws, item_id)
+        seen = {row.analysis.get("sha256") for row in existing if row.analysis}
+        unique = []
+        for image, data, name in prepared:
+            if data["sha256"] not in seen:
+                unique.append((image, data, name))
+                seen.add(data["sha256"])
+        if len(existing) + len(unique) > library.MAX_PHOTOS:
+            raise HTTPException(422, "Maximum 30 listing photos per item")
+        position = max((row.position for row in existing), default=-1) + 1
+        for offset, (image, data, name) in enumerate(unique):
+            session.add(Photo(workspace_id=ws, item_id=item_id, phase="listing",
+                              image=image, label=name, position=position+offset, analysis=data))
+        session.flush()
+        return {"photos": list_photo_summaries(session, ws, item_id),
+                "added": len(unique), "duplicates": len(prepared)-len(unique)}
+
+
+class PhotoOrder(BaseModel):
+    ids: Annotated[list[uuid.UUID], Field(max_length=library.MAX_PHOTOS)]
+
+
+@router.put("/items/{item_id}/listing-photos/order")
+def reorder(item_id: uuid.UUID, payload: PhotoOrder, context: RequestContext = Depends(require_write_context)):
+    with db.session_scope() as session:
+        ws=context.workspace.id
+        _lock(session,ws)
+        rows = {p.id:p for p in _photos(session,ws,item_id)}
+        if len(payload.ids)!=len(rows) or set(payload.ids)!=set(rows):
+            raise HTTPException(409,"Photo list changed. Reload before reordering.")
+        for position, identifier in enumerate(payload.ids):
+            rows[identifier].position=position
+            rows[identifier].updated_at=_now()
+        session.flush()
+        return {"photos":list_photo_summaries(session,ws,item_id)}
+
+
+class PhotoEdit(BaseModel):
+    rotation: Literal[0,90,180,270] = 0
+    crop: tuple[float,float,float,float] | None = None
+    reset: bool = False
+    sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+    @model_validator(mode="after")
+    def validate_edit(self):
+        if self.reset and (self.rotation or self.crop is not None):
+            raise ValueError("Reset cannot be combined with edits")
+        if not self.reset and not self.rotation and self.crop is None:
+            raise ValueError("Select an edit")
+        return self
+
+
+@router.put("/items/{item_id}/listing-photos/{photo_id}/edit")
+def edit_photo(item_id:uuid.UUID,photo_id:uuid.UUID,payload:PhotoEdit,
+               context:RequestContext=Depends(require_write_context)):
+    with db.session_scope() as session:
+        ws=context.workspace.id
+        _lock(session,ws)
+        row=_photo(session,ws,item_id,photo_id)
+        if (row.analysis or {}).get("sha256")!=payload.sha256:
+            raise HTTPException(409,"Photo changed. Reload before editing.")
+        original=row.original_image
+        if payload.reset:
+            if original is None:
+                return photo_summary(row)
+            result=original
+        else:
+            try:
+                result=library.edit(row.image,payload.rotation,payload.crop)
+            except (ValueError,OSError,OverflowError) as exc:
+                raise HTTPException(422,str(exc)) from exc
+            if original is None:
+                row.original_image=row.image
+        captured=(row.analysis or {}).get("capture_time_local")
+        row.image=result
+        row.analysis=library.analyze(result,captured)
+        if payload.reset:
+            row.original_image=None
+        row.updated_at=_now()
+        return photo_summary(row)
+
+
+@router.post("/items/{item_id}/listing-photos/{photo_id}/analyze")
+def analyze_photo(item_id:uuid.UUID,photo_id:uuid.UUID,context:RequestContext=Depends(require_write_context)):
+    ws=context.workspace.id
+    with db.session_scope() as session:
+        row=_photo(session,ws,item_id,photo_id)
+        blob=row.image
+        prior=(row.analysis or {}).get("sha256")
+        captured=(row.analysis or {}).get("capture_time_local")
+    data=library.analyze(blob,captured)
+    data["ocr"]=library.read_text(blob)
+    with db.session_scope() as session:
+        _lock(session,ws)
+        row=_photo(session,ws,item_id,photo_id)
+        if (row.analysis or {}).get("sha256")!=prior:
+            raise HTTPException(409,"Photo changed during analysis. Retry.")
+        row.analysis=data
+        row.updated_at=_now()
+        return photo_summary(row)
+
+
+@router.get("/items/{item_id}/listing-photos/{photo_id}/similar")
+def similar_photos(item_id:uuid.UUID,photo_id:uuid.UUID,context:RequestContext=Depends(require_context)):
+    ws=context.workspace.id
+    with db.session_scope() as session:
+        source=_photo(session,ws,item_id,photo_id)
+        data=source.analysis or {}
+        # Read only embedding metadata (never image blobs). Bound the search
+        # and report coverage rather than suggesting from a silent subset.
+        stmt=(select(Photo.id,Photo.item_id,Photo.analysis,models.InventoryItem.title,
+                     models.InventoryItem.category,models.InventoryItem.attributes)
+              .join(models.InventoryItem,models.InventoryItem.id==Photo.item_id)
+              .where(Photo.workspace_id==ws,models.InventoryItem.workspace_id==ws,
+                     Photo.phase=="listing",Photo.item_id!=item_id)
+              .order_by(Photo.id).limit(20001))
+        rows=session.execute(stmt).all()
+        if len(rows)>20000:
+            raise HTTPException(422,"Photo index exceeds 20,000 images; indexed search required")
+        matches={}
+        indexed=0
+        for identifier,other_id,analysis,title,category,attrs in rows:
+            analysis=analysis or {}
+            if analysis.get("embedding_version")!=data.get("embedding_version"):
+                continue
+            score=library.similarity(data.get("embedding"),analysis.get("embedding"))
+            if score is None:
+                continue
+            indexed+=1
+            if other_id not in matches or score>matches[other_id]["score"]:
+                matches[other_id]={"photo_id":str(identifier),"item_id":str(other_id),
+                                   "title":title,"category":category,"score":score,
+                                   "confirmed":bool((attrs or {}).get("category_user_selected"))}
+        ranked=sorted(matches.values(),key=lambda m:(-m["score"],m["item_id"]))[:10]
+        return {"method":library.EMBEDDING_VERSION,"indexed_photos":indexed,"matches":ranked,
+                "suggestion":library.suggest_category(data.get("ocr") or {},ranked)}
+
+
+def export_listing_photos(session, ws, item_id):
+    rows=_photos(session,ws,item_id)
+    if not rows:
+        raise HTTPException(422,"Upload listing photos first")
+    out=io.BytesIO()
+    with zipfile.ZipFile(out,"w",compression=zipfile.ZIP_STORED) as archive:
+        for index,row in enumerate(rows,1):
+            archive.writestr(f"{index:02d}.jpg",row.image)
+    return out.getvalue()
+
+
+@router.get("/items/{item_id}/listing-photos.zip")
+def download_photos(item_id:uuid.UUID,context:RequestContext=Depends(require_context)):
+    with db.session_scope() as session:
+        data=export_listing_photos(session,context.workspace.id,item_id)
+    return Response(data,media_type="application/zip",headers={
+        "Content-Disposition":'attachment; filename="listing-photos.zip"',
+        "Cache-Control":"private, no-store"})
