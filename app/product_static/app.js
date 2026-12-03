@@ -1279,44 +1279,64 @@ async function load(view) {
   }
 }
 
+let todayRequestSequence = 0;
 async function today() {
-  const [todayData, analyticsData, onboardingData, connectorData] = await Promise.all([
-    api("/api/app/today"),
-    api("/api/app/analytics"),
-    api("/api/app/onboarding"),
-    api("/api/app/connectors"),
+  const request = ++todayRequestSequence;
+  const epoch = resellerSessionEpoch;
+  const current = () => request === todayRequestSequence && epoch === resellerSessionEpoch;
+  const section = async (url, render, failed) => {
+    try {
+      const data = await api(url);
+      if (current()) render(data);
+    } catch (error) {
+      if (current()) failed(error);
+    }
+  };
+  await Promise.all([
+    section("/api/app/today", todayData => {
+      const queue = Array.isArray(todayData.work_queue) ? todayData.work_queue : [];
+      state.todayQueue = queue;
+      renderTodayWorkQueue(queue, queue.length);
+    }, () => {
+      $("#today-work-count").textContent = "Unavailable";
+      $("#today-actions").textContent = "Could not load tasks. Reopen Today to retry.";
+    }),
+    section("/api/app/analytics", analyticsData => {
+      const activeInventory = Number(analyticsData.active_inventory || 0);
+      const pricedCount = Number(analyticsData.priced_inventory_count || 0);
+      const marginCount = Number(analyticsData.margin_inventory_count || 0);
+    
+      $("#today-metrics").innerHTML =
+        metric("Active inventory", activeInventory)
+        + metric(
+          "Current asking value",
+          pricedCount ? money(analyticsData.inventory_ask_cents, analyticsData.currency) : "—",
+          pricedCount + " of " + activeInventory + " priced"
+        )
+        + metric(
+          "Total sales revenue",
+          lifetimeRevenue(analyticsData),
+          lifetimeCoverage(analyticsData) + " · all time"
+        )
+        + metric(
+          "Potential margin",
+          marginCount ? money(analyticsData.inventory_potential_margin_cents, analyticsData.currency) : "—",
+          marginCount
+            ? marginCount + " item" + (marginCount === 1 ? "" : "s") + " with cost + ask"
+            : "Add acquisition costs to calculate margin"
+        );
+    }, () => { $("#today-metrics").textContent = "Overview unavailable. Reopen Today to retry."; }),
+    section("/api/app/onboarding", onboardingData => {
+      state.onboarding = onboardingData;
+      renderOnboarding(onboardingData);
+    }, () => { $("#onboarding-card").classList.add("hidden"); }),
+    section("/api/app/connectors", connectorData => {
+      renderTodaySourceStatus(connectorData.connectors || []);
+    }, () => {
+      $("#today-sources-overview").textContent = "Status unavailable";
+      $("#today-source-status").textContent = "Could not load marketplace status. Reopen Today to retry.";
+    }),
   ]);
-  state.onboarding = onboardingData;
-  renderOnboarding(onboardingData);
-
-  const activeInventory = Number(analyticsData.active_inventory || 0);
-  const pricedCount = Number(analyticsData.priced_inventory_count || 0);
-  const marginCount = Number(analyticsData.margin_inventory_count || 0);
-  const queue = Array.isArray(todayData.work_queue) ? todayData.work_queue : [];
-  state.todayQueue = queue;
-
-  $("#today-metrics").innerHTML =
-    metric("Active inventory", activeInventory)
-    + metric(
-      "Current asking value",
-      pricedCount ? money(analyticsData.inventory_ask_cents, analyticsData.currency) : "—",
-      pricedCount + " of " + activeInventory + " priced"
-    )
-    + metric(
-      "Total sales revenue",
-      lifetimeRevenue(analyticsData),
-      lifetimeCoverage(analyticsData) + " · all time"
-    )
-    + metric(
-      "Potential margin",
-      marginCount ? money(analyticsData.inventory_potential_margin_cents, analyticsData.currency) : "—",
-      marginCount
-        ? marginCount + " item" + (marginCount === 1 ? "" : "s") + " with cost + ask"
-        : "Add acquisition costs to calculate margin"
-    );
-
-  renderTodaySourceStatus((connectorData.connectors || []));
-  renderTodayWorkQueue(queue, queue.length);
 }
 
 function todayWorkControls(row) {
@@ -4415,8 +4435,8 @@ function listingComparator(sort) {
   }
   if (sort === "price-asc") return (a, b) => number(a.price_cents, Infinity) - number(b.price_cents, Infinity);
   if (sort === "price-desc") return (a, b) => number(b.price_cents, -1) - number(a.price_cents, -1);
-  if (sort === "likes-desc") return (a, b) => number(b.favourites, 0) - number(a.favourites, 0) || a._index - b._index;
-  if (sort === "views-desc") return (a, b) => number(b.views, 0) - number(a.views, 0) || a._index - b._index;
+  if (sort === "likes-desc") return (a, b) => number(b.favourites, -1) - number(a.favourites, -1) || a._index - b._index;
+  if (sort === "views-desc") return (a, b) => number(b.views, -1) - number(a.views, -1) || a._index - b._index;
   if (sort === "title-asc") {
     return (a, b) => String(a.title || "").localeCompare(String(b.title || ""), undefined, { sensitivity: "base" });
   }
@@ -4621,6 +4641,19 @@ function renderListingStats(rows, duplicates) {
   renderEdge(oldest, "#listing-stat-oldest-age", "#listing-stat-oldest-detail");
 }
 
+function knownListingNumber(value) {
+  return value == null || value === "" || !Number.isFinite(Number(value)) ? null : Number(value);
+}
+function matchesListingFilters(row, interest, minCents, maxCents) {
+  const favourites = knownListingNumber(row.favourites);
+  const price = knownListingNumber(row.price_cents);
+  if (interest === "liked" && !(favourites != null && favourites > 0)) return false;
+  if (interest === "unliked" && favourites !== 0) return false;
+  if (interest === "unknown" && favourites != null) return false;
+  if (minCents !== null && (price === null || price < minCents)) return false;
+  if (maxCents !== null && (price === null || price > maxCents)) return false;
+  return true;
+}
 function renderListings() {
   const category = globalThis.CategoryTables?.category("listing", state.me, renderListings) || "";
   updateOptionalFilterSummaries();
@@ -4645,18 +4678,19 @@ function renderListings() {
       || String(row.external_sku || "").toLowerCase().includes(query)
       || String(row.external_id || "").toLowerCase().includes(query)
     ))
-    .filter((row) => interest !== "liked" || Number(row.favourites || 0) > 0)
-    .filter((row) => interest !== "unliked" || Number(row.favourites || 0) === 0)
-    .filter((row) => minCents === null || row.price_cents == null || Number(row.price_cents) >= minCents)
-    .filter((row) => maxCents === null || row.price_cents == null || Number(row.price_cents) <= maxCents);
+    .filter(row => matchesListingFilters(row, interest, minCents, maxCents));
 
-  const duplicates = duplicateInfo(baseFiltered);
+  const duplicates = duplicateInfo(rows);
   const filtered = baseFiltered
     .filter((row) => duplicateMode !== "duplicates" || duplicates.counts.has(row._index))
     .filter((row) => duplicateMode !== "unique" || !duplicates.counts.has(row._index))
     .sort(listingComparator(sort));
 
-  renderListingStats(filtered, duplicateMode === "unique" ? duplicateInfo(filtered) : duplicates);
+  const visibleIndices = new Set(filtered.map(row => row._index));
+  renderListingStats(filtered, {
+    counts: duplicates.counts,
+    duplicateGroups: duplicates.duplicateGroups.filter(group => group.some(row => visibleIndices.has(row._index))),
+  });
   $("#listing-count").textContent = filtered.length + " of " + rows.length;
 
   // A filter must never add or remove columns: that causes the entire
@@ -4720,7 +4754,7 @@ function favouriteComparator(sort) {
     return (a, b) => number(b.price_cents, -1) - number(a.price_cents, -1);
   }
   if (sort === "likes-desc") {
-    return (a, b) => number(b.favourites, 0) - number(a.favourites, 0)
+    return (a, b) => number(b.favourites, -1) - number(a.favourites, -1)
       || String(a.title || "").localeCompare(String(b.title || ""));
   }
   if (sort === "title-asc") {
@@ -6374,6 +6408,18 @@ function connectorHealth(connector) {
   const last = connector?.last_run || {};
   const check = connector?.connection_check || {};
   const failedImport = ["failed", "error"].includes(String(last.status || "").toLowerCase());
+  if (connector?.channel === "vinted") {
+    const age = Date.now() - Date.parse(connector.last_synced_at || "");
+    if (failedImport || check.status === "failed")
+      return {state:"attention",label:"Sync failed",message:"The last browser sync failed.",next:"Check Chrome Bridge and recent activity."};
+    if (["queued","running"].includes(String(last.status || "").toLowerCase()))
+      return {state:"busy",label:"Sync in progress",message:"Waiting for browser data.",next:"Check recent activity."};
+    if (!connector.configured && !connector.operational && !connector.last_synced_at)
+      return {state:"setup",label:"Pair a Chrome browser",message:"No browser data received.",next:"Pair Chrome Bridge."};
+    if (!Number.isFinite(age) || age < 0 || age > 24 * 3600000 || !connector.operational)
+      return {state:"unverified",label:"Check browser sync",message:"Recent browser data or current operational status is missing.",next:"Check Chrome Bridge and sync."};
+    return {state:"ready",label:"Recent browser data",message:"Browser data received within 24 hours.",next:"Review the imported listings."};
+  }
   if (connector?.authorization_required) return {
     state:"attention", label:"Authorize account",
     message:"App settings are saved, but account authorization is incomplete.",
@@ -6569,10 +6615,7 @@ function marketplaceLogo(channel) {
 function marketplaceCard(connector) {
   const channel = connector.channel;
   const label = connector.display_name || connectorSchemas[channel]?.title || channel;
-  const health = channel === "vinted"
-    ? {state:connector.last_synced_at ? "verified" : "setup",
-       label:connector.last_synced_at ? "Browser data received" : "Pair a Chrome browser"}
-    : connectorHealth(connector);
+  const health = connectorHealth(connector);
   const detail = channel === "vinted" ? "Browser pairing and sync"
     : channel === "vestiaire" ? "Prepare and track manual listings"
     : connector.configured ? "Account, imports and activity" : "Set up an account";
@@ -7252,6 +7295,11 @@ async function loadSellerWorkflows() {
   }
   renderSellerWorkflows();
 }
+function shippingSearchMatches(row, query) {
+  return !query || [row.title,row.sku,row.order_id,row.location,
+    ...(row.contents || []).flatMap(item => [item.title,item.sku,item.location])]
+    .join(" ").toLowerCase().includes(query.trim().toLowerCase());
+}
 function shippingContents(row) {
   const contents = row.contents || [];
   const notice = row.contents_complete ? "" : '<p class="muted">Complete order contents have not been verified. Check the marketplace order before packing.</p>';
@@ -7270,7 +7318,7 @@ function renderSellerWorkflows() {
   const search=$("#shipping-search").value.toLowerCase(), filter=$("#shipping-filter").value, channel=$("#shipping-channel").value;
   const rows=sellerWorkflowData.shipping.filter(r=>{
     const stage=r.remote_sent?"dispatched":r.stage;
-    return (!channel||channel===r.channel)&&(!search||[r.title,r.sku,r.order_id,r.location].join(" ").toLowerCase().includes(search))
+    return (!channel||channel===r.channel)&&shippingSearchMatches(r,search)
       &&(filter==="history"?r.closed:!r.closed&&(!filter||(filter==="todo"?stage!=="dispatched":filter===stage)));
   });
   const opt=(value,label,selected)=>'<option value="'+esc(value)+'"'+(selected===value?' selected':'')+'>'+esc(label)+'</option>';
