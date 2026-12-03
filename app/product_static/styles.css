@@ -1880,14 +1880,14 @@ main > header .eyebrow{color:#436e65}
   border:1px solid var(--accent);background:var(--soft);color:var(--accent-strong,var(--accent))!important;
   font-size:12px!important;font-weight:700;line-height:1.2!important;white-space:nowrap;
 }
-:is(#shell,#reseller-dialog,#item-marketplaces-panel) details[open]:not([data-native-summary])>summary::after{content:"Hide −"!important}
+:is(#shell,#reseller-dialog,#item-marketplaces-panel) details[open]:not([data-native-summary]):not(.favourite-expanded)>summary::after{content:"Hide −"!important}
 :is(#shell,#reseller-dialog,#item-marketplaces-panel) details:not([data-native-summary]):not(.favourite-expanded)>summary:hover{
   border-color:var(--accent);background:var(--soft);
 }
 :is(#shell,#reseller-dialog,#item-marketplaces-panel) details:not([data-native-summary]):not(.favourite-expanded)>summary:focus-visible{
   outline:3px solid var(--accent);outline-offset:2px;
 }
-:is(#shell,#reseller-dialog,#item-marketplaces-panel) details[open]:not([data-native-summary])>summary{
+:is(#shell,#reseller-dialog,#item-marketplaces-panel) details[open]:not([data-native-summary]):not(.favourite-expanded)>summary{
   margin-bottom:10px;
 }
 #connections .marketplace-directory{overflow:hidden;padding:0}
@@ -2034,3 +2034,6 @@ main > header .eyebrow{color:#436e65}
   .shipping-row-summary>.pill{grid-column:2}
   #flash:not(:empty){max-height:30dvh}
 }
+
+#reseller-dialog[aria-busy] #reseller-dialog-body{cursor:progress;opacity:.72}
+#finance-export[aria-disabled="true"]{opacity:.55;pointer-events:none;cursor:default}
