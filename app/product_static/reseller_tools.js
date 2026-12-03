@@ -242,6 +242,33 @@ globalThis.ResellerTools = (() => {
       ["before","during","after"].map(phase=>'<div class="repair-photo-phase"><h5>'+esc(phase[0].toUpperCase()+phase.slice(1))+'</h5><div class="reseller-photo-grid">'+
       (g.photos.filter(p=>p.phase===phase).map(renderPhoto).join("")||'<p class="muted">No photos</p>')+'</div></div>').join("")+'</div></section>').join("");
   }
+  async function photoBatch(){
+    const t=open("Import photo batches"), subjects=await api(prefix+"/subjects");
+    show(t,form("photo-batch",'<p class="muted">Select photos in capture order. Suggested groups use camera timestamps and appearance. Review each assignment before importing.</p>'+
+      label("Photos",'<input type="file" name="photos" accept="image/*" multiple required>')+
+      actions(submit("Preview groups"))+'<div id="photo-batch-preview"></div>'),{kind:"photo-batch",subjects,preview:null});
+    const node=body.querySelector('[data-reseller-form="photo-batch"]');
+    node?.elements.photos.addEventListener("change",()=>{
+      if(context?.kind!=="photo-batch")return;
+      context.preview=null;node.querySelector("#photo-batch-preview").replaceChildren();
+      node.querySelector('[type="submit"]').textContent="Preview groups";
+    });
+  }
+  function renderPhotoBatch(node,ctx,data){
+    const choices=ctx.subjects.items.map(i=>[i.id,i.title+(i.sku?" · "+i.sku:"")]);
+    const options=(values,current)=>values.map(v=>opt(v[0],v[1],current)).join("");
+    const groupOptions=options([["","Choose stock item…"],["__skip__","Skip group"],...choices],"");
+    const fileOptions=options([["","Use group assignment"],["__skip__","Skip photo"],...choices],"");
+    const groups=data.groups.map((g,index)=>'<section class="photo-import-group"><strong>Group '+(index+1)+' · '+esc(g.reason)+'</strong>'+
+      label("Assign group",'<select data-photo-group="'+index+'">'+groupOptions+'</select>')+
+      g.indices.map(fileIndex=>{
+        const file=data.files[fileIndex];
+        return '<div class="photo-import-row"><img src="'+attr(file.thumbnail)+'" alt=""><div><strong>'+esc(file.label)+'</strong><div class="muted">'+esc(file.capture_time_local||"Capture time unknown")+'</div>'+
+          label("Individual assignment",'<select data-photo-file="'+fileIndex+'" data-group="'+index+'">'+fileOptions+'</select>')+'</div></div>';
+      }).join("")+'</section>').join("");
+    node.querySelector("#photo-batch-preview").innerHTML=groups+'<p class="muted">Assign every group or choose Skip. Individual assignments override the group, so you can split or combine suggested groups.</p>';
+    node.querySelector('[type="submit"]').textContent="Import assigned photos";
+  }
   function listingPhotoLibrary(photos,itemId){
     const base=prefix+"/items/"+encodeURIComponent(itemId)+"/listing-photos";
     const cards=photos.map((p,index)=>'<figure class="listing-photo-card"><a href="'+attr(p.url)+'" target="_blank" rel="noreferrer"><img loading="lazy" decoding="async" src="'+attr(p.url)+'" alt="'+attr(p.label||"Listing photo")+'"></a>'+
@@ -491,6 +518,7 @@ globalThis.ResellerTools = (() => {
       else if(a==="catalog-entry")catalogForm(catalogData.catalog.find(r=>r.id===id));
       else if(a==="catalog-observed")catalogForm(catalogData.observed[Number(id)]);
       else if(a==="item")await itemTools(id);
+      else if(a==="photo-batch")await photoBatch();
       else if(a==="sale")await saleTools(id);
       else if(a==="bundle")await bundleForm();
       else if(a==="finance")await loadFinance();
@@ -537,6 +565,27 @@ globalThis.ResellerTools = (() => {
         await post("/items/"+ctx.id+"/restoration",{stage:get(v,"stage"),authenticity:get(v,"authenticity"),inspection:get(v,"inspection"),authentication_notes:get(v,"authentication_notes"),target_price_cents:cents(v,"target_price_cents",true),planned_cost_cents:cents(v,"planned_cost_cents",true),tasks:repairTasks(node)},"PUT");dirty.delete(node);await itemTools(ctx.id,{preserveDrafts:otherDirty});if(state.view==="inventory")await inventory();
       }else if(kind==="photo"){
         await api(prefix+"/items/"+ctx.id+"/photos",{method:"POST",body:v});dirty.delete(node);node.reset();await itemTools(ctx.id,{preserveDrafts:otherDirty});
+      }else if(kind==="photo-batch"){
+        if(!ctx.preview){
+          const data=await api(prefix+"/photo-import/preview",{method:"POST",body:v});
+          if(pendingAction!==action||context!==ctx)return;
+          ctx.preview=data;renderPhotoBatch(node,ctx,data);dirty.add(node);
+          return;
+        }
+        const items=ctx.preview.files.map(file=>{
+          const individual=node.querySelector('[data-photo-file="'+file.index+'"]');
+          const group=node.querySelector('[data-photo-group="'+individual.dataset.group+'"]');
+          const value=individual.value||group.value;
+          if(!value)throw Error("Assign or skip every photo before importing.");
+          return value==="__skip__"?null:value;
+        });
+        if(!items.some(Boolean))throw Error("Assign at least one photo.");
+        if(!window.confirm("Import "+items.filter(Boolean).length+" photos into the selected stock items?"))return;
+        v.set("assignment",JSON.stringify({digest:ctx.preview.digest,items}));
+        const result=await api(prefix+"/photo-import/apply",{method:"POST",body:v});
+        if(pendingAction!==action||context!==ctx)return;
+        close();flash(result.added+" photos added to "+result.items+" stock items · "+result.duplicates+" duplicates skipped · "+result.skipped+" unassigned skipped");
+        return;
       }else if(kind==="library-upload"){
         const result=await api(prefix+"/items/"+ctx.id+"/listing-photos",{method:"POST",body:v});
         dirty.delete(node);node.reset();await itemTools(ctx.id,{preserveDrafts:otherDirty});
