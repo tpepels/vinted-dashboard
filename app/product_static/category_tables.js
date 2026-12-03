@@ -256,7 +256,8 @@ globalThis.CategoryTables = (() => {
       details = node("details",undefined,"card category-table-settings");
       details.id = runtime.kind + "-table-settings";
       details.append(node("summary","Columns and saved views"));
-      runtime.host.before(details);
+      const tools = byId(runtime.kind + "-table-tools");
+      if (tools) tools.append(details); else runtime.host.before(details);
     }
     runtime.controls = details;
   }
