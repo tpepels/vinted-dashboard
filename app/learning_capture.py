@@ -7,13 +7,14 @@ facts, never titles, counterparties, notes, credentials or photos.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from sqlalchemy import delete, event, inspect, insert
+from sqlalchemy import delete, event, inspect, insert, select
 from app.db import WorkspaceSession
 
-from app.models import Sale, Workspace
+from app.models import Sale, Workspace, InventoryItem
 from app.reseller_models import ExpenseRecord, SaleFinancialReview
 from app.learning_models import LearningObservation, LearningModelVersion, SellingExperiment
 from app.stock_policy import sale_counts_as_sold
+from app.sale_costs import sale_book_quantity
 
 SOURCES = {
     Sale: ("order_observation", ("inventory_item_id", "channel", "direction", "status",
@@ -81,8 +82,19 @@ def capture_learning_observations(session, _flush_context):
         kind, fields = source
         if row not in session.new and not any(inspect(row).attrs[field].history.has_changes() for field in fields):
             continue
+        payload=payload_for(row)
+        if isinstance(row, Sale) and row.inventory_item_id:
+            # Capture only the item identity actually recorded at this order revision.
+            item=session.execute(select(InventoryItem.category,InventoryItem.condition,InventoryItem.attributes).where(
+                InventoryItem.id==row.inventory_item_id,InventoryItem.workspace_id==row.workspace_id)).first()
+            quantity,quantity_source=sale_book_quantity(row)
+            if item and quantity==1 and quantity_source in {"manual","marketplace"}:
+                attrs=item.attributes or {}
+                payload["valuation_identity"]={"category":item.category,"condition":item.condition or attrs.get("condition"),
+                    **{k:attrs[k][:200] for k in ("brand","model","isbn") if isinstance(attrs.get(k),str)}}
+                payload["valuation_quantity"]=1
         rows.append({"workspace_id": row.workspace_id, "source_kind": kind,
                      "source_id": row.id, "observed_at": observed_at,
-                     "payload": {**payload_for(row), "origin": "captured"}})
+                     "payload": {**payload, "origin": "captured"}})
     if rows:
         session.execute(insert(table), rows)

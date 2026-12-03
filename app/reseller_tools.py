@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field, StrictInt, model_validator
 from sqlalchemy import select, update
 from PIL import Image, ImageOps
 
-from app import db, models, photo_library, cross_listing_priority, model_registry, selling_experiments
+from app import db, models, photo_library, cross_listing_priority, model_registry, selling_experiments, valuation_calibration
 from app.learning_models import SellingExperiment
 from app.auth import RequestContext, require_context, require_write_context
 from app.book_costs import effective_item_cost
@@ -439,8 +439,9 @@ def _purchase_model(session, ws, now):
         return None
 
 
-def _purchase_scenario(data, history, model, today):
+def _purchase_scenario(data, history, model, today, calibrated=None):
     valuation=purchasing.valuation(data,history,today)
+    if calibrated is not None:valuation["calibration"]=valuation_calibration.predict(calibrated,data)
     deal=data["deal"]
     price=deal.get("sale_cents") or valuation.get("suggested_sale_cents")
     features={"channel":"vinted","price_cents":price,"currency":deal["currency"],
@@ -459,8 +460,12 @@ def purchase_estimate(payload: SourceInput,context: RequestContext=Depends(requi
         ws=context.workspace.id
         if payload.favourite_id:
             _owned(session,models.VintedFavourite,payload.favourite_id,ws)
+        try:
+            calibrated=valuation_calibration.calibrate(valuation_calibration.read_sales(session,ws,now),now-timedelta(days=730),now)
+        except ValueError as exc:
+            raise HTTPException(422,str(exc)) from exc
         return _purchase_scenario(data,purchasing.completed_sales(session,ws,now),
-                                  _purchase_model(session,ws,now),now.date())
+                                  _purchase_model(session,ws,now),now.date(),calibrated)
 
 
 @router.post("/purchase-intelligence/plan")
