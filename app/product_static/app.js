@@ -984,6 +984,7 @@ async function init() {
     state.me = await api("/api/auth/me");
     if (previousIdentity !== state.me?.user?.id + ":" + state.me?.workspace?.id) {
       resellerSessionEpoch++;
+      settingsDraftDirty=false;
       globalThis.ResellerTools?.resetSession();
       clearListingFeeds();
       analyticsLoadSequence++;
@@ -1093,6 +1094,9 @@ function activateWorkspaceTab(group, tab, {load: shouldLoad=true, history=true}=
   if (!selected) return false;
   const changed=workspaceTabState[group]!==tab;
   workspaceTabState[group] = tab;
+  if (group === "settings" && tab !== "support" && state.diagnosticsTimer) {
+    clearInterval(state.diagnosticsTimer); state.diagnosticsTimer=null;
+  }
   if (group === "finance") {
     const card = $("#purchase-cost-card");
     if (card) card.classList.toggle("hidden", tab !== "costs");
@@ -1302,7 +1306,7 @@ async function selectView(view, {historyMode = "push", tab = null} = {}) {
     state.storeStockAuditTimer = null;
   }
   if (view !== "inventory" && state.barcodeStream) stopBarcodeCamera();
-  if (view !== "settings" && state.diagnosticsTimer) {
+  if ((view !== "settings" || tab !== "support") && state.diagnosticsTimer) {
     clearInterval(state.diagnosticsTimer);
     state.diagnosticsTimer = null;
   }
@@ -1348,7 +1352,10 @@ async function load(view) {
     } else if (view === "analytics") await analytics();
     else if (view === "connections" || currentConnectorPage(view)) await connections();
     else if (view === "settings") {
-      if(workspaceTabState.settings==="files")await imports();else await settings();
+      if(workspaceTabState.settings==="files")await imports();
+      else if(workspaceTabState.settings==="support")await loadDiagnostics();
+      else if(workspaceTabState.settings==="advanced"){$("#delete-workspace-slug").textContent=state.me.workspace.slug;}
+      else await settings();
     }
   } catch (error) {
     flash(error.message, true);
@@ -4851,8 +4858,8 @@ function favouriteComparator(sort) {
       String(b.title || ""), undefined, { sensitivity: "base" });
   }
   return (a, b) => {
-    const aa = Date.parse(a.first_seen_at || "") || 0;
-    const ba = Date.parse(b.first_seen_at || "") || 0;
+    const aa = Date.parse(a.last_seen_at || "") || 0;
+    const ba = Date.parse(b.last_seen_at || "") || 0;
     return ba - aa || String(a.title || "").localeCompare(String(b.title || ""));
   };
 }
@@ -6756,8 +6763,7 @@ async function connections() {
   const connected = featured.filter(connector => connector.channel !== "vestiaire" &&
     (connector.channel === "vinted" ? Boolean(connector.last_synced_at) : connector.configured));
   const manual = featured.filter(connector => connector.channel === "vestiaire");
-  const attention = connected.filter(connector => connector.channel !== "vinted" &&
-    connectorHealth(connector).state === "attention");
+  const attention = featured.filter(connector => ["attention","unverified"].includes(connectorHealth(connector).state));
   $("#connection-health-summary").textContent =
     connected.length + " connected" + (manual.length ? " · " + manual.length + " manual" : "")
     + (attention.length ? " · " + attention.length + " need attention" : "");
@@ -7266,12 +7272,16 @@ async function downloadDiagnostics() {
   diagnosticLog("info", "diagnostics.download_complete", filename);
 }
 
+let settingsDraftDirty = false;
+$("#settings-form").addEventListener("input",()=>{settingsDraftDirty=true;});
 async function settings() {
   const data = await api("/api/app/settings");
+  if (!settingsDraftDirty) {
   $("#settings-name").value = data.workspace.name;
   const bookCost = (data.workspace.settings?.default_listing_cost_cents ?? data.workspace.settings?.default_book_cost_cents);
   $("#settings-listing-cost").value = bookCost == null ? "" : (bookCost / 100).toFixed(2);
   $("#settings-bundle-discount").value=Number(data.workspace.settings?.bundle_discount_bps||0)/100;
+  }
   renderBillingLock(data.billing);
   $("#delete-workspace-slug").textContent = data.workspace.slug;
   $("#delete-workspace-confirm").value = "";
@@ -7282,12 +7292,6 @@ async function settings() {
       + (data.security.derived_encryption_key
         ? '<p class="muted">Configure APP_ENCRYPTION_KEY before hosting for real customers.</p>'
         : "");
-  try {
-    await loadDiagnostics();
-  } catch (error) {
-    $("#diagnostics-summary").innerHTML = '<p class="error">' + esc(error.message) + '</p>';
-    diagnosticLog("error", "diagnostics.status_failed", error.message);
-  }
   const button = $("#billing-action");
   if (button) {
     button.onclick = async () => {
@@ -7365,6 +7369,7 @@ $("#settings-form").onsubmit = async (event) => {
       }),
     });
     state.me.workspace = result.workspace;
+    settingsDraftDirty=false;
     $("#workspace-name").textContent = result.workspace.name;
     flash("Settings saved.");
   } catch (error) {
