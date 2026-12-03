@@ -151,7 +151,7 @@ for(const width of widths){
   ].join("\n");
   const html='<!doctype html><html lang="en"><head><meta charset="utf-8">'+
     '<meta name="viewport" content="width=device-width, initial-scale=1">'+
-    '<style>'+styles+'</style></head><body>'+
+    '<style>'+styles+'</style><script>window.addEventListener("error",event=>{const output=document.createElement("output");output.id="responsive-table-error";output.dataset.error=encodeURIComponent(event.message+" at "+event.lineno+":"+event.colno);document.body.appendChild(output);});</script></head><body>'+
     '<div class="shell" data-width="'+width+'" style="width:'+width+'px;max-width:100%">'+
     '<aside><div class="brand"><strong>Reseller</strong></div></aside><main>'+
     '<h1>Inventory and orders</h1>'+tables+'</main></div>'+
@@ -165,7 +165,8 @@ for(const width of widths){
     encoding:"utf8",stdio:["ignore","pipe","pipe"],timeout:30000,maxBuffer:10*1024*1024,
   });
   const value=dom.match(/<output id="responsive-table-metrics" data-state="([^"]+)"/);
-  assert(value,"Browser did not run responsive table helpers at "+width);
+  const browserError=dom.match(/<output id="responsive-table-error" data-error="([^"]+)"/);
+  assert(value,"Browser did not run responsive table helpers at "+width+(browserError?": "+decodeURIComponent(browserError[1]):" (no browser exception captured)"));
   const data=JSON.parse(decodeURIComponent(value[1]));
   // Chromium may subtract the vertical scrollbar (about 15px) from the
   // requested window width. Assert against the real content viewport.
