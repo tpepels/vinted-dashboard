@@ -276,14 +276,22 @@ def _photo(url):
         return None
 
 
-def export_zip(draft):
-    urls = list(dict.fromkeys(draft.get("image_urls") or []))[:12]
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        photos = list(pool.map(_photo, urls))
+def export_zip(draft, local_photos=None):
+    if local_photos:
+        # The seller's ordered stock library takes precedence over remote
+        # marketplace photos. No remote downloads are needed in this case.
+        urls = [f"Local photo {index+1}" for index in range(min(12,len(local_photos)))]
+        photos = [("jpg",blob) for blob in local_photos[:12]]
+    else:
+        urls = list(dict.fromkeys(draft.get("image_urls") or []))[:12]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            photos = list(pool.map(_photo, urls))
     out = io.BytesIO()
     missing = []
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         fields = {k:v for k,v in draft.items() if k != "image_urls"}
+        if local_photos:
+            fields["photo_source"] = "local_stock_library"
         z.writestr("listing.json", json.dumps(fields, ensure_ascii=False, indent=2))
         text = "\n".join(f"{key.replace('_',' ').title()}: {draft.get(key) or ''}" for key in FIELDS)
         z.writestr("listing.txt", text + f"\nPrice: {(draft.get('price_cents') or 0)/100:.2f} {draft.get('currency') or 'EUR'}\n")
