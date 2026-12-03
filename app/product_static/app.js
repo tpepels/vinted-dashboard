@@ -2460,8 +2460,10 @@ function openVestiaireReview() {
   $("#vestiaire-order").value = "";
   $("#vestiaire-sale").value = "";
   const photos = (draft.image_urls || []).filter(url => /^https:\/\/images\d*\.vinted\.(net|com)\//i.test(url));
-  $("#vestiaire-photos").innerHTML = photos.map(url => '<img loading="lazy" referrerpolicy="no-referrer" src="' + esc(url) + '" alt="Source photo">').join("")
-    + '<p class="muted">' + photos.length + ' downloadable source photos. Supply your own original photos for any missing images.</p>';
+  const localPhotos = (manual.local_photos || []).filter(url => /^\/api\/app\/reseller\/photos\/[0-9a-f-]+(?:\?v=[0-9a-f]*)?$/i.test(url));
+  const selectedPhotos = localPhotos.length ? localPhotos : photos;
+  $("#vestiaire-photos").innerHTML = selectedPhotos.map(url => '<img loading="lazy" referrerpolicy="no-referrer" src="' + esc(url) + '" alt="Source photo">').join("")
+    + '<p class="muted">' + selectedPhotos.length + (localPhotos.length ? ' ordered local stock photos.' : ' downloadable source photos. Supply your own original photos for any missing images.') + '</p>';
   const live = listing?.status === "active";
   const sold = listing?.status === "sold";
   $("#vestiaire-save").disabled = live || sold || !manual.stock;
