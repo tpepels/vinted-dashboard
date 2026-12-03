@@ -13,8 +13,8 @@ Use local models where practical, honest uncertainty and time-separated evaluati
 | 3 | Bulk book management and intelligent bundle discovery | CI #3501 passed; real inventory acceptance outstanding |
 | 4 | Inventory ageing, survival analysis and sale probability | CI #3509 passed after UI identifier correction; real inventory acceptance outstanding |
 | 5 | Purchasing assistant, resale valuation and purchasing budget optimization | CI #3515 passed; real data acceptance pending |
-| 6 | Intelligent listing generation, publication planning and relisting | Implementation in progress; CI and actual-data acceptance outstanding |
-| 7 | Vestiaire workflow and cross-listing recommendations | Integrated; CI and real-data acceptance pending |
+| 6 | Intelligent listing generation, publication planning and relisting | CI #3521 passed; actual-data acceptance outstanding |
+| 7 | Vestiaire workflow and cross-listing recommendations | CI #3531 passed; real-data acceptance pending |
 | 8 | Controlled selling experiments, automated retraining and outcome evaluation | Integrated; CI and longitudinal acceptance pending |
 
 ## Phase 0 acceptance
@@ -253,3 +253,5 @@ Listings → Listing review → Cross-list priorities ranks confirmed physical s
 ## Phase 8 development
 
 Analytics → Stock & listings → Learning data & model validation exposes selling experiments and the model registry. Experiments freeze a seed, protocol, matched block assignments, baseline observations and outcome deadline. Price, cover, description, retain/relist, timing and book-bundle experiments require user confirmation and fresh synced evidence; bundle composition is explicitly seller-confirmed. Follow-up is calculated from stored observations; unknown outcomes are retained and displayed as bounds, not treated as failures. No changes are sent to marketplaces. Optional scheduled survival-model training persists versioned fitted curves, evaluation reports and digests. The user activates or rolls back validated versions; expired or unaccepted versions suppress predictions. CI, prospective outcome evaluation and production data verification remain outstanding.
+
+Phase 8 follow-up: frozen model artifacts record historical stock-group hashes. Scheduled and manual retraining also evaluate activated versions against subsequent matured anchors from disjoint stock groups. Complete-case Brier/calibration diagnostics and missing-label Brier bounds are recorded; a calibration gap above 20 percentage points on at least 20 known, non-single-class outcomes and 60% coverage suppresses the affected cohort/horizon. This is diagnostic monitoring, not a fully censoring-adjusted independent trial. Monitoring retains a 180-day window. Early-stopped experiments freeze follow-up at stopping time, and current cross-listed stock is excluded at assignment.

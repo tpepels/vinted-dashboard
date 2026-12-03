@@ -551,6 +551,7 @@ globalThis.ResellerTools = (() => {
       html+=summary([["Training landmarks",m.train],["Detected events",m.train_events],["Right-censored",m.train_censored],["Validation landmarks",m.validation]]);
       html+='<p class="muted">Model '+esc(m.version)+' · chronological split '+esc(dateOnly(m.split_at))+
         '. Disjoint physical stock groups. Inverse censoring weights assume independent follow-up loss; calibration and minimum sample gates suppress unsupported forecasts.</p>';
+      if(m.registry_status)html+='<p>Registry status: '+esc(m.registry_status)+'</p>';
       const metrics=m.groups.flatMap(g=>Object.entries(g.metrics).map(([h,e])=>{
         const chosen=g.model==="stratified"?e.stratified:e.global;
         const passed=g.validated_horizons.includes(Number(h));
@@ -688,8 +689,9 @@ globalThis.ResellerTools = (() => {
       +table(["Fitted version","Training / validation","Gate","Action"],data.versions.map(v=>[
         esc(dateOnly(v.created_at))+" · "+esc(v.id.slice(0,8)),esc(v.train+" / "+v.validation),
         esc(v.expired?"Expired":v.eligible?"Validated horizons: "+v.groups.reduce((n,g)=>n+g.validated_horizons.length,0):"Insufficient evidence"),
-        (v.id===p.active_id?"Active":v.eligible&&!v.expired?btn("Activate / roll back","model-activate",v.id):"—")
+        (v.id===p.active_id?"Active":v.eligible&&!v.expired&&p.monitoring?.[v.id]?.status!=="degraded"?btn("Activate / roll back","model-activate",v.id):"—")
         +disclosure("Validation metrics",table(["Cohort","Horizons","Validation"],v.groups.map(g=>[esc(g.channel+" / "+g.landmark),esc(g.validated_horizons.join(", ")||"None"),esc(g.validation)])))]))
+      +title("Prospective model monitoring")+table(["Version","Status","Horizon","Known / eligible","Brier","Calibration gap"],Object.entries(p.monitoring||{}).flatMap(([id,health])=>health.groups.map(g=>[esc(id.slice(0,8)),esc(g.status),esc(g.horizon+" days"),esc(g.known+" / "+g.eligible),esc(g.metrics?.brier??"—"),esc(g.metrics?.calibration_gap??"—")])))
       +title("Training jobs")+table(["Created","Status","Error"],data.jobs.map(j=>[esc(dateOnly(j.created_at)),esc(j.status),esc(j.error||"—")]))
       +actions(btn("Refresh","model-registry")+btn("Disable active model","model-disable")+btn("Selling experiments","experiments-home")),{kind:"model-registry"});
   }

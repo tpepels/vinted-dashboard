@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import secrets
 import uuid
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import select
 from app import models, learning_data
 from app.learning_models import SellingExperiment
@@ -32,7 +32,7 @@ def point(s):
     raw=s.raw if isinstance(s.raw,dict) else {}
     return {"id":s.id,"at":_iso(s.captured_at),"price_cents":s.price_cents,
             "views":s.views,"favourites":s.favourites,"status":s.status,
-            "fingerprints":raw.get("content_fingerprints") or {}}
+            "fingerprints":raw.get("content_fingerprints") if isinstance(raw.get("content_fingerprints"),dict) else {}}
 
 def latest(session,listing_id,now):
     s=session.execute(select(models.ListingSnapshot).where(
@@ -50,16 +50,17 @@ def candidates(session,ws,kind,now):
     for exp in experiments(session,ws):
         if exp.data["status"]=="running":
             occupied.update(x for group in exp.data["assignments"] for x in group["item_ids"])
-    by_item=defaultdict(list)
+    by_item=defaultdict(list);cross_listed=set()
     for l in session.execute(select(models.ChannelListing).where(
-            models.ChannelListing.workspace_id==ws,models.ChannelListing.channel=="vinted",
-            models.ChannelListing.status=="active")).scalars():
-        if not (l.extra or {}).get("dashboard_removed"):by_item[l.inventory_item_id].append(l)
+            models.ChannelListing.workspace_id==ws,models.ChannelListing.status=="active")).scalars():
+        if (l.extra or {}).get("dashboard_removed"):continue
+        if l.channel=="vinted":by_item[l.inventory_item_id].append(l)
+        else:cross_listed.add(l.inventory_item_id)
     result=[]
     for item in session.execute(select(models.InventoryItem).where(
             models.InventoryItem.workspace_id==ws,models.InventoryItem.status=="active",
             models.InventoryItem.quantity==1)).scalars():
-        if not is_physical(item) or str(item.id) in occupied:continue
+        if not is_physical(item) or str(item.id) in occupied or item.id in cross_listed:continue
         listings=by_item[item.id]
         if kind in UNLISTED:
             if listings or (kind=="bundle" and item.category!="book"):continue
@@ -71,7 +72,7 @@ def candidates(session,ws,kind,now):
             if kind=="price" and not base["price_cents"]:continue
             key={"cover":"cover_photo","description":"description"}.get(kind)
             if key and not base["fingerprints"].get(key):continue
-        ask,_=effective_ask(item,listings)
+        ask=base["price_cents"] if base else effective_ask(item,listings)[0]
         if ask is None or ask<=0:continue
         currency=item.currency or "EUR"
         if listing and (listing.currency or "EUR")!=currency:continue
@@ -104,7 +105,8 @@ def assign(rows,kind,seed):
 
 def create(session,ws,kind,title,ids,horizon,timezone_name,now):
     if kind not in PROTOCOLS or horizon not in (7,30,90):raise ValueError("Invalid experiment protocol")
-    ZoneInfo(timezone_name)
+    try:ZoneInfo(timezone_name)
+    except (ZoneInfoNotFoundError,ValueError) as exc:raise ValueError("Invalid publication timezone") from exc
     unique=set(ids)
     if len(unique)!=len(ids) or not 2<=len(ids)<=MAX_ITEMS:raise ValueError("Select 2–200 distinct stock records")
     available={r["id"]:r for r in candidates(session,ws,kind,now)}
@@ -196,6 +198,7 @@ def listing_outcome(points,created,deadline,now):
         if previous is None:
             if p["status"]!="active":continue
             if at-created>learning_data.MAX_FOLLOWUP_GAP:return None,"late_initial_observation"
+            if at>=deadline:return None,"initial_observation_after_deadline"
             previous=at;continue
         if at-previous>learning_data.MAX_FOLLOWUP_GAP:return None,"observation_gap"
         if p["status"]=="sold":
@@ -208,6 +211,8 @@ def listing_outcome(points,created,deadline,now):
 
 def details(session,ws,row,now):
     data=row.data;created=_time(data["created_at"]);deadline=_time(data["deadline"])
+    if data["status"]=="stopped_early":now=min(now,_time(data["finished_at"]))
+    else:now=min(now,deadline+learning_data.MAX_FOLLOWUP_GAP)
     all_ids=set()
     for g in data["assignments"]:
         all_ids.update(i["listing_id"] for i in g["items"] if i["listing_id"])

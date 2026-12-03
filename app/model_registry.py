@@ -29,7 +29,7 @@ def save_policy(session,ws,data):
 
 def artifact(model):
     return {"version":survival.VERSION,
-            "fit_groups":sorted({learning_data.stable_digest(r["group_id"]) for r in model.train+model.validation}),
+            "fit_groups":sorted({learning_data.stable_digest(p["group_id"]) for episodes in model.runs.values() for active,sold,_ in episodes for p in active+([sold] if sold else [])}),
             "curves":[{"base":list(base),"cohort":list(cohort),"n":curve.n,"times":curve.times,
                        "steps":curve.steps} for (base,cohort),curve in sorted(model.curves.items(),key=lambda x:repr(x[0]))],
             "gates":[{"base":list(base),"method":method,"horizons":sorted(h)} for base,(method,h) in sorted(model.gates.items())]}
