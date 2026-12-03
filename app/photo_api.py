@@ -229,29 +229,32 @@ class PhotoEdit(BaseModel):
 @router.put("/items/{item_id}/listing-photos/{photo_id}/edit")
 def edit_photo(item_id:uuid.UUID,photo_id:uuid.UUID,payload:PhotoEdit,
                context:RequestContext=Depends(require_write_context)):
+    ws=context.workspace.id
     with db.session_scope() as session:
-        ws=context.workspace.id
-        _lock(session,ws)
         row=_photo(session,ws,item_id,photo_id)
         if (row.analysis or {}).get("sha256")!=payload.sha256:
             raise HTTPException(409,"Photo changed. Reload before editing.")
         original=row.original_image
-        if payload.reset:
-            if original is None:
-                return photo_summary(row)
-            result=original
-        else:
-            try:
-                result=library.edit(row.image,payload.rotation,payload.crop)
-            except (ValueError,OSError,OverflowError) as exc:
-                raise HTTPException(422,str(exc)) from exc
-            if original is None:
-                row.original_image=row.image
+        prior=row.image
         captured=(row.analysis or {}).get("capture_time_local")
+        if payload.reset and original is None:
+            return photo_summary(row)
+    if payload.reset:
+        result=original
+    else:
+        try:
+            result=library.edit(prior,payload.rotation,payload.crop)
+        except (ValueError,OSError,OverflowError) as exc:
+            raise HTTPException(422,str(exc)) from exc
+    data=library.analyze(result,captured)
+    with db.session_scope() as session:
+        _lock(session,ws)
+        row=_photo(session,ws,item_id,photo_id)
+        if (row.analysis or {}).get("sha256")!=payload.sha256:
+            raise HTTPException(409,"Photo changed during editing. Reload before editing.")
         row.image=result
-        row.analysis=library.analyze(result,captured)
-        if payload.reset:
-            row.original_image=None
+        row.analysis=data
+        row.original_image=None if payload.reset else (original if original is not None else prior)
         row.updated_at=_now()
         return photo_summary(row)
 
