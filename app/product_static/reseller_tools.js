@@ -244,7 +244,7 @@ globalThis.ResellerTools = (() => {
   }
   async function photoBatch(){
     const t=open("Import photo batches"), subjects=await api(prefix+"/subjects");
-    show(t,form("photo-batch",'<p class="muted">Select photos in capture order. Suggested groups use camera timestamps and appearance. Review each assignment before importing.</p>'+
+    show(t,'<details class="reseller-disclosure"><summary>Local photo index &amp; OCR</summary><div id="photo-index-status" role="status">Loading index…</div><div class="actions">'+btn("Refresh coverage","photo-index-refresh")+btn("Rebuild index","photo-index-rebuild")+'</div><label class="check"><input id="photo-index-ocr" type="checkbox"> Include OCR for photos without recognised text</label></details>'+form("photo-batch",'<p class="muted">Select photos in capture order. Suggested groups use camera timestamps and appearance. Review each assignment before importing.</p>'+
       label("Photos",'<input type="file" name="photos" accept="image/*" multiple required>')+
       actions(submit("Preview groups"))+'<div id="photo-batch-preview"></div>'),{kind:"photo-batch",subjects,preview:null});
     const node=body.querySelector('[data-reseller-form="photo-batch"]');
@@ -253,6 +253,25 @@ globalThis.ResellerTools = (() => {
       context.preview=null;node.querySelector("#photo-batch-preview").replaceChildren();
       node.querySelector('[type="submit"]').textContent="Preview groups";
     });
+    await photoIndexAction("photo-index-refresh",context);
+  }
+  async function photoIndexAction(action,ctx){
+    if(ctx?.kind!=="photo-batch")return;
+    const host=body.querySelector("#photo-index-status");
+    if(!host)return;
+    const operation={};pendingAction=operation;dialogBusy(true);
+    try{
+      if(action==="photo-index-rebuild")await post("/photo-index/rebuild",{include_ocr:body.querySelector("#photo-index-ocr").checked});
+      const data=await api(prefix+"/photo-index");
+      if(pendingAction!==operation||context!==ctx)return;
+      host.innerHTML='<p>Photos: '+esc(data.total)+' · Appearance indexed: '+esc(data.appearance_indexed)+' · Pretrained indexed: '+esc(data.semantic_indexed)+' · OCR: '+esc(data.ocr_indexed)+'</p>'+
+        '<p class="muted">Local model: '+esc(data.model.status)+(data.model.provider?' · '+esc(data.model.provider):"")+' · OCR engine: '+(data.ocr_available?"Available":"Unavailable")+'</p>'+
+        (data.job?'<p>Last rebuild: '+esc(data.job.status)+(data.job.error?' · '+esc(data.job.error):"")+'</p>':"")+(data.over_limit?'<p class="muted">Index limit exceeded.</p>':"");
+      const rebuild=body.querySelector('[data-reseller-action="photo-index-rebuild"]');
+      if(rebuild)rebuild.disabled=data.over_limit||["queued","running"].includes(data.job?.status);
+      body.querySelector("#photo-index-ocr").disabled=!data.ocr_available;
+    }catch(err){if(pendingAction===operation&&context===ctx)host.textContent="Index unavailable: "+err.message;}
+    finally{if(pendingAction===operation){pendingAction=null;dialogBusy(false);}}
   }
   function renderPhotoBatch(node,ctx,data){
     const choices=ctx.subjects.items.map(i=>[i.id,i.title+(i.sku?" · "+i.sku:"")]);
@@ -296,13 +315,13 @@ globalThis.ResellerTools = (() => {
     if(!host)return;
     const ocr=photo.ocr||{},suggestion=result.suggestion;
     const quality=photo.quality||{};
-    host.innerHTML='<section class="photo-analysis-result"><h4>Photo analysis</h4><p class="muted">'+esc(photo.label||"Photo")+' · '+esc(result.method)+' · '+esc(result.indexed_photos)+' other photos indexed</p>'+
+    host.innerHTML='<section class="photo-analysis-result"><h4>Photo analysis</h4><p class="muted">'+esc(photo.label||"Photo")+' · '+esc(result.method.startsWith("resnet18-imagenet-v1:")?"Pretrained ResNet-18":"CPU appearance index")+' · '+esc(result.indexed_photos)+' / '+esc(result.available_photos??result.indexed_photos)+' other photos indexed</p>'+
       '<p>Dark pixels: '+esc(Math.round((quality.dark_fraction||0)*100))+'% · Bright pixels: '+esc(Math.round((quality.bright_fraction||0)*100))+'% · Edge strength: '+esc(quality.edge_strength??"—")+'</p>'+
       '<p>OCR: '+esc(ocr.status||"not run")+(ocr.isbn?.length?' · ISBN '+esc(ocr.isbn.join(", ")):"")+'</p>'+
       (ocr.text?'<details><summary>Recognised text</summary><pre class="photo-ocr-text">'+esc(ocr.text)+'</pre></details>':"")+
       (suggestion?'<p><strong>Suggested category: '+esc(suggestion.category)+'</strong> · '+esc(suggestion.evidence)+'</p>'+btn("Apply suggested category","library-category",suggestion.category):'<p class="muted">No reliable category suggestion.</p>')+
       (result.matches?.length?table(["Similar stock","Category","Appearance score"],result.matches.map(m=>[esc(m.title),esc(m.category),esc((m.score*100).toFixed(1))+"%"])):'<p class="muted">No other indexed stock photos.</p>')+
-      '<p class="muted">Appearance scores measure colour and texture resemblance, not proof of product identity.</p></section>';
+      '<p class="muted">Similarity scores are model-specific visual evidence, not proof of product identity or calibrated probabilities.</p></section>';
   }
   async function libraryAction(action,id,ctx){
     if(ctx?.kind!=="item")return;
@@ -501,6 +520,7 @@ globalThis.ResellerTools = (() => {
     e.preventDefault();
     if(pendingAction)return;
     if(a.startsWith("library-")){await libraryAction(a,id,ctx);return;}
+    if(a.startsWith("photo-index-")){await photoIndexAction(a,ctx);return;}
     const inPlace=["add-comparable","remove-comparable","add-task","remove-task"].includes(a);
     if(inPlace){const owner=button.closest("form");if(owner)dirty.add(owner);}
     else if(dialog.open&&dirty.size&&!window.confirm("Discard unsaved changes?"))return;
