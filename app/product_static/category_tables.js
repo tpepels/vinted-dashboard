@@ -82,6 +82,18 @@ globalThis.CategoryTables = (() => {
       if(typeof flash==="function")flash(verb+"d field on "+data.updated_items+" stock item(s).");
     } catch(error){if(typeof flash==="function")flash(error.message,true);}
   }
+  function setFilterValue(id,value) {
+    const field = byId(id);
+    if (!field) return;
+    if (["listing-sort","favourite-sort"].includes(id) && typeof value === "string" &&
+        /^column:[^:]+:(asc|desc)$/.test(value) && !Array.from(field.options).some(option => option.value === value)) {
+      const option = node("option","Saved column sort");
+      option.value = value;
+      option.dataset.columnSort = "";
+      field.append(option);
+    }
+    field.value = value;
+  }
   function currentCategory(runtime) { return runtime.select.value; }
   function currentLayout(runtime) {
     const category = currentCategory(runtime);
@@ -113,7 +125,7 @@ globalThis.CategoryTables = (() => {
       const saved = object(prefs.views)[prefs.activeView];
       if (saved && saved.category === select.value) {
         for (const [id,value] of Object.entries(object(saved.filters))) {
-          if (config[kind].filters.includes(id) && byId(id)) byId(id).value=value;
+          if (config[kind].filters.includes(id)) setFilterValue(id,value);
         }
       }
       select.onchange = () => {
@@ -277,7 +289,7 @@ globalThis.CategoryTables = (() => {
       runtime.preferences.category = runtime.select.value;
       runtime.preferences.activeView = select.value;
       for (const [id,value] of Object.entries(object(saved.filters))) {
-        if (config[runtime.kind].filters.includes(id) && byId(id)) byId(id).value=value;
+        if (config[runtime.kind].filters.includes(id)) setFilterValue(id,value);
       }
       setLayout(runtime, {...object(saved.layout), widths:object(saved.widths)});
       runtime.rerender();
@@ -454,6 +466,10 @@ globalThis.CategoryTables = (() => {
           const key=d.key.slice(5);
           td=node("td");
           const value=valueOf(rows[i],key);
+          if (key.endsWith("_cents") && computed.has(key)) {
+            const raw = rows[i].reseller_fields?.[key];
+            td.dataset.sortValue = raw == null || !Number.isFinite(Number(raw)) ? "" : String(raw);
+          }
           if(kind==="inventory" && callbacks.edit && !computed.has(key))editableCell(td,rows[i],key,value);
           else td.textContent=value===""?"—":String(value);
         }
