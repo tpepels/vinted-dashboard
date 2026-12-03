@@ -73,7 +73,13 @@ def embedding(image):
         session,input_name,output_name,version=_load(str(path),stat.st_mtime_ns,stat.st_size,
                                                      os.getenv("PHOTO_EMBEDDING_DEVICE","auto"))
         tensor=preprocess(image)
-        result=session.run([output_name],{input_name:tensor})[0]
+        try:
+            result=session.run([output_name],{input_name:tensor})[0]
+        except Exception:
+            if session.get_providers()[0]=="CPUExecutionProvider":
+                raise
+            session,input_name,output_name,version=_load(str(path),stat.st_mtime_ns,stat.st_size,"cpu")
+            result=session.run([output_name],{input_name:tensor})[0]
         if result.shape!=(1,512):
             raise ValueError("Expected 512 ResNet-18 features")
         values=result[0].tolist()
