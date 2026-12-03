@@ -229,3 +229,34 @@ def test_real_local_onnx_inference_and_explicit_fallback(tmp_path,monkeypatch):
     # A failed neural model must not disable the CPU image descriptor.
     data=library.analyze(library.jpeg(image))
     assert len(data["embedding"])==104 and data["semantic"]["status"]=="unavailable"
+
+
+def test_background_photo_index_uses_workspace_queue(monkeypatch):
+    from app import photo_index, worker
+    from app.product_models import BackgroundJob
+    from uuid import UUID
+    monkeypatch.setattr("app.product_api.rate_limiter.check",lambda *a,**k:None)
+    monkeypatch.setattr("app.photo_embeddings.model_info",lambda:{"status":"not_configured"})
+    monkeypatch.setattr("app.photo_index.shutil.which",lambda _: "/usr/bin/tesseract")
+    monkeypatch.setattr(library,"read_text",lambda blob:{"status":"complete","text":"book","isbn":["9780306406157"]})
+    owner,h=setup_client("photo-index-owner@example.test")
+    other,oh=setup_client("photo-index-other@example.test")
+    item=stock(owner,h,"index-stock")
+    foreign=stock(other,oh,"index-foreign")
+    assert owner.post(path(item),headers=h,files=files(picture())).status_code==200
+    assert other.post(path(foreign),headers=oh,files=files(picture())).status_code==200
+    before=owner.get(BASE+"/photo-index").json()
+    assert before["total"]==1 and before["ocr_indexed"]==0
+    job=owner.post(BASE+"/photo-index/rebuild",headers=h,json={"include_ocr":True}).json()
+    again=owner.post(BASE+"/photo-index/rebuild",headers=h,json={"include_ocr":True}).json()
+    assert job["job_id"]==again["job_id"] and job["status"]=="queued"
+    assert other.get(BASE+"/photo-index").json()["job"] is None
+    with db.session_scope() as session:
+        queued=session.get(BackgroundJob,UUID(job["job_id"]))
+        ws=str(queued.workspace_id)
+    result=worker.handle({"job_type":"photo_reindex","workspace_id":ws,"payload":{"ocr":True}})
+    assert result["updated"]==1
+    assert owner.get(BASE+"/photo-index").json()["ocr_indexed"]==1
+    assert other.get(BASE+"/photo-index").json()["ocr_indexed"]==0
+    assert owner.get(path(item)).json()["photos"][0]["ocr"]["isbn"]==["9780306406157"]
+    assert photo_index.rebuild(UUID(ws),include_ocr=True)["updated"]==0
