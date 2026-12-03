@@ -61,7 +61,7 @@ def photo_summary(row):
             "width": data.get("width"), "height": data.get("height"),
             "sha256": data.get("sha256"), "capture_time_local": data.get("capture_time_local"),
             "quality": data.get("quality"), "embedding_version": data.get("embedding_version"),
-            "ocr": data.get("ocr"),
+            "ocr": data.get("ocr"), "barcode_isbn": data.get("barcode_isbn",[]),
             "semantic_status": (data.get("semantic") or {}).get("status","not_configured"),
             "semantic_version": (data.get("semantic") or {}).get("version"),
             "url": f"/api/app/reseller/photos/{row.id}?v={data.get('sha256','')}"}
@@ -323,8 +323,9 @@ def similar_photos(item_id:uuid.UUID,photo_id:uuid.UUID,context:RequestContext=D
             use_semantic=False
             ranked,indexed=rank(False)
         method=version if use_semantic else library.EMBEDDING_VERSION
+        evidence={"isbn": sorted(set(data.get("barcode_isbn") or []) | set((data.get("ocr") or {}).get("isbn") or []))}
         return {"method":method,"indexed_photos":indexed,"available_photos":len(rows),
-                "matches":ranked,"suggestion":library.suggest_category(data.get("ocr") or {},ranked,method)}
+                "matches":ranked,"suggestion":library.suggest_category(evidence,ranked,method)}
 
 
 def export_listing_photos(session, ws, item_id):
