@@ -1215,8 +1215,9 @@ def cancel_publication_plan(item_id:uuid.UUID,payload:PublicationCancel,context:
 
 
 @router.get("/cross-list/priorities")
-def cross_priorities(channel: str="vestiaire", currency: Currency="EUR", fee_bps: Percent=0,
-                     fixed_cents: Money=0, minimum_profit_cents: Money=0,
+def cross_priorities(channel: str="vestiaire", currency: Currency="EUR", fee_bps: Annotated[int, Field(ge=0,le=9900)]=0,
+                     fixed_cents: Annotated[int, Field(ge=0,le=100_000_000)]=0,
+                     minimum_profit_cents: Annotated[int, Field(ge=0,le=100_000_000)]=0,
                      context: RequestContext=Depends(require_context)):
     if channel not in cross_listing_priority.DESTINATIONS:
         raise HTTPException(422,"Unsupported destination")
