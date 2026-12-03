@@ -288,13 +288,15 @@ globalThis.ResellerTools = (() => {
     node.querySelector("#photo-batch-preview").innerHTML=groups+'<p class="muted">Assign every group or choose Skip. Individual assignments override the group, so you can split or combine suggested groups.</p>';
     node.querySelector('[type="submit"]').textContent="Import assigned photos";
   }
-  function listingPhotoLibrary(photos,itemId){
+  function listingPhotoLibrary(photos,itemId,category){
     const base=prefix+"/items/"+encodeURIComponent(itemId)+"/listing-photos";
     const cards=photos.map((p,index)=>'<figure class="listing-photo-card"><a href="'+attr(p.url)+'" target="_blank" rel="noreferrer"><img loading="lazy" decoding="async" src="'+attr(p.url)+'" alt="'+attr(p.label||"Listing photo")+'"></a>'+
       '<figcaption><strong>'+esc(index===0?"Cover photo":"Photo "+(index+1))+'</strong><span class="muted">'+esc(p.label||"")+' · '+esc((p.width||"—")+" × "+(p.height||"—"))+'</span>'+
       '<div class="photo-card-actions">'+(index?btn("Earlier","library-earlier",p.id):"")+(index+1<photos.length?btn("Later","library-later",p.id):"")+
       btn("Analyse","library-analyze",p.id)+btn("Delete","library-delete",p.id)+'</div>'+
       (p.ocr?'<span class="muted">OCR: '+esc(p.ocr.status)+(p.ocr.isbn?.length?" · ISBN "+esc(p.ocr.isbn.join(", ")):"")+'</span>':"")+'</figcaption></figure>').join("");
+    const isbns=[...new Set(photos.flatMap(p=>[...(p.barcode_isbn||[]),...(p.ocr?.isbn||[])]))];
+    const suggestion=isbns.length&&category!=="book"?'<p><strong>Suggested category: Book</strong> · Valid ISBN evidence: '+esc(isbns.join(", "))+' '+btn("Apply suggested category","library-category","book")+'</p>':"";
     const editor=photos.length?disclosure("Edit photo",form("library-edit",grid(
       select("Photo","photo_id",photos.map((p,index)=>[p.id,(index+1)+". "+(p.label||"Photo")]),photos[0].id)+
       select("Rotation","rotation",[[0,"No rotation"],[90,"90° clockwise"],[180,"180°"],[270,"90° counterclockwise"]],0))+
@@ -306,7 +308,7 @@ globalThis.ResellerTools = (() => {
       '<p class="muted">Upload photos for this stock item. The first is the cover in the exported ZIP. Images are stored locally; edits can be reset.</p>'+
       '<div class="reseller-photo-grid listing-photo-library">'+cards+'</div>'+
       (photos.length?'<div class="actions"><a class="btn" href="'+attr(base+".zip")+'">Download ordered photos (ZIP)</a></div>':"")+
-      editor+'<div id="listing-photo-analysis" role="status"></div>'+
+      suggestion+editor+'<div id="listing-photo-analysis" role="status"></div>'+
       form("library-upload",label("Add listing photos",'<input type="file" name="photos" accept="image/*" multiple required>')+
       '<p class="muted">Up to 30 photos per item, 8 MB each. Identical images are skipped.</p>'+actions(submit("Upload photos"))),Boolean(photos.length));
   }
@@ -320,7 +322,7 @@ globalThis.ResellerTools = (() => {
       '<p>OCR: '+esc(ocr.status||"not run")+(ocr.isbn?.length?' · ISBN '+esc(ocr.isbn.join(", ")):"")+'</p>'+
       (ocr.text?'<details><summary>Recognised text</summary><pre class="photo-ocr-text">'+esc(ocr.text)+'</pre></details>':"")+
       (suggestion?'<p><strong>Suggested category: '+esc(suggestion.category)+'</strong> · '+esc(suggestion.evidence)+'</p>'+btn("Apply suggested category","library-category",suggestion.category):'<p class="muted">No reliable category suggestion.</p>')+
-      (result.matches?.length?table(["Similar stock","Category","Appearance score"],result.matches.map(m=>[esc(m.title),esc(m.category),esc((m.score*100).toFixed(1))+"%"])):'<p class="muted">No other indexed stock photos.</p>')+
+      (result.matches?.length?table(["Similar stock","Category","Visual similarity"],result.matches.map(m=>[esc(m.title),esc(m.category),esc((m.score*100).toFixed(1))+"%"])):'<p class="muted">No other indexed stock photos.</p>')+
       '<p class="muted">Similarity scores are model-specific visual evidence, not proof of product identity or calibrated probabilities.</p></section>';
   }
   async function libraryAction(action,id,ctx){
@@ -374,7 +376,7 @@ globalThis.ResellerTools = (() => {
       +disclosure("Repair checklist",'<div id="repair-tasks">'+(r.tasks||[]).map(taskRow).join("")+'</div>'+actions(btn("Add repair","add-task")),Boolean((r.tasks||[]).length))
       +disclosure("Target price & repair budget",grid(cashInput("Target selling price","target_price_cents",r.target_price_cents??i.attributes?.default_price_cents)+cashInput("Planned repair budget","planned_cost_cents",r.planned_cost_cents)))+actions(submit("Save restoration"))):"";
     const photos=i.category==="bag"?disclosure("Defect photos ("+data.photos.length+")",restorationPhotoGroups(data.photos,r.tasks||[])+form("photo",label("Add defect photo",'<input type="file" name="photo" accept="image/*" required>')+grid(select("Phase","phase",[["before","Before"],["during","During"],["after","After"]],"before")+field("Caption","label","", "text",'maxlength="200"')+select("Repair task","task_id",[["","General"],...(r.tasks||[]).filter(t=>t.id).map(t=>[t.id,t.defect])],""))+actions(submit("Upload photo"))),Boolean(data.photos.length)):"";
-    show(t,'<p class="muted">'+esc(i.sku+" · "+i.category+" · Qty "+i.quantity)+'</p>'+summary([["Acquisition / unit",showMoney(i.cost_cents,c)],["Additional cost / unit",showMoney(data.extra_unit_cents,c)],["Working minutes / unit",data.minutes_per_unit??"—"]])+listingPhotoLibrary(data.listing_photos||[],id)+restoration+photos+disclosure("Expenses and time ("+data.expenses.length+")",actions(btn("Record expense","expense-item",id,true))+expenseTable(data.expenses,c),i.category!=="bag"),{kind:"item",id,data});
+    show(t,'<p class="muted">'+esc(i.sku+" · "+i.category+" · Qty "+i.quantity)+'</p>'+summary([["Acquisition / unit",showMoney(i.cost_cents,c)],["Additional cost / unit",showMoney(data.extra_unit_cents,c)],["Working minutes / unit",data.minutes_per_unit??"—"]])+listingPhotoLibrary(data.listing_photos||[],id,i.category)+restoration+photos+disclosure("Expenses and time ("+data.expenses.length+")",actions(btn("Record expense","expense-item",id,true))+expenseTable(data.expenses,c),i.category!=="bag"),{kind:"item",id,data});
     if (preserveDrafts!==null) {
       dirty.clear();
       for (const draft of preserveDrafts) {
