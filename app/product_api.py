@@ -24,7 +24,7 @@ from pydantic import BaseModel, Field, StrictInt
 from sqlalchemy import and_, func, select, update
 from sqlalchemy.orm import aliased, defer
 
-from app import billing, db, jobs, listing_assistant, models, stock_intake, store_stock_audit
+from app import billing, db, jobs, listing_assistant, models, stock_intake, store_stock_audit, learning_data
 from app.category_fields import edit_attribute, public_table_attributes
 from app.stock_relations import record_physical_quantity, confirm_physical_relation, is_physical, is_provisional
 from app.diagnostics import build_bundle, recent_logs, redact_text
@@ -4978,6 +4978,45 @@ def vinted_behavior_analytics(
             now=now,
             window_start_override=since,
         )
+
+
+def _learning_window(days: int, horizon: int, as_of: datetime | None):
+    now = datetime.now(timezone.utc)
+    if not 30 <= days <= 730 or horizon not in learning_data.HORIZONS:
+        raise HTTPException(422, "Choose 30–730 history days and a 7, 30 or 90 day horizon")
+    end = as_of or now
+    if end.tzinfo is None or end > now:
+        raise HTTPException(422, "Use a timezone-aware cutoff no later than now")
+    return end - timedelta(days=days), end
+
+
+@router.get("/api/app/learning/report")
+def learning_report(days: int = 365, horizon: int = 30, as_of: datetime | None = None,
+                    context: RequestContext = Depends(require_context)):
+    since, end = _learning_window(days, horizon, as_of)
+    try:
+        with db.session_scope() as session:
+            events = learning_data.read_events(session, context.workspace.id, since, end)
+        return learning_data.build_dataset(events, since, end, horizon)["manifest"]
+    except learning_data.LearningDataLimit as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.get("/api/app/learning/export")
+def learning_export(days: int = 365, horizon: int = 30, as_of: datetime | None = None,
+                    context: RequestContext = Depends(require_context)):
+    since, end = _learning_window(days, horizon, as_of)
+    try:
+        with db.session_scope() as session:
+            events = learning_data.read_events(session, context.workspace.id, since, end)
+        data = learning_data.build_dataset(events, since, end, horizon)
+        data["events"] = events
+        return Response(content=json.dumps(data, ensure_ascii=False, sort_keys=True),
+                        media_type="application/json",
+                        headers={"Content-Disposition": 'attachment; filename="learning-dataset-v1.json"',
+                                 "Cache-Control": "no-store"})
+    except learning_data.LearningDataLimit as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @router.get("/api/app/listings/{listing_id}/history")
