@@ -5,13 +5,15 @@ local, bounded and normalized; no remote fetching or external inference.
 """
 from __future__ import annotations
 
+import base64
 import io
+import json
 import uuid
 import zipfile
 from datetime import datetime, timezone
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from pydantic import BaseModel, Field, StrictInt, model_validator
 from sqlalchemy import select, update
 from PIL import Image, UnidentifiedImageError
@@ -76,14 +78,9 @@ def listing_photos(item_id: uuid.UUID, context: RequestContext = Depends(require
         return {"photos": list_photo_summaries(session, context.workspace.id, item_id)}
 
 
-@router.post("/items/{item_id}/listing-photos")
-async def upload_listing_photos(item_id: uuid.UUID, photos: Annotated[list[UploadFile], File()],
-                                context: RequestContext = Depends(require_write_context)):
+async def _prepare_uploads(photos):
     if not 1 <= len(photos) <= library.MAX_PHOTOS:
         raise HTTPException(422, "Select 1–30 photos")
-    ws = context.workspace.id
-    with db.session_scope() as session:
-        _item(session, ws, item_id)
     prepared = []
     total = 0
     for upload in photos:
@@ -99,24 +96,97 @@ async def upload_listing_photos(item_id: uuid.UUID, photos: Annotated[list[Uploa
         # The filename is only a display label; never a filesystem path.
         name = (upload.filename or "Photo").replace("\\","/").rsplit("/",1)[-1][:200]
         prepared.append((image, data, name))
+    return prepared
+
+
+def _store_prepared(session, ws, item_id, prepared):
+    existing = _photos(session, ws, item_id)
+    seen = {row.analysis.get("sha256") for row in existing if row.analysis}
+    unique = []
+    for image, data, name in prepared:
+        if data["sha256"] not in seen:
+            unique.append((image, data, name))
+            seen.add(data["sha256"])
+    if len(existing) + len(unique) > library.MAX_PHOTOS:
+        raise HTTPException(422, "Maximum 30 listing photos per item")
+    position = max((row.position for row in existing), default=-1) + 1
+    for offset, (image, data, name) in enumerate(unique):
+        session.add(Photo(workspace_id=ws, item_id=item_id, phase="listing",
+                          image=image, label=name, position=position+offset, analysis=data))
+    session.flush()
+    return len(unique), len(prepared)-len(unique)
+
+
+@router.post("/items/{item_id}/listing-photos")
+async def upload_listing_photos(item_id: uuid.UUID, photos: Annotated[list[UploadFile], File()],
+                                context: RequestContext = Depends(require_write_context)):
+    ws = context.workspace.id
+    with db.session_scope() as session:
+        _item(session, ws, item_id)
+    prepared = await _prepare_uploads(photos)
     with db.session_scope() as session:
         _lock(session, ws)
-        existing = _photos(session, ws, item_id)
-        seen = {row.analysis.get("sha256") for row in existing if row.analysis}
-        unique = []
-        for image, data, name in prepared:
-            if data["sha256"] not in seen:
-                unique.append((image, data, name))
-                seen.add(data["sha256"])
-        if len(existing) + len(unique) > library.MAX_PHOTOS:
-            raise HTTPException(422, "Maximum 30 listing photos per item")
-        position = max((row.position for row in existing), default=-1) + 1
-        for offset, (image, data, name) in enumerate(unique):
-            session.add(Photo(workspace_id=ws, item_id=item_id, phase="listing",
-                              image=image, label=name, position=position+offset, analysis=data))
-        session.flush()
+        added, duplicates = _store_prepared(session, ws, item_id, prepared)
         return {"photos": list_photo_summaries(session, ws, item_id),
-                "added": len(unique), "duplicates": len(prepared)-len(unique)}
+                "added": added, "duplicates": duplicates}
+
+
+def _batch_digest(prepared):
+    return library.digest(json.dumps([(data["sha256"],name) for _,data,name in prepared],
+                                     ensure_ascii=False,separators=(",",":")).encode())
+
+
+@router.post("/photo-import/preview")
+async def preview_import(photos: Annotated[list[UploadFile], File()],
+                         context: RequestContext = Depends(require_write_context)):
+    prepared=await _prepare_uploads(photos)
+    groups=library.group_photos([data for _,data,_ in prepared])
+    files=[]
+    for index,(image,data,name) in enumerate(prepared):
+        with Image.open(io.BytesIO(image)) as thumb:
+            thumb.thumbnail((120,120))
+            preview=base64.b64encode(library.jpeg(thumb)).decode()
+        files.append({"index":index,"label":name,"capture_time_local":data.get("capture_time_local"),
+                      "thumbnail":"data:image/jpeg;base64,"+preview})
+    return {"digest":_batch_digest(prepared),"groups":groups,"files":files}
+
+
+class BatchAssignment(BaseModel):
+    digest: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    items: Annotated[list[uuid.UUID | None], Field(min_length=1,max_length=library.MAX_PHOTOS)]
+
+
+@router.post("/photo-import/apply")
+async def apply_import(photos: Annotated[list[UploadFile], File()],
+                       assignment: Annotated[str, Form(max_length=10000)],
+                       context: RequestContext = Depends(require_write_context)):
+    try:
+        payload=BatchAssignment.model_validate_json(assignment)
+    except ValueError as exc:
+        raise HTTPException(422,"Invalid photo assignments") from exc
+    prepared=await _prepare_uploads(photos)
+    if payload.digest!=_batch_digest(prepared) or len(payload.items)!=len(prepared):
+        raise HTTPException(409,"The selected files changed. Preview the batch again.")
+    if not any(payload.items):
+        raise HTTPException(422,"Assign at least one photo to stock")
+    groups={}
+    for identifier,photo in zip(payload.items,prepared):
+        if identifier is not None:
+            groups.setdefault(identifier,[]).append(photo)
+    ws=context.workspace.id
+    with db.session_scope() as session:
+        _lock(session,ws)
+        # Verify every assignment before writing. Capacity errors roll back the
+        # whole batch, including previously accepted groups.
+        for item_id in groups:
+            _item(session,ws,item_id)
+        added=duplicates=0
+        for item_id,values in groups.items():
+            n,d=_store_prepared(session,ws,item_id,values)
+            added+=n
+            duplicates+=d
+        return {"added":added,"duplicates":duplicates,"skipped":payload.items.count(None),
+                "items":len(groups)}
 
 
 class PhotoOrder(BaseModel):
