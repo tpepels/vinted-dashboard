@@ -22,6 +22,7 @@ from starlette.concurrency import run_in_threadpool
 from app import db, models, photo_library as library
 from app.auth import RequestContext, require_context, require_write_context
 from app.reseller_models import RestorationPhoto
+from app.reseller_repository import lock_workspace as _lock
 
 router = APIRouter(prefix="/api/app/reseller")
 Photo = RestorationPhoto
@@ -29,11 +30,6 @@ Photo = RestorationPhoto
 
 def _now():
     return datetime.now(timezone.utc)
-
-
-def _lock(session, workspace_id):
-    session.execute(update(models.Workspace).where(models.Workspace.id == workspace_id)
-                    .values(updated_at=models.Workspace.updated_at))
 
 
 def _item(session, ws, item_id):
