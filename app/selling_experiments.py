@@ -29,7 +29,7 @@ def _time(v):return datetime.fromisoformat(v)
 def _rank(seed,value):return sha256((seed+":"+value).encode()).hexdigest()
 
 def point(s):
-    raw=s.raw or {}
+    raw=s.raw if isinstance(s.raw,dict) else {}
     return {"id":s.id,"at":_iso(s.captured_at),"price_cents":s.price_cents,
             "views":s.views,"favourites":s.favourites,"status":s.status,
             "fingerprints":raw.get("content_fingerprints") or {}}
@@ -143,7 +143,7 @@ def confirm(session,ws,row,group_id,listing_ids,now,confirmed):
     selected=[owned[i] for i in listing_ids]
     base=group["items"][0]
     created=_time(data["created_at"])
-    proof=[]
+    proof=[];published={}
     if kind in UNLISTED or (kind=="relist" and treatment):
         for l in selected:
             if not l.first_seen_at or not created<=l.first_seen_at<=now:raise ValueError("Listing must be newly observed after assignment")
@@ -179,10 +179,12 @@ def confirm(session,ws,row,group_id,listing_ids,now,confirmed):
             if not after or (after!=before)!=treatment:
                 raise ValueError("Observed content fingerprint does not match assignment")
         proof.append(observed)
+        start=listing_started_at(l)
+        if start and created<=start<=now:published[str(l.id)]=_iso(start)
         session.add(ListingIntervention(workspace_id=ws,listing_id=l.id,kind="experiment",
                    happened_at=now,note=f"Experiment {row.id}; assignment {group_id}; {group['arm']}",
                    price_cents=observed["price_cents"]))
-    group["confirmation"]={"at":_iso(now),"listing_ids":listing_ids,"observations":proof,
+    group["confirmation"]={"at":_iso(now),"listing_ids":listing_ids,"observations":proof,"publication_at":published,
                            "bundle_composition":"seller_confirmed" if kind=="bundle" and treatment else None}
     row.data={**data,"assignments":groups}
 
@@ -231,17 +233,19 @@ def details(session,ws,row,now):
         engagement={}
         if confirmation:
             for hours in (24,72):
-                target=created+timedelta(hours=hours)
                 for counter in ("views","favourites"):
                     deltas=[]
-                    for ident in ids:
+                    for ident,observed in zip(ids,confirmation["observations"]):
                         seq=points[ident]
-                        before=next((i["baseline"] for i in g["items"] if i["listing_id"]==ident),None)
-                        before=before or (seq[0] if seq else None)
-                        near=[p for p in seq if abs((_time(p["at"])-target).total_seconds())<=6*3600]
+                        pub=confirmation.get("publication_at",{}).get(ident)
+                        anchor=_time(pub) if pub else _time(observed["at"])
+                        target=anchor+timedelta(hours=hours)
+                        near=[p for p in seq if p["status"]=="active" and _time(p["at"])>=anchor
+                              and abs((_time(p["at"])-target).total_seconds())<=6*3600]
                         after=min(near,key=lambda p:abs((_time(p["at"])-target).total_seconds())) if near else None
-                        if not before or not after or before.get(counter) is None or after.get(counter) is None or after[counter]<before[counter]:break
-                        deltas.append(after[counter]-before[counter])
+                        before_value=0 if pub else observed.get(counter)
+                        if not after or before_value is None or after.get(counter) is None or after[counter]<before_value:break
+                        deltas.append(after[counter]-before_value)
                     engagement[f"{counter}_{hours}h"]=sum(deltas) if len(deltas)==len(ids) and ids else None
         rows.append({**g,"outcome":outcome,"outcome_evidence":[reason for _,reason in values],"engagement":engagement,
                      "choices":[{"id":str(l.id),"title":l.title,"external_id":l.external_id} for l in available_listings(session,ws,g)] if not confirmation and data["status"]=="running" else []})

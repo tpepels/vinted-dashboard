@@ -15,7 +15,7 @@ Use local models where practical, honest uncertainty and time-separated evaluati
 | 5 | Purchasing assistant, resale valuation and purchasing budget optimization | CI #3515 passed; real data acceptance pending |
 | 6 | Intelligent listing generation, publication planning and relisting | Implementation in progress; CI and actual-data acceptance outstanding |
 | 7 | Vestiaire workflow and cross-listing recommendations | Integrated; CI and real-data acceptance pending |
-| 8 | Controlled selling experiments, automated retraining and outcome evaluation | Planned |
+| 8 | Controlled selling experiments, automated retraining and outcome evaluation | Integrated; CI and longitudinal acceptance pending |
 
 ## Phase 0 acceptance
 
@@ -249,3 +249,7 @@ automatic edits. Actual-data model coverage and acceptance remain open.
 ## Phase 7 development
 
 Listings → Listing review → Cross-list priorities ranks confirmed physical stock by preparation readiness and estimated profit using user-entered fees and costs. Fashion/category suitability is conservative; actual destination eligibility, fees and demand require seller review. Existing destination references and pending Vestiaire submissions are surfaced. Vestiaire order confirmation reserves shared stock, with separate settlement and cancellation; transitions and submission timestamps persist. Pending submissions appear in Today after seven days or when stock is no longer available. No remote Vestiaire writes or automatic publication. Existing local photo export is retained.
+
+## Phase 8 development
+
+Analytics → Stock & listings → Learning data & model validation exposes selling experiments and the model registry. Experiments freeze a seed, protocol, matched block assignments, baseline observations and outcome deadline. Price, cover, description, retain/relist, timing and book-bundle experiments require user confirmation and fresh synced evidence; bundle composition is explicitly seller-confirmed. Follow-up is calculated from stored observations; unknown outcomes are retained and displayed as bounds, not treated as failures. No changes are sent to marketplaces. Optional scheduled survival-model training persists versioned fitted curves, evaluation reports and digests. The user activates or rolls back validated versions; expired or unaccepted versions suppress predictions. CI, prospective outcome evaluation and production data verification remain outstanding.

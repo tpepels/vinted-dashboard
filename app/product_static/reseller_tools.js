@@ -640,6 +640,59 @@ globalThis.ResellerTools = (() => {
       photo_digest:ctx.data.quality.photo_digest,reviewed:checked(v,"reviewed"),revision:ctx.data.revision},"PUT");
     dirty.delete(node);await publicationDraft(ctx.id);flash("Local publication plan saved.");
   }
+  const experimentKinds=[["price","Price reduction"],["cover","Cover photo"],["description","Description"],["relist","Relist vs retain"],["timing","Morning vs evening"],["bundle","Bundles vs individual books"]];
+  async function experimentsHome(){
+    const t=open("Selling experiments"),data=await api(prefix+"/experiments");
+    show(t,'<p class="muted">Randomized matched stock assignments. Carry out edits manually, sync, then confirm the observed intervention. All assignments remain in the outcome report, including missing observations.</p>'
+      +actions(btn("New experiment","experiment-new","",true)+btn("Model registry","model-registry"))
+      +table(["Experiment","Protocol","Assigned groups","Deadline","Status",""],data.rows.map(r=>[
+        esc(r.title),esc(r.kind),esc(r.assigned),esc(dateOnly(r.deadline)),esc(r.status),btn("Open experiment","experiment-open",r.id)])),{kind:"experiments"});
+  }
+  async function experimentNew(kind="price"){
+    const t=open("New controlled experiment"),data=await api(prefix+"/experiments/candidates?kind="+encodeURIComponent(kind));
+    show(t,form("experiment-new",grid(select("Protocol","kind",experimentKinds,kind)+field("Experiment name","title","","text","required maxlength=150")
+      +select("Outcome horizon","horizon_days",[[7,"7 days"],[30,"30 days"],[90,"90 days"]],30)+field("Publication timezone","timezone",Intl.DateTimeFormat().resolvedOptions().timeZone||"UTC","text","required"))
+      +'<p class="muted">Select comparable confirmed single-copy stock. Choose an even number per category/currency/price band; bundle trials require multiples of four books. Assignment is permanent and randomized within matched blocks.</p>'
+      +table(["Select","Stock","Comparable group","Asking price"],data.rows.map(r=>[
+        '<label class="check"><input type="checkbox" name="item_ids" value="'+attr(r.id)+'" aria-label="'+attr(r.title)+'"></label>',esc(r.title+" · "+r.sku),esc(r.stratum),moneyCell(r.ask_cents,r.currency)]))
+      +checkbox("Confirm random assignment and manual execution","confirm",false)+actions(submit("Create randomized experiment")+btn("Back","experiments-home"))),{kind:"experiment-new",protocol:kind});
+  }
+  async function experimentOpen(id){
+    const t=open("Experiment outcomes"),data=await api(prefix+"/experiments/"+encodeURIComponent(id));
+    const rate=v=>v==null?"—":Math.round(v*1000)/10+"%";
+    show(t,title(data.title)+summary([["Protocol",data.kind],["Status",data.status],["Deadline",dateOnly(data.deadline)]])
+      +'<p class="muted">Sale outcome: all assigned stock represented by the recorded listing(s) observed sold by the assignment deadline. Unknown outcomes remain censored. Bundle composition is seller-confirmed, not independently verified. Engagement is measured around 24/72 hours after exact publication, or from the confirmed observed intervention. No causal claim is made from incomplete follow-up.</p>'
+      +table(["Arm","Assigned","Confirmed","Sold","Known outcomes","Possible sale-rate range","Mean 24h views (n)","Mean 72h views (n)","Mean 24h favourites (n)","Mean 72h favourites (n)"],data.outcomes.map(r=>[
+        esc(r.arm),esc(r.assigned),esc(r.confirmed),esc(r.sold),esc(r.known),esc(rate(r.rate_low)+" – "+rate(r.rate_high)),
+        ...["views_24h","views_72h","favourites_24h","favourites_72h"].map(k=>esc((r.engagement[k].mean??"—")+" ("+r.engagement[k].n+")"))]))
+      +'<p>Possible treatment minus control sale rate: '+esc(rate(data.risk_difference_bounds[0])+" to "+rate(data.risk_difference_bounds[1]))+'. These are missing-outcome bounds, not a confidence interval.</p>'
+      +title("Assigned stock")+data.assignments.map(g=>disclosure(g.items.map(i=>i.title).join(" + ")+" · "+g.arm,
+        '<p>'+esc(data.arms[g.arm==="treatment"?1:0])+' · '+esc(g.outcome===1?"Sold observed":g.outcome===0?"Not all sold":"Outcome unknown")+'</p>'
+        +(data.kind==="price"?'<p>Assigned price: '+esc(showMoney(g.arm==="treatment"?Math.round(g.items[0].baseline.price_cents*.9):g.items[0].baseline.price_cents,g.items[0].currency))+'</p>':"")
+        +(g.confirmation?'<p>Intervention confirmed '+esc(dateOnly(g.confirmation.at))+'</p>':
+          data.status==="running"&&!data.matured?form("experiment-confirm",
+            '<input type="hidden" name="assignment_id" value="'+attr(g.id)+'">'
+            +(g.choices.length?g.choices.map(l=>'<label class="check"><input type="checkbox" name="listing_ids" value="'+attr(l.id)+'"> '+esc(l.title+" · "+l.external_id)+'</label>').join(""):'<p>Sync and link the assigned stock listing first.</p>')
+            +checkbox("I completed the assigned action manually and verified the listing(s) and stock composition","confirm",false)+actions(submit("Confirm observed action"))):"")
+        +actions(g.items.map(i=>btn("Stock details","item",i.id)).join("")))).join("")
+      +actions(btn("Refresh outcomes","experiment-open",id)+btn("Back","experiments-home")
+        +(data.status==="running"?btn(data.matured?"Finish experiment":"Stop early","experiment-finish",id):"")),{kind:"experiment",id});
+  }
+  async function modelRegistry(){
+    const t=open("Local model registry"),data=await api(prefix+"/learning/models"),p=data.policy||{};
+    show(t,'<p class="muted">Automatic training is opt-in. Activation requires a version with validated horizons and manual confirmation. Activating an older eligible version rolls back the fitted model; expired models suppress forecasts. Enabling registry mode without an active version suppresses on-demand forecasts.</p>'
+      +form("model-policy",grid(select("Training history","days",[[90,"90 days"],[180,"180 days"],[365,"365 days"],[730,"730 days"]],p.days||365)
+      +count("Retrain every (days)","interval_days",p.interval_days||7,30))+checkbox("Enable scheduled local retraining","enabled",p.enabled)
+      +actions(submit("Save schedule")+btn("Train now","model-train")))
+      +'<p>Active version: '+esc(p.active_id||"None")+' · Next scheduled run: '+esc(p.next_at||"Not scheduled")+'</p>'
+      +table(["Fitted version","Training / validation","Gate","Action"],data.versions.map(v=>[
+        esc(dateOnly(v.created_at))+" · "+esc(v.id.slice(0,8)),esc(v.train+" / "+v.validation),
+        esc(v.expired?"Expired":v.eligible?"Validated horizons: "+v.groups.reduce((n,g)=>n+g.validated_horizons.length,0):"Insufficient evidence"),
+        (v.id===p.active_id?"Active":v.eligible&&!v.expired?btn("Activate / roll back","model-activate",v.id):"—")
+        +disclosure("Validation metrics",table(["Cohort","Horizons","Validation"],v.groups.map(g=>[esc(g.channel+" / "+g.landmark),esc(g.validated_horizons.join(", ")||"None"),esc(g.validation)])))]))
+      +title("Training jobs")+table(["Created","Status","Error"],data.jobs.map(j=>[esc(dateOnly(j.created_at)),esc(j.status),esc(j.error||"—")]))
+      +actions(btn("Refresh","model-registry")+btn("Disable active model","model-disable")+btn("Selling experiments","experiments-home")),{kind:"model-registry"});
+  }
   async function crossPriorities(){
     const t=open("Cross-list priorities");
     show(t,form("cross-priorities",grid(select("Destination","channel",["vestiaire","depop","ebay","etsy","shopify","woocommerce","wix","bigcommerce","squarespace"],"vestiaire")
@@ -827,6 +880,13 @@ globalThis.ResellerTools = (() => {
       else if(a==="publication-item")await publicationDraft(id);
       else if(a==="publication-relist")await publicationDraft(id,true);
       else if(a==="publication-timing")await publicationTiming();
+      else if(a==="experiments-home")await experimentsHome();
+      else if(a==="experiment-new")await experimentNew();
+      else if(a==="experiment-open")await experimentOpen(id);
+      else if(a==="experiment-finish"){if(!window.confirm("Finish this experiment without changing marketplace listings?"))return;await post("/experiments/"+id+"/finish",{});await experimentOpen(id);}
+      else if(a==="model-registry")await modelRegistry();
+      else if(a==="model-train"){const v=new FormData(body.querySelector('[data-reseller-form="model-policy"]'));await post("/learning/train",{days:Number(get(v,"days"))});await modelRegistry();}
+      else if(a==="model-activate"||a==="model-disable"){if(!window.confirm(a==="model-disable"?"Disable the active forecasting model?":"Activate this fitted model version?"))return;await post("/learning/activate",{version_id:a==="model-disable"?null:id,confirm:true});await modelRegistry();}
       else if(a==="cross-priorities")await crossPriorities();
       else if(a==="cross-priority-open"){close();await openCrossList(id);}
       else if(a==="publication-copy"){const v=new FormData(button.closest("form"));const value=get(v,"title")+"\n\n"+get(v,"description");try{await navigator.clipboard.writeText(value);}catch{const el=document.createElement("textarea");el.value=value;el.className="clipboard-copy-buffer";dialog.append(el);try{el.select();if(!document.execCommand("copy"))throw Error("Select the draft text manually.");}finally{el.remove();}}flash("Draft copied.");}
@@ -872,7 +932,7 @@ globalThis.ResellerTools = (() => {
     }catch(err){setError(err);}finally{button.disabled=false;}
   });
   document.addEventListener("input",e=>{const node=e.target.closest("[data-reseller-form]");if(node?.dataset.resellerForm==="stock-ageing"){renderAgeing(node);return;}if(node?.dataset.resellerForm==="purchase-plan"){node.querySelector("[data-purchase-plan]")?.replaceChildren();return;}if(node?.dataset.resellerForm==="publication-draft"&&e.target.name!=="reviewed"){node.elements.reviewed.checked=false;}if(node?.dataset.resellerForm==="book-discovery"){node.querySelector("[data-book-discovery-result]")?.replaceChildren();if(context?.kind==="book-discovery")context.data=null;}if(node?.dataset.resellerForm==="bundle"&&!["bundle_title","bundle_description"].includes(e.target.name)){node.querySelector("[data-bundle-result]")?.replaceChildren();if(context?.kind==="bundle")context.quote=null;}if(node&&!["bundle","book-discovery","stock-ageing","purchase-plan","cross-priorities","publication-timing","publication-complete","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);if(node?.dataset.resellerForm==="source"){node.querySelector("[data-purchase-estimate]")?.replaceChildren();scheduleDeal(node);}});
-  document.addEventListener("change",e=>{const node=e.target.closest("[data-reseller-form]");if(node?.dataset.resellerForm==="stock-ageing"){renderAgeing(node);return;}if(node&&!["bundle","book-discovery","stock-ageing","purchase-plan","cross-priorities","publication-timing","publication-complete","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);});
+  document.addEventListener("change",e=>{const node=e.target.closest("[data-reseller-form]");if(node?.dataset.resellerForm==="experiment-new"&&e.target.name==="kind"){experimentNew(e.target.value).catch(err=>flash(err.message,true));return;}if(node?.dataset.resellerForm==="stock-ageing"){renderAgeing(node);return;}if(node&&!["bundle","book-discovery","stock-ageing","purchase-plan","cross-priorities","publication-timing","publication-complete","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);});
   document.addEventListener("submit",async e=>{
     const node=e.target,kind=node.dataset.resellerForm;if(!kind)return;
     e.preventDefault();if(pendingAction)return;const ctx=context;const otherDirty=[...dirty].filter(other=>other!==node);const preserveItemDrafts=ctx?.kind==="item"&&["restoration","photo","library-upload","library-edit"].includes(kind);if(otherDirty.length&&!preserveItemDrafts&&!window.confirm("Saving this form will reload the dialog. Discard the other unsaved changes?"))return;const v=new FormData(node),button=node.querySelector('button[type="submit"]');button.disabled=true;error.textContent="";
@@ -942,6 +1002,9 @@ globalThis.ResellerTools = (() => {
       else if(kind==="publication-complete"){if(dirty.has(body.querySelector('[data-reseller-form="publication-draft"]')))throw Error("Save or discard the edited draft before recording publication");if(!get(v,"listing_id")||!checked(v,"confirm"))throw Error("Select and confirm the synced replacement listing");await post("/publication/items/"+ctx.id+"/complete",{listing_id:get(v,"listing_id"),revision:ctx.data.revision,confirm:true});await publicationPlans();}
       else if(kind==="publication-timing")await loadPublicationTiming(node);
       else if(kind==="cross-priorities")await loadCrossPriorities(node);
+      else if(kind==="experiment-new"){const data=await post("/experiments",{kind:get(v,"kind"),title:get(v,"title"),item_ids:v.getAll("item_ids"),horizon_days:Number(get(v,"horizon_days")),timezone:get(v,"timezone"),confirm:checked(v,"confirm")});dirty.delete(node);await experimentOpen(data.id);}
+      else if(kind==="experiment-confirm"){await post("/experiments/"+ctx.id+"/assignments/"+get(v,"assignment_id")+"/confirm",{listing_ids:v.getAll("listing_ids"),confirm:checked(v,"confirm")});dirty.delete(node);await experimentOpen(ctx.id);}
+      else if(kind==="model-policy"){await post("/learning/policy",{days:Number(get(v,"days")),interval_days:Number(get(v,"interval_days")),enabled:checked(v,"enabled")},"PUT");dirty.delete(node);await modelRegistry();}
       else if(kind==="budget"){await post("/budgets",{month:get(v,"month"),currency:currency(v),amount_cents:cents(v,"amount_cents")});close();await loadFinance();}
       if(!["bundle","book-discovery","stock-ageing","purchase-plan","cross-priorities","publication-timing"].includes(kind))flash("Saved.");
     }catch(err){if(pendingAction===action)setError(err);}finally{if(pendingAction===action){pendingAction=null;dialogBusy(false);}button.disabled=false;}
