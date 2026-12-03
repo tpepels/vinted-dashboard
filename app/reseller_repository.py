@@ -1,10 +1,17 @@
 """Workspace-scoped access to distinct reseller domain tables."""
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
+from app import models
 from app.reseller_models import (
     SourcingAssessment, BrandModelRecord, RestorationRecord, RestorationPhoto,
     ExpenseRecord, SourcingBudget, SaleFinancialReview,
 )
 import uuid
+
+def lock_workspace(session, workspace_id):
+    """Serialize related inventory/reseller writes across worker and web processes."""
+    session.execute(update(models.Workspace).where(models.Workspace.id == workspace_id)
+                    .values(updated_at=models.Workspace.updated_at))
+
 
 MODELS = {
     cls.kind:cls for cls in (SourcingAssessment, BrandModelRecord, RestorationRecord,
