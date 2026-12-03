@@ -224,14 +224,14 @@ globalThis.ResellerTools = (() => {
     const data=await post("/purchase-intelligence/plan",{month:get(v,"month"),currency:currency(v),
       budget_cents:cents(v,"budget_cents",true),unrecorded_cents:cents(v,"unrecorded_cents"),objective:get(v,"objective"),
       allow_manual_prices:checked(v,"allow_manual_prices"),allow_manual_probability:checked(v,"allow_manual_probability")});
-    if(!node.isConnected)return;
+    if(!node.isConnected||JSON.stringify([...new FormData(node)])!==JSON.stringify([...v]))return;
     const c=data.currency,selected=new Set(data.selected_ids);
     host.innerHTML=summary([["Monthly budget",showMoney(data.budget_cents,c)],["Recorded sourcing",showMoney(data.recorded_sourcing_cents,c)],
       ["Unrecorded commitments",showMoney(data.unrecorded_cents,c)],["Available",showMoney(data.available_cents,c)],["Planned investment",showMoney(data.spent_cents,c)],["Remaining",showMoney(data.remaining_cents,c)],["Objective",showMoney(data.objective_cents,c)]])
       +'<p class="muted">The exact bounded optimizer uses all planned costs and picks whole candidates. Recorded spending excludes unrecorded purchases: check commitments before buying. Unknown order dates: '+esc(data.unknown_date_orders)+'; unresolved acquisitions: '+esc(data.unresolved_acquisitions)+'. No purchase is executed.</p>'
-      +table(["Candidate","Investment","Economic profit if sold","90-day probability","Expected realized profit","Decision"],data.candidates.map(r=>[
+      +table(["Candidate","Investment","Economic profit if sold","90-day probability",data.objective==="cash_recovery"?"Expected cash recovery":"Expected realized profit","Decision"],data.candidates.map(r=>[
         esc(r.title)+' '+btn("Open","source",r.id),moneyCell(r.investment_cents,c),moneyCell(r.economic_profit_cents,c),
-        esc(r.probability_90_bps==null?"—":r.probability_90_bps/100+"%"),moneyCell(r.expected_realized_profit_90_cents,c),
+        esc(r.probability_90_bps==null?"—":r.probability_90_bps/100+"%"),moneyCell(data.objective==="cash_recovery"?r.expected_cash_90_cents:r.expected_realized_profit_90_cents,c),
         esc(selected.has(r.id)?"Selected":r.reason?r.reason.replaceAll("_"," "):"Not selected")]));
   }
   async function priceDrops(){
@@ -771,7 +771,7 @@ globalThis.ResellerTools = (() => {
       }
     }catch(err){setError(err);}finally{button.disabled=false;}
   });
-  document.addEventListener("input",e=>{const node=e.target.closest("[data-reseller-form]");if(node?.dataset.resellerForm==="stock-ageing"){renderAgeing(node);return;}if(node?.dataset.resellerForm==="book-discovery"){node.querySelector("[data-book-discovery-result]")?.replaceChildren();if(context?.kind==="book-discovery")context.data=null;}if(node?.dataset.resellerForm==="bundle"&&!["bundle_title","bundle_description"].includes(e.target.name)){node.querySelector("[data-bundle-result]")?.replaceChildren();if(context?.kind==="bundle")context.quote=null;}if(node&&!["bundle","book-discovery","stock-ageing","purchase-plan","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);if(node?.dataset.resellerForm==="source"){node.querySelector("[data-purchase-estimate]")?.replaceChildren();scheduleDeal(node);}});
+  document.addEventListener("input",e=>{const node=e.target.closest("[data-reseller-form]");if(node?.dataset.resellerForm==="stock-ageing"){renderAgeing(node);return;}if(node?.dataset.resellerForm==="purchase-plan"){node.querySelector("[data-purchase-plan]")?.replaceChildren();return;}if(node?.dataset.resellerForm==="book-discovery"){node.querySelector("[data-book-discovery-result]")?.replaceChildren();if(context?.kind==="book-discovery")context.data=null;}if(node?.dataset.resellerForm==="bundle"&&!["bundle_title","bundle_description"].includes(e.target.name)){node.querySelector("[data-bundle-result]")?.replaceChildren();if(context?.kind==="bundle")context.quote=null;}if(node&&!["bundle","book-discovery","stock-ageing","purchase-plan","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);if(node?.dataset.resellerForm==="source"){node.querySelector("[data-purchase-estimate]")?.replaceChildren();scheduleDeal(node);}});
   document.addEventListener("change",e=>{const node=e.target.closest("[data-reseller-form]");if(node?.dataset.resellerForm==="stock-ageing"){renderAgeing(node);return;}if(node&&!["bundle","book-discovery","stock-ageing","purchase-plan","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);});
   document.addEventListener("submit",async e=>{
     const node=e.target,kind=node.dataset.resellerForm;if(!kind)return;

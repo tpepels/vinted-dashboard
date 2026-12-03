@@ -459,17 +459,18 @@ def purchase_plan(payload:PurchasePlanInput,context:RequestContext=Depends(requi
             wanted=set(payload.candidate_ids)
             if not wanted <= {r.id for r in sources}:raise HTTPException(404,"Candidate not found")
             sources=[r for r in sources if r.id in wanted]
-        candidates=[];eligible=[]
+        candidates=[];eligible=[];identities=set()
         history=purchasing.completed_sales(session,ws,now)
         model=_purchase_model(session,ws,now)
-        for row in sources:
+        for row in sorted(sources,key=lambda r:str(r.id)):
             data=_serialize(row)
             deal=dict(data["deal"])
             if data.get("inventory_id") or data["status"] not in {"watch","review"} or deal["currency"]!=payload.currency:
                 continue
-            reason=None
+            reason=None;identity=None
             if row.subject_id:
                 fav=_owned(session,models.VintedFavourite,row.subject_id,ws)
+                identity=("vinted",fav.external_id)
                 if fav.removed_at or str(fav.status or "").casefold() not in {"active","available"}:
                     reason="favourite_unavailable"
                 elif fav.currency!=payload.currency or fav.price_cents is None:
@@ -478,6 +479,9 @@ def purchase_plan(payload:PurchasePlanInput,context:RequestContext=Depends(requi
                     reason="stale_favourite"
                 else:
                     deal["purchase_cents"]=fav.price_cents
+            if identity is None and data.get("url"):
+                url=urlsplit(data["url"]);match=re.search(r"/items/(\d+)",url.path)
+                identity=("vinted",match.group(1)) if match and (url.hostname or "").startswith(("www.vinted.","vinted.")) else ("url",url.netloc.lower(),url.path.rstrip("/"))
             result=_purchase_scenario({**data,"deal":deal},history,model,now.date())
             s=result["scenario"]
             value=s.get("expected_realized_profit_90_cents" if payload.objective=="realized_profit" else "expected_cash_90_cents")
@@ -490,6 +494,9 @@ def purchase_plan(payload:PurchasePlanInput,context:RequestContext=Depends(requi
                 elif value is None:reason="missing_probability"
                 elif value<=0:reason="nonpositive_objective"
                 elif cost is None or cost>remaining:reason="over_budget"
+            if reason is None and identity is not None:
+                if identity in identities:reason="duplicate_candidate"
+                else:identities.add(identity)
             record={"id":str(row.id),"title":data["title"],"reason":reason,**s}
             candidates.append(record)
             if reason is None:eligible.append({"id":str(row.id),"cost_cents":cost,"value_cents":value})

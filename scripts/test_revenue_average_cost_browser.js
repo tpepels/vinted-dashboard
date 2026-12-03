@@ -131,6 +131,18 @@ const bootstrap=String.raw`
     }
     if(url.includes("/api/app/reseller/items/stock-bag/restoration"))return {ok:true};
     if(url.includes("/api/app/reseller/items/stock-bag"))return {item:bag,restoration:{stage:"inspect",tasks:[]},photos:[],listing_photos:photoRows,expenses:[],extra_unit_cents:0,minutes_per_unit:0};
+    if(url.includes("/api/app/reseller/purchase-intelligence/estimate")){
+      const payload=JSON.parse(options.body);window.fixture.purchaseEstimate=payload;
+      const d={count:5,median_cents:9000,low_cents:7000,high_cents:10000,other_condition_count:1},empty={count:0,documented_count:0};
+      return {valuation:{currency:"EUR",own_completed_sales:d,manual_sold:empty,manual_asking:empty,suggested_sale_cents:9000},
+        scenario:{status:"scenario",sale_cents:9000,investment_cents:1000,profit_if_sold_cents:8000,labour_cents:0,economic_profit_cents:8000,roi_pct:800,expected_days:45,profit_per_30_days_cents:5333,probability_90_bps:7500,expected_cash_90_cents:5750,expected_realized_profit_90_cents:6000,price_source:"manual",days_source:"manual",probability_source:"manual"}};
+    }
+    if(url.includes("/api/app/reseller/purchase-intelligence/plan")){
+      window.fixture.purchasePlan=JSON.parse(options.body);
+      return {currency:"EUR",budget_cents:10000,recorded_sourcing_cents:1000,unrecorded_cents:0,available_cents:9000,spent_cents:1000,remaining_cents:8000,objective_cents:6000,objective:"realized_profit",unknown_date_orders:0,unresolved_acquisitions:0,selected_ids:["candidate-1"],candidates:[{id:"candidate-1",title:"Candidate bag",investment_cents:1000,economic_profit_cents:8000,probability_90_bps:7500,expected_realized_profit_90_cents:6000}]};
+    }
+    if(url.includes("/api/app/reseller/purchase-intelligence/price-drops"))return {rows:[{id:"fav-1",source_id:"candidate-1",title:"Candidate bag",currency:"EUR",before_cents:3000,price_cents:1000,drop_bps:6667,max_purchase_cents:3000,within_ceiling:true}]};
+    if(url.endsWith("/api/app/reseller/sourcing/candidate-1"))return {id:"candidate-1",title:"Candidate bag",category:"bag",status:"watch",brand:"Example",model:"Tote",difficulty:"easy",deal:{currency:"EUR",purchase_cents:1000,sale_cents:9000},comparables:[]};
     if(url.includes("/api/app/reseller/sourcing"))return window.fixture.failShortlist?null:{sources:[{id:"candidate-1",title:"Candidate bag",category:"bag",status:"watch",brand:"Example",model:"Tote",difficulty:"easy",deal:{currency:"EUR",purchase_cents:1000,sale_cents:9000},calculation:{profit_cents:7000,max_purchase_cents:3000}}]};
     if(url.includes("/api/app/reseller/catalog"))return {catalog:[{id:"model-1",brand:"Example",model:"Tote",currency:"EUR",max_buy_cents:3000,resale_low_cents:7000,resale_high_cents:10000,observed:{stock:1,sold:0}}],observed:[]};
     if(url.includes("/api/app/reseller/finance"))return window.fixture.failFinance?null:{totals:[{currency:"EUR",orders:2,complete:1,revenue_cents:10000,profit_cents:7000,net_after_overhead_cents:6500,profit_per_item_cents:7000}],capital:[{currency:"EUR",known_cents:1000,estimated_cents:0,unknown_items:0}],groups:{category:[{label:"Bags",currency:"EUR",orders:2,complete:1,profit_cents:7000}]},months:[],sales:[],expenses:[],cash:[],unknown_date_orders:0};
@@ -438,6 +450,22 @@ const browserTest=String.raw`
     result.favouriteFailurePreserved=!!q("#favourites-table tbody tr");window.fixture.failFavourites=false;flash("");
     await tab("sourcing","shortlist");measure("shortlist");
     result.shortlistLoaded=q("#sourcing-shortlist-content").textContent.includes("Candidate bag");
+    click('#sourcing-shortlist-content [data-reseller-action="source"]');await sleep(180);
+    const purchaseForm=q('[data-reseller-form="source"]');
+    purchaseForm.elements.sale_probability_90.value="75";
+    purchaseForm.elements.expected_days.value="45";
+    click('[data-reseller-action="purchase-estimate"]');await sleep(180);
+    result.purchaseEstimate=window.fixture.purchaseEstimate.sale_probability_90_bps===7500&&purchaseForm.textContent.includes("Completed local single-item orders")&&purchaseForm.textContent.includes("90-day cash recovery");
+    click('[data-reseller-action="purchase-apply-price"]');await sleep(30);
+    result.purchaseApply=purchaseForm.elements.sale_cents.value==="90.00"&&!purchaseForm.querySelector('[data-reseller-action="purchase-apply-price"]');
+    click('[data-reseller-action="close"]');await sleep(60);
+    click('[data-reseller-action="purchase-plan"]');await sleep(80);
+    const plan=q('[data-reseller-form="purchase-plan"]');plan.elements.budget_cents.value="100";plan.elements.allow_manual_prices.checked=true;plan.requestSubmit();await sleep(180);
+    result.purchasePlan=window.fixture.purchasePlan.budget_cents===10000&&plan.textContent.includes("Selected")&&plan.textContent.includes("Recorded sourcing");
+    click('[data-reseller-action="close"]');await sleep(60);
+    click('[data-reseller-action="purchase-drops"]');await sleep(180);
+    result.purchaseDrops=q("#reseller-dialog-body").textContent.includes("Within ceiling");
+    click('[data-reseller-action="close"]');await sleep(60);
     window.fixture.failShortlist=true;await tab("sourcing","models");measure("models");await tab("sourcing","shortlist");await sleep(80);
     result.shortlistFailurePreserved=q("#sourcing-shortlist-content").textContent.includes("Candidate bag");
     window.fixture.failShortlist=false;flash("");
@@ -643,7 +671,7 @@ try {
       && result.monthlyOrdersYtd.includes("20"),
     "Monthly table must follow period and cumulative order totals");
   assert(result.salesRevenue.includes("37"),"Sales lifetime metrics must remain unchanged");
-  for(const key of ["todayIsolation","inventoryActions","restorationSections","photoDraftPreserved","stockMatchingNested","favouriteMenus","favouriteSort","favouriteToolbarSort","favouriteFailurePreserved","shortlistLoaded","shortlistFailurePreserved","listingInitial","listingStatsVisible","listingHeaderSort","listingToolbarSort","duplicateScope","zeroFavourites","emptyListings","bundleSearch","financePriority","marketplaceCards","settingsDraft","settingsTabAccessibility","concurrentNotices","noticeDismiss","dialogLocked","photoFilePreserved","cancelPreservesDraft","reconciliationIsolated","auditStops","auditResumes","cameraCancelled","largeInventory","approxDateSort","currencySort","rawCurrency","financeFailureLabel","financeRecovery","settingsSerialized","diagnosticsStops","diagnosticsResumes","healthConsistent","noticeDedup","noticeBound","listingThumbnails","thumbnailFallback","learningCoverage","learningHorizon","learningFailure","learningRecovery","learningReset","photoLibrary","photoOrder","photoEdit","photoAnalysis","photoUpload","photoLibraryFits","photoIndex","photoIndexQueued","photoBatchPreview","photoBatchApplied","bookDiscovery","bookDiscoveryFits","bookReview","bookQuoteInvalidated","bookRecalculated","bookReviewBack","ageingHoldings","ageingForecast","ageingValidation"]){
+  for(const key of ["todayIsolation","inventoryActions","restorationSections","photoDraftPreserved","stockMatchingNested","favouriteMenus","favouriteSort","favouriteToolbarSort","favouriteFailurePreserved","shortlistLoaded","shortlistFailurePreserved","listingInitial","listingStatsVisible","listingHeaderSort","listingToolbarSort","duplicateScope","zeroFavourites","emptyListings","bundleSearch","financePriority","marketplaceCards","settingsDraft","settingsTabAccessibility","concurrentNotices","noticeDismiss","dialogLocked","photoFilePreserved","cancelPreservesDraft","reconciliationIsolated","auditStops","auditResumes","cameraCancelled","largeInventory","approxDateSort","currencySort","rawCurrency","financeFailureLabel","financeRecovery","settingsSerialized","diagnosticsStops","diagnosticsResumes","healthConsistent","noticeDedup","noticeBound","listingThumbnails","thumbnailFallback","learningCoverage","learningHorizon","learningFailure","learningRecovery","learningReset","photoLibrary","photoOrder","photoEdit","photoAnalysis","photoUpload","photoLibraryFits","photoIndex","photoIndexQueued","photoBatchPreview","photoBatchApplied","bookDiscovery","bookDiscoveryFits","bookReview","bookQuoteInvalidated","bookRecalculated","bookReviewBack","ageingHoldings","ageingForecast","ageingValidation","purchaseEstimate","purchaseApply","purchasePlan","purchaseDrops"]){
     assert.equal(result[key],true,width+"px "+key+": "+JSON.stringify(result));
   }
   for(const [name,metrics] of Object.entries(result.pages)){
