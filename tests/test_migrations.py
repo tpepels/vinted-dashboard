@@ -140,3 +140,52 @@ def test_retired_marketplace_purge_preserves_shared_stock_and_orders(tmp_path, m
             assert "biblio_auto_sync" not in session.get(models.Workspace, ws).settings
     finally:
         engine.dispose()
+
+
+def test_learning_journal_migration_preserves_existing_latest_revision(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    from sqlalchemy import select
+    from sqlalchemy.orm import Session
+    from app.learning_models import LearningObservation
+    from app.reseller_models import ExpenseRecord, SaleFinancialReview
+
+    url = f"sqlite:///{tmp_path / 'learning.sqlite3'}"
+    config = _alembic_config(monkeypatch, url)
+    command.upgrade(config, "d1a7c43e892b")
+    engine = create_engine(url)
+    try:
+        now = datetime.now(timezone.utc)
+        with Session(engine) as session:
+            workspace = models.Workspace(name="Learning seed", slug="learning-seed")
+            session.add(workspace)
+            session.flush()
+            item = models.InventoryItem(workspace_id=workspace.id,sku="seed",title="seed")
+            session.add(item)
+            session.flush()
+            sale = models.Sale(workspace_id=workspace.id,inventory_item_id=item.id,channel="vinted",
+                direction="sell",external_order_id="seed-sale",status="completed",is_closed=True,
+                total_cents=5000,currency="EUR",occurred_at=now)
+            session.add(sale)
+            session.flush()
+            session.add_all([
+                ExpenseRecord(workspace_id=workspace.id,item_id=item.id,scope="item",category="restoration",
+                    amount_cents=1000,currency="EUR",units=1,minutes=30,incurred_on=now.date(),note="private"),
+                SaleFinancialReview(workspace_id=workspace.id,sale_id=sale.id,complete=True,
+                    revenue_cents=5000,settlement_date=now.date()),
+            ])
+            session.commit()
+            ws = workspace.id
+            item_id = str(item.id)
+        command.upgrade(config,"head")
+        with Session(engine) as session:
+            history = {r.source_kind:r.payload for r in session.scalars(
+                select(LearningObservation).where(LearningObservation.workspace_id==ws))}
+            assert set(history)=={"order_observation","expense_observation","financial_review_observation"}
+            assert all(p["origin"]=="legacy_latest" for p in history.values())
+            assert history["order_observation"]["group_id"]==item_id
+            assert history["order_observation"]["counts_as_sold"] is True
+            assert history["expense_observation"]["amount_cents"]==1000
+            assert "note" not in history["expense_observation"]
+            assert history["financial_review_observation"]["revenue_cents"]==5000
+    finally:
+        engine.dispose()
