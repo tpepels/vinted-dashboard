@@ -101,6 +101,7 @@ def analyze(blob, captured_at=None, *, include_semantic=True):
                 "capture_time_local": captured_at, "embedding_version": EMBEDDING_VERSION,
                 "embedding": appearance_embedding(image),
                 "semantic": photo_embeddings.embedding(image) if include_semantic else {"status":"not_requested"},
+                "barcode_isbn": isbn_barcodes(image),
                 "quality": {"dark_fraction": round(dark,3), "bright_fraction": round(bright,3),
                             "edge_strength": round(sum(edges)/len(edges),2)}}
 
@@ -131,11 +132,22 @@ def valid_isbn(value):
     return None
 
 
+def isbn_barcodes(image):
+    try:
+        import zxingcpp
+        return sorted({isbn for hit in zxingcpp.read_barcodes(image)
+                       if (isbn := valid_isbn(hit.text))})
+    except (ImportError, ValueError, RuntimeError):
+        return []
+
+
 def read_text(blob):
     """Actual local OCR with bounded runtime. Missing engine is explicit."""
+    with Image.open(io.BytesIO(blob)) as image:
+        codes=isbn_barcodes(image)
     executable = shutil.which("tesseract")
     if not executable:
-        return {"status":"unavailable","text":"","isbn":[]}
+        return {"status":"unavailable","text":"","isbn":codes}
     try:
         # Never pass user filenames/paths/arguments to the subprocess.
         languages = subprocess.run([executable,"--list-langs"],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=5,check=False)
@@ -145,20 +157,12 @@ def read_text(blob):
                                 stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
                                 timeout=20,check=False)
         if result.returncode:
-            return {"status":"failed","text":"","isbn":[]}
+            return {"status":"failed","text":"","isbn":codes}
     except (OSError, subprocess.TimeoutExpired):
-        return {"status":"failed","text":"","isbn":[]}
+        return {"status":"failed","text":"","isbn":codes}
     text = result.stdout.decode("utf-8",errors="replace")[:8000]
     matches = re.findall(r"(?<!\d)(?:97[89][ -]?)?\d(?:[ -]?\d){8}[ -]?[\dXx](?!\d)",text)
-    codes = sorted({isbn for match in matches if (isbn := valid_isbn(match))})
-    # Barcode evidence is useful even for covers with very little readable text.
-    try:
-        import zxingcpp
-        with Image.open(io.BytesIO(blob)) as image:
-            codes = sorted(set(codes) | {isbn for hit in zxingcpp.read_barcodes(image)
-                                       if (isbn := valid_isbn(hit.text))})
-    except (ImportError, ValueError, RuntimeError):
-        pass
+    codes = sorted(set(codes) | {isbn for match in matches if (isbn := valid_isbn(match))})
     return {"status":"complete","text":text,"isbn":codes}
 
 
