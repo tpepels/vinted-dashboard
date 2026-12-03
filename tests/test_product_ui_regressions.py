@@ -286,7 +286,9 @@ def test_barcode_camera_has_native_detection_and_server_fallback():
     assert "captureBarcodeFrame()" in APP_JS
     assert "state.barcodeMisses < 3" in APP_JS
     assert "state.barcodeMisses < 2" in APP_JS
-    assert 'if (view !== "inventory" && state.barcodeStream) stopBarcodeCamera();' in APP_JS
+    assert 'if (view !== "inventory" || tab !== "items") stopBarcodeCamera();' in APP_JS
+    assert "barcodeCameraGeneration++;" in APP_JS
+    assert "if (!current()) { stream.getTracks().forEach(track => track.stop()); return; }" in APP_JS
 
 
 def test_scanned_batch_keeps_each_physical_copy_separate():
