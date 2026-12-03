@@ -119,7 +119,6 @@
         <button class="dashboard-tab active" role="tab" type="button" aria-selected="true" aria-controls="inventory-items-panel" data-workspace-tab="items">My stock</button>
         <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="inventory-checks-panel" data-workspace-tab="checks">Stock checks</button>
         <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="inventory-prep-panel" data-workspace-tab="prep">Preparation</button>
-        <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="reconcile" data-workspace-tab="match">Match stock</button>
         </div>
         <div id="inventory-prep-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="inventory:prep"><div class="card form"><h2>Stock preparation</h2><p class="muted">Unlisted physical stock.</p><div class="form-grid"><label>Search<input type="search" id="prep-search"></label><label>Category<select id="prep-category"><option value="">All categories</option></select></label><label>Stage<select id="prep-filter"><option value="">All stages</option><option value="inspect">Inspect</option><option value="restore">Restore</option><option value="photograph">Photograph</option><option value="ready">Ready to list</option></select></label></div><div id="prep-workflows" class="workflow-cards"></div></div></div>
         <div id="inventory-items-panel" class="dashboard-tab-panel" role="tabpanel" data-workspace-panel="inventory:items">
@@ -156,6 +155,60 @@
         <div id="inventory-table" class="card table-wrap"></div>
         </div>
         <div id="inventory-checks-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="inventory:checks">
+        <details id="reconcile-disclosure" class="dashboard-task-disclosure"><summary>Match stock and orders</summary>
+      <section id="reconcile" aria-label="Stock matching">
+        <p class="dashboard-page-intro">Match listings and orders to physical stock.</p>
+        <div class="dashboard-tabbar" role="tablist" aria-label="Stock reconciliation tasks" data-workspace-tabs="reconcile">
+          <button class="dashboard-tab active" type="button" role="tab" aria-selected="true" aria-controls="reconcile-suggestions-panel" data-workspace-tab="suggestions">Possible matches</button>
+          <button class="dashboard-tab" type="button" role="tab" aria-selected="false" aria-controls="reconcile-manual-panel" data-workspace-tab="manual">Match a listing</button>
+          <button class="dashboard-tab" type="button" role="tab" aria-selected="false" aria-controls="reconcile-sales-panel" data-workspace-tab="sales">Match a sale</button>
+          <button class="dashboard-tab" type="button" role="tab" aria-selected="false" aria-controls="reconcile-history-panel" data-workspace-tab="history">Past changes</button>
+        </div>
+        <div id="reconcile-suggestions-panel" class="dashboard-tab-panel" role="tabpanel" data-workspace-panel="reconcile:suggestions">
+        <div class="card form">
+          <div class="card-head inline-head">
+            <div><p class="eyebrow">PHYSICAL STOCK</p><h2>Check possible stock matches</h2></div>
+            <span id="reconcile-summary" class="muted"></span>
+          </div>
+          <p class="muted">Two copies can share a title or ISBN. Check each suggestion before merging stock.</p>
+          <div class="actions reconcile-actions">
+            <button id="reconcile-refresh" class="btn" type="button">Refresh matches</button>
+            <button id="reconcile-select-high" class="btn" type="button">Select likely matches</button>
+            <button id="reconcile-apply" class="btn primary" type="button">Merge selected stock</button>
+          </div>
+        </div>
+        <div id="reconcile-suggestions" class="card table-wrap"></div>
+        </div>
+        <div id="reconcile-manual-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="reconcile:manual">
+        <div class="card form">
+          <div class="card-head inline-head"><div><p class="eyebrow">MANUAL</p><h2>Match a listing to stock</h2></div></div>
+          <p class="muted">Choose a listing and the stock item it belongs to. Confirm before combining separate stock records.</p>
+          <div class="form-grid">
+            <label>Marketplace listing<select id="reconcile-listing"></select></label>
+            <label>Master inventory item<select id="reconcile-item"></select></label>
+          </div>
+          <div class="actions"><button id="reconcile-manual" class="btn primary" type="button">Link to master item</button></div>
+        </div>
+        </div>
+        <div id="reconcile-sales-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="reconcile:sales">
+        <div class="card form">
+          <div class="card-head inline-head"><div><p class="eyebrow">SOLD STOCK</p><h2>Match sales to stock</h2></div><span id="unlinked-sale-count" class="muted"></span></div>
+          <p class="muted">Exact marketplace-item matches and unique exact-title matches are linked automatically. Only duplicate-title ambiguity requires a choice here. Historical sales with no retained stock record are counted for reference but need no action.</p>
+          <div class="form-grid">
+            <label>Sold order<select id="reconcile-sale"></select></label>
+            <label>Master inventory item<select id="reconcile-sale-item"></select></label>
+          </div>
+          <div class="actions"><button id="reconcile-sale-link" class="btn primary" type="button">Link sale and reconcile channels</button></div>
+        </div>
+        </div>
+        <div id="reconcile-history-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="reconcile:history">
+        <div class="card table-wrap">
+          <div class="card-head"><h2>Cross-channel action log</h2></div>
+          <div id="cross-channel-log"></div>
+        </div>
+        </div>
+      </section>
+        </details>
         <details class="dashboard-task-disclosure" id="inventory-relationship-tools">
           <summary>Check stock links and possible duplicates</summary>
           <div class="inventory-relation-audit">
@@ -433,58 +486,7 @@
           <div class="actions"><button id="save-item" class="btn primary">Save</button><button class="btn" type="button" id="cancel-item">Cancel</button></div>
         </form>
 
-      <section id="reconcile" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="inventory:match">
-        <p class="dashboard-page-intro">Match listings and orders to physical stock.</p>
-        <div class="dashboard-tabbar" role="tablist" aria-label="Stock reconciliation tasks" data-workspace-tabs="reconcile">
-          <button class="dashboard-tab active" type="button" role="tab" aria-selected="true" aria-controls="reconcile-suggestions-panel" data-workspace-tab="suggestions">Possible matches</button>
-          <button class="dashboard-tab" type="button" role="tab" aria-selected="false" aria-controls="reconcile-manual-panel" data-workspace-tab="manual">Match a listing</button>
-          <button class="dashboard-tab" type="button" role="tab" aria-selected="false" aria-controls="reconcile-sales-panel" data-workspace-tab="sales">Match a sale</button>
-          <button class="dashboard-tab" type="button" role="tab" aria-selected="false" aria-controls="reconcile-history-panel" data-workspace-tab="history">Past changes</button>
-        </div>
-        <div id="reconcile-suggestions-panel" class="dashboard-tab-panel" role="tabpanel" data-workspace-panel="reconcile:suggestions">
-        <div class="card form">
-          <div class="card-head inline-head">
-            <div><p class="eyebrow">PHYSICAL STOCK</p><h2>Check possible stock matches</h2></div>
-            <span id="reconcile-summary" class="muted"></span>
-          </div>
-          <p class="muted">Two copies can share a title or ISBN. Check each suggestion before merging stock.</p>
-          <div class="actions reconcile-actions">
-            <button id="reconcile-refresh" class="btn" type="button">Refresh matches</button>
-            <button id="reconcile-select-high" class="btn" type="button">Select likely matches</button>
-            <button id="reconcile-apply" class="btn primary" type="button">Merge selected stock</button>
-          </div>
-        </div>
-        <div id="reconcile-suggestions" class="card table-wrap"></div>
-        </div>
-        <div id="reconcile-manual-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="reconcile:manual">
-        <div class="card form">
-          <div class="card-head inline-head"><div><p class="eyebrow">MANUAL</p><h2>Match a listing to stock</h2></div></div>
-          <p class="muted">Choose a listing and the stock item it belongs to. Confirm before combining separate stock records.</p>
-          <div class="form-grid">
-            <label>Marketplace listing<select id="reconcile-listing"></select></label>
-            <label>Master inventory item<select id="reconcile-item"></select></label>
-          </div>
-          <div class="actions"><button id="reconcile-manual" class="btn primary" type="button">Link to master item</button></div>
-        </div>
-        </div>
-        <div id="reconcile-sales-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="reconcile:sales">
-        <div class="card form">
-          <div class="card-head inline-head"><div><p class="eyebrow">SOLD STOCK</p><h2>Match sales to stock</h2></div><span id="unlinked-sale-count" class="muted"></span></div>
-          <p class="muted">Exact marketplace-item matches and unique exact-title matches are linked automatically. Only duplicate-title ambiguity requires a choice here. Historical sales with no retained stock record are counted for reference but need no action.</p>
-          <div class="form-grid">
-            <label>Sold order<select id="reconcile-sale"></select></label>
-            <label>Master inventory item<select id="reconcile-sale-item"></select></label>
-          </div>
-          <div class="actions"><button id="reconcile-sale-link" class="btn primary" type="button">Link sale and reconcile channels</button></div>
-        </div>
-        </div>
-        <div id="reconcile-history-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="reconcile:history">
-        <div class="card table-wrap">
-          <div class="card-head"><h2>Cross-channel action log</h2></div>
-          <div id="cross-channel-log"></div>
-        </div>
-        </div>
-      </section>
+
 
       </section>
 
@@ -492,32 +494,6 @@
         <div class="dashboard-tabbar dashboard-section-tabs" role="tablist" aria-label="Listings" data-workspace-tabs="listings">
         <button class="dashboard-tab active" role="tab" type="button" aria-selected="true" aria-controls="listings-browse-panel" data-workspace-tab="browse">Browse listings</button>
         <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="listings-review-panel" data-workspace-tab="review">Review &amp; repricing</button>
-        <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="listings-insights-panel" data-workspace-tab="insights">Listing insights</button>
-        </div>
-        <div id="listings-insights-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="listings:insights">
-        <div class="listing-stats-primary">
-          <article class="card mini-metric"><span>Shown</span><strong id="listing-stat-count">0</strong></article>
-          <button class="card mini-metric age-stat" id="listing-stat-youngest" type="button" title="Show Vinted listings with the youngest real posting first">
-            <span>Youngest Vinted</span><strong id="listing-stat-youngest-age">—</strong><small id="listing-stat-youngest-detail">No exact date</small>
-          </button>
-          <button class="card mini-metric age-stat" id="listing-stat-oldest" type="button" title="Show Vinted listings with the oldest real posting first">
-            <span>Oldest Vinted</span><strong id="listing-stat-oldest-age">—</strong><small id="listing-stat-oldest-detail">No exact date</small>
-          </button>
-        </div>
-        <details class="dashboard-filter-details dashboard-stat-details" id="listing-more-stats"><summary>More listing statistics</summary>
-          <div class="listing-stats">
-          <article class="card mini-metric"><span>Vinted age known</span><strong id="listing-stat-age-known">0/0</strong><small id="listing-stat-age-unknown">Actual Vinted timestamps only</small></article>
-          <article class="card mini-metric"><span>Inventory value</span><strong id="listing-stat-value">€0</strong></article>
-          <article class="card mini-metric"><span>Average price</span><strong id="listing-stat-average">€0</strong></article>
-          <article class="card mini-metric"><span>Median price</span><strong id="listing-stat-median">€0</strong></article>
-          <article class="card mini-metric"><span>Total favourites</span><strong id="listing-stat-favourites">0</strong></article>
-          <article class="card mini-metric"><span>No favourites</span><strong id="listing-stat-zero-favourites">0</strong></article>
-          <button class="card mini-metric duplicate-stat" id="listing-stat-duplicates" type="button" title="Show only potential duplicate listings">
-            <span>Duplicate groups</span><strong id="listing-stat-duplicate-groups">0</strong>
-          </button>
-          </div>
-        </details>
-
         </div>
         <div id="listings-browse-panel" class="dashboard-tab-panel" role="tabpanel" data-workspace-panel="listings:browse">
         <div class="toolbar listing-toolbar dashboard-primary-toolbar">
@@ -550,7 +526,9 @@
           </select>
           <button id="listing-reset" class="btn" type="button">Reset</button>
           <span id="listing-count" class="toolbar-count"></span>
+          <button id="listings-refresh" class="btn" type="button">Refresh</button>
         </div>
+        <div id="listing-table-tools" class="table-tools">
         <details class="dashboard-filter-details" id="listing-more-filters"><summary>More filters: favourites, duplicates and price</summary>
           <div class="dashboard-filter-grid"><label>Favourite activity<select id="listing-interest" aria-label="Favourite filter">
             <option value="">All interest</option>
@@ -566,7 +544,33 @@
             <label>Maximum price<input id="listing-price-max" class="price-filter" type="number" min="0" step="0.50" inputmode="decimal" placeholder="Max €" aria-label="Maximum price"></label></div>
         </details>
 
-        <div class="table-refresh-controls"><span id="listings-sync-note" class="muted" role="status"></span><button id="listings-refresh" class="btn" type="button">Refresh listings</button></div>
+        <details id="listings-insights-panel" class="dashboard-filter-details listing-insights"><summary>Listing statistics</summary>
+        <div class="listing-stats-primary">
+          <article class="card mini-metric"><span>Shown</span><strong id="listing-stat-count">0</strong></article>
+          <button class="card mini-metric age-stat" id="listing-stat-youngest" type="button" title="Show Vinted listings with the youngest real posting first">
+            <span>Youngest Vinted</span><strong id="listing-stat-youngest-age">—</strong><small id="listing-stat-youngest-detail">No exact date</small>
+          </button>
+          <button class="card mini-metric age-stat" id="listing-stat-oldest" type="button" title="Show Vinted listings with the oldest real posting first">
+            <span>Oldest Vinted</span><strong id="listing-stat-oldest-age">—</strong><small id="listing-stat-oldest-detail">No exact date</small>
+          </button>
+        </div>
+        <details class="dashboard-filter-details dashboard-stat-details" id="listing-more-stats"><summary>More listing statistics</summary>
+          <div class="listing-stats">
+          <article class="card mini-metric"><span>Vinted age known</span><strong id="listing-stat-age-known">0/0</strong><small id="listing-stat-age-unknown">Actual Vinted timestamps only</small></article>
+          <article class="card mini-metric"><span>Inventory value</span><strong id="listing-stat-value">€0</strong></article>
+          <article class="card mini-metric"><span>Average price</span><strong id="listing-stat-average">€0</strong></article>
+          <article class="card mini-metric"><span>Median price</span><strong id="listing-stat-median">€0</strong></article>
+          <article class="card mini-metric"><span>Total favourites</span><strong id="listing-stat-favourites">0</strong></article>
+          <article class="card mini-metric"><span>No favourites</span><strong id="listing-stat-zero-favourites">0</strong></article>
+          <button class="card mini-metric duplicate-stat" id="listing-stat-duplicates" type="button" title="Show only potential duplicate listings">
+            <span>Duplicate groups</span><strong id="listing-stat-duplicate-groups">0</strong>
+          </button>
+          </div>
+        </details>
+
+        </details>
+        </div>
+        <p id="listings-sync-note" class="table-status muted" role="status"></p>
         <div id="listings-table" class="card table-wrap"></div>
         </div>
 
@@ -613,14 +617,15 @@
           </select>
           <button id="favourite-reset" class="btn" type="button">Reset</button>
           <span id="favourite-count" class="toolbar-count"></span>
+          <button id="favourites-refresh" class="btn" type="button">Refresh</button>
         </div>
-        <div class="table-refresh-controls">
-          <span id="favourites-sync-note" class="muted" role="status">Vinted favourites are collected by Chrome Bridge 3.4.23 or newer.</span>
+        <div id="favourite-table-tools" class="table-tools">
+          <details class="dashboard-filter-details"><summary>Export shown favourites</summary><div class="actions">
           <button id="favourites-copy" class="btn" type="button">Copy shown text + links</button>
           <button id="favourites-photos" class="btn" type="button">Copy one / download photo PDF</button>
-          <button id="favourites-refresh" class="btn" type="button">Refresh table</button>
-          
+          </div></details>
         </div>
+        <p id="favourites-sync-note" class="table-status muted" role="status">Vinted favourites are collected by Chrome Bridge 3.4.23 or newer.</p>
         <div id="favourites-table" class="card table-wrap"></div>
         </div>
         <div id="sourcing-shortlist-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="sourcing:shortlist"><div id="sourcing-shortlist-content" class="card form"></div></div>
@@ -926,9 +931,9 @@
 
       <section id="settings" class="view">
         <div class="dashboard-tabbar dashboard-section-tabs" role="tablist" aria-label="Settings" data-workspace-tabs="settings">
-        <button class="dashboard-tab active" role="tab" type="button" aria-selected="true" aria-controls="settings-account-panel" data-workspace-tab="account">Account</button>
-        <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="settings-support-panel" data-workspace-tab="support">Help & diagnostics</button>
-        <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="settings-advanced-panel" data-workspace-tab="advanced">Advanced</button>
+        <button class="dashboard-tab active" role="tab" type="button" aria-selected="true" aria-controls="settings-account-panel" data-workspace-tab="account">Preferences</button>
+        <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="settings-support-tab-panel" data-workspace-tab="support">Help & diagnostics</button>
+        <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="settings-advanced-panel" data-workspace-tab="advanced">Delete workspace</button>
         <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="imports" data-workspace-tab="files">Import &amp; export</button>
         </div>
         <div id="settings-account-panel" class="dashboard-tab-panel" role="tabpanel" data-workspace-panel="settings:account">
