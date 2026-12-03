@@ -22,11 +22,11 @@ from PIL import Image, ImageOps
 from app import db, models, photo_library
 from app.auth import RequestContext, require_context, require_write_context
 from app.book_costs import effective_item_cost
-from app import book_bundles, inventory_ageing, learning_data, purchasing_intelligence as purchasing, survival
+from app import book_bundles, inventory_ageing, learning_data, purchasing_intelligence as purchasing, survival, publication_planning as publication
 from app.constants import KNOWN_ITEM_CATEGORIES
 from app.category_fields import CATEGORY_FIELDS, validate_custom_name, rename_custom_attribute, rename_custom_preferences
 from app.vinted_favourites import serialize_favourite
-from app.product_models import SellerWorkflowState
+from app.product_models import SellerWorkflowState, ListingIntervention
 from app.reseller_models import RestorationPhoto, SourcingAssessment, ExpenseRecord, SaleFinancialReview
 from app.photo_api import list_photo_summaries
 from app.reseller_repository import MODELS, records as domain_records, get_record, find_key, write_payload, lock_workspace as _lock
@@ -182,6 +182,29 @@ class BundleInput(BaseModel):
     fee_bps: Percent = 0
     fixed_cents: Money = 0
     target_profit_cents: Money = 0
+
+
+class PublicationPlanInput(BaseModel):
+    mode: Literal["publish","relist"] = "publish"
+    original_listing_id: uuid.UUID | None = None
+    title: Annotated[str, Field(max_length=100)]
+    description: Annotated[str, Field(max_length=5000)]
+    price_cents: Money | None = None
+    scheduled_at: datetime | None = None
+    photo_digest: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+    reviewed: bool = False
+    revision: str | None = None
+
+
+class PublicationCompletion(BaseModel):
+    listing_id: uuid.UUID
+    revision: str
+    confirm: bool = False
+
+
+class PublicationCancel(BaseModel):
+    revision: str
+    confirm: bool = False
 
 
 class BookDiscoveryInput(BaseModel):
@@ -979,6 +1002,216 @@ def delete_record(record_id:uuid.UUID,context:RequestContext=Depends(require_wri
 
 def _ask(item,listings):
     return effective_ask(item,listings)[0]
+
+
+def _publication_record(session,ws,item_id):
+    return session.get(SellerWorkflowState,(ws,"publication:"+str(item_id)))
+
+
+def _publication_listings(session,ws,item_id):
+    return list(session.scalars(select(models.ChannelListing).where(models.ChannelListing.workspace_id==ws,
+                          models.ChannelListing.inventory_item_id==item_id,models.ChannelListing.channel=="vinted")))
+
+
+def _publication_listing(r):
+    return {"id":str(r.id),"title":r.title,"status":r.status,"url":r.url,
+            "external_id":r.external_id,"price_cents":r.price_cents,"currency":r.currency,
+            "first_seen_at":r.first_seen_at.isoformat() if r.first_seen_at else None,
+            "favourites":(r.extra or {}).get("favourites"),
+            "dashboard_removed":bool((r.extra or {}).get("dashboard_removed"))}
+
+
+def _publication_preview(session,ws,item_id,original=None):
+    item=_owned(session,models.InventoryItem,item_id,ws)
+    listings=_publication_listings(session,ws,item_id)
+    photos=list_photo_summaries(session,ws,item_id)
+    row=_publication_record(session,ws,item_id)
+    plan=dict(row.data) if row else None
+    if plan and plan["status"] in {"completed","cancelled"}:
+        plan=None
+    if original and not any(l.id==original for l in listings):
+        raise HTTPException(404,"Original listing is not linked to this stock")
+    if plan and original and plan.get("original_listing_id")!=str(original):
+        raise HTTPException(409,"This stock already has a different open publication plan")
+    draft=plan or publication.generate(item,listings,photos)
+    quality=publication.quality(item,draft,photos)
+    active=[l for l in listings if l.status=="active" and not (l.extra or {}).get("dashboard_removed")]
+    suggestions=[]
+    for l in active:
+        started=listing_started_at(l)
+        age=(_now()-started).days if started and started<=_now() else None
+        suggestions.append({**_publication_listing(l),"age_days":age})
+    return {"item":{"id":str(item.id),"sku":item.sku,"title":item.title,"category":item.category,
+                    "currency":item.currency or "EUR","quantity":item.quantity},
+            "draft":draft,"quality":quality,"photos":photos,
+            "listings":[_publication_listing(l) for l in listings],
+            "active_listings":suggestions,"plan":plan,"revision":row.updated_at.isoformat() if row else None,
+            "original_listing_id":plan.get("original_listing_id") if plan else str(original) if original else None}
+
+
+@router.get("/publication/items/{item_id}")
+def publication_preview(item_id:uuid.UUID,context:RequestContext=Depends(require_context)):
+    with db.session_scope() as session:return _publication_preview(session,context.workspace.id,item_id)
+
+
+@router.get("/publication/listings/{listing_id}")
+def publication_listing_preview(listing_id:uuid.UUID,context:RequestContext=Depends(require_context)):
+    with db.session_scope() as session:
+        ws=context.workspace.id
+        listing=_owned(session,models.ChannelListing,listing_id,ws)
+        if listing.channel!="vinted" or not listing.inventory_item_id:
+            raise HTTPException(422,"Link the Vinted listing to physical stock first")
+        return _publication_preview(session,ws,listing.inventory_item_id,listing_id)
+
+
+@router.get("/publication/plans")
+def publication_plans(context:RequestContext=Depends(require_context)):
+    with db.session_scope() as session:
+        ws=context.workspace.id
+        states=states_for(session,ws)
+        items={str(r.id):r for r in session.scalars(select(models.InventoryItem).where(models.InventoryItem.workspace_id==ws))}
+        active={str(x) for x in session.scalars(select(models.ChannelListing.inventory_item_id).where(
+            models.ChannelListing.workspace_id==ws,models.ChannelListing.channel=="vinted",
+            models.ChannelListing.status=="active",models.ChannelListing.inventory_item_id.is_not(None)))}
+        rows=[]
+        for key,data in states.items():
+            if not key.startswith("publication:"):continue
+            item=items.get(key.split(":",1)[1])
+            if not item:continue
+            rows.append({**data,"item_id":str(item.id),"stock_title":item.title,"sku":item.sku,
+                         "stock_available":item.status=="active" and item.quantity>0 and is_physical(item)})
+        planned={r["item_id"] for r in rows if r["status"] in {"draft","ready","scheduled"}}
+        available=[{"id":i,"title":r.title,"sku":r.sku,"category":r.category}
+                   for i,r in items.items() if r.status=="active" and r.quantity>0 and is_physical(r) and i not in active and i not in planned]
+        history=[data for key,data in states.items() if key.startswith("publication-history:")]
+        return {"plans":sorted(rows,key=lambda r:(r.get("scheduled_at") or "9999",r["item_id"])),
+                "unlisted":sorted(available,key=lambda r:(r["title"].casefold(),r["id"])),
+                "history":sorted(history,key=lambda r:r.get("finished_at",""),reverse=True)[:100]}
+
+
+@router.get("/publication/timing")
+def publication_timing(days:int=365,timezone_name:str="UTC",category:str|None=None,context:RequestContext=Depends(require_context)):
+    from zoneinfo import ZoneInfoNotFoundError
+    if not 30<=days<=730 or len(timezone_name)>100:
+        raise HTTPException(422,"Choose a 30–730 day history and valid timezone")
+    now=_now()
+    try:
+        with db.session_scope() as session:
+            return publication.timing_report(session,context.workspace.id,now-timedelta(days=days),now,timezone_name,category)
+    except (ValueError,ZoneInfoNotFoundError) as exc:
+        raise HTTPException(422,str(exc)) from exc
+
+
+@router.put("/publication/items/{item_id}")
+def save_publication_plan(item_id:uuid.UUID,payload:PublicationPlanInput,context:RequestContext=Depends(require_write_context)):
+    now=_now()
+    with db.session_scope() as session:
+        ws=context.workspace.id;_lock(session,ws)
+        item=_owned(session,models.InventoryItem,item_id,ws)
+        if not is_physical(item) or item.quantity<=0 or item.status!="active":
+            raise HTTPException(422,"Confirm available physical stock")
+        row=_publication_record(session,ws,item_id)
+        if payload.revision!=(row.updated_at.isoformat() if row else None):
+            raise HTTPException(409,"Plan changed. Reopen the draft.")
+        previous=row.data if row and row.data["status"] in {"draft","ready","scheduled"} else None
+        listings=_publication_listings(session,ws,item_id)
+        active=[l for l in listings if l.status=="active" and not (l.extra or {}).get("dashboard_removed")]
+        old_id=str(payload.original_listing_id) if payload.original_listing_id else None
+        if previous and (previous["mode"]!=payload.mode or previous.get("original_listing_id")!=old_id):
+            raise HTTPException(409,"Cancel the open plan before changing its original listing")
+        if payload.mode=="relist":
+            original=next((l for l in listings if l.id==payload.original_listing_id),None)
+            if original is None:raise HTTPException(404,"Original listing is not linked to this stock")
+            if not previous and (original not in active or len(active)!=1):
+                raise HTTPException(422,"Select the single active original listing")
+            if original.status=="sold":raise HTTPException(409,"Original listing is sold")
+        elif old_id is not None or (not previous and active):
+            raise HTTPException(409,"Existing active listing; use reviewed relisting instead")
+        photos=list_photo_summaries(session,ws,item_id)
+        if payload.photo_digest!=publication.photo_digest(photos):
+            raise HTTPException(409,"Photo order or content changed. Reopen and review.")
+        data=payload.model_dump(mode="json",exclude={"revision"})
+        data.update({"title":payload.title.strip(),"description":payload.description.strip(),
+                     "currency":item.currency or "EUR","item_id":str(item.id),
+                     "plan_id":previous["plan_id"] if previous else str(uuid.uuid4()),
+                     "created_at":previous["created_at"] if previous else now.isoformat(),
+                     "stock_title":item.title,"sku":item.sku})
+        if payload.scheduled_at and (payload.scheduled_at.tzinfo is None or
+            not payload.reviewed or (payload.scheduled_at<now and (not previous or previous.get("scheduled_at")!=data["scheduled_at"]))):
+            raise HTTPException(422,"Review the draft and use a future timezone-aware schedule")
+        quality=publication.quality(item,data,photos)
+        if payload.reviewed and any(c["blocking"] for c in quality["checks"]):
+            raise HTTPException(422,"Resolve blocking draft checks before marking reviewed")
+        data["status"]="scheduled" if payload.scheduled_at else "ready" if payload.reviewed else "draft"
+        if row is None:
+            row=SellerWorkflowState(workspace_id=ws,task_key="publication:"+str(item_id))
+            session.add(row)
+        row.data=data;row.updated_at=now;session.flush()
+        return {"plan":data,"quality":quality,"revision":row.updated_at.isoformat()}
+
+
+def _archive_publication(session,ws,row,data,now):
+    row.data=data;row.updated_at=now
+    key="publication-history:"+data["plan_id"]
+    archive=session.get(SellerWorkflowState,(ws,key))
+    if archive is None:
+        session.add(SellerWorkflowState(workspace_id=ws,task_key=key,data=data,updated_at=now))
+
+
+@router.post("/publication/items/{item_id}/complete")
+def complete_publication_plan(item_id:uuid.UUID,payload:PublicationCompletion,context:RequestContext=Depends(require_write_context)):
+    if not payload.confirm:raise HTTPException(422,"Confirm manual publication and stock linkage")
+    now=_now()
+    with db.session_scope() as session:
+        ws=context.workspace.id;_lock(session,ws)
+        item=_owned(session,models.InventoryItem,item_id,ws)
+        row=_publication_record(session,ws,item_id)
+        if row is None:raise HTTPException(404,"Publication plan not found")
+        plan=row.data
+        if plan["status"]=="completed" and plan.get("new_listing_id")==str(payload.listing_id):
+            return {"plan":plan,"already_completed":True}
+        if payload.revision!=row.updated_at.isoformat() or plan["status"] not in {"ready","scheduled"}:
+            raise HTTPException(409,"Review and reopen the saved plan first")
+        if not is_physical(item) or item.quantity<=0 or item.status!="active":
+            raise HTTPException(409,"Physical stock is unavailable")
+        listings=_publication_listings(session,ws,item_id)
+        new=next((l for l in listings if l.id==payload.listing_id),None)
+        original=next((l for l in listings if str(l.id)==plan.get("original_listing_id")),None)
+        if not new or new.status!="active" or (new.extra or {}).get("dashboard_removed") or new is original:
+            raise HTTPException(422,"Sync and link the new active Vinted listing to the same physical stock")
+        created=datetime.fromisoformat(plan["created_at"])
+        if not new.first_seen_at or new.first_seen_at<created:
+            raise HTTPException(422,"Replacement must be observed after the plan was created")
+        if plan["mode"]=="relist" and (original is None or original.status not in {"inactive","ended"}):
+            raise HTTPException(409,"Sync removal of the original listing before recording the replacement")
+        if any(l.id!=new.id and l.status=="active" and not (l.extra or {}).get("dashboard_removed") for l in listings):
+            raise HTTPException(409,"Another active Vinted listing still refers to this stock")
+        photos=list_photo_summaries(session,ws,item_id)
+        if publication.photo_digest(photos)!=plan["photo_digest"]:
+            raise HTTPException(409,"Photo set changed; review and save the plan again")
+        event=ListingIntervention(workspace_id=ws,listing_id=new.id,kind="relist" if original else "publication",
+                                  happened_at=now,note="Seller confirmed manual publication; plan "+plan["plan_id"]+
+                                  ("; original "+str(original.id) if original else ""),price_cents=new.price_cents)
+        session.add(event);session.flush()
+        finished={**plan,"status":"completed","finished_at":now.isoformat(),
+                  "new_listing_id":str(new.id),"intervention_id":str(event.id)}
+        _archive_publication(session,ws,row,finished,now)
+        return {"plan":finished,"already_completed":False}
+
+
+@router.post("/publication/items/{item_id}/cancel")
+def cancel_publication_plan(item_id:uuid.UUID,payload:PublicationCancel,context:RequestContext=Depends(require_write_context)):
+    if not payload.confirm:raise HTTPException(422,"Confirm cancellation")
+    now=_now()
+    with db.session_scope() as session:
+        ws=context.workspace.id;_lock(session,ws);_owned(session,models.InventoryItem,item_id,ws)
+        row=_publication_record(session,ws,item_id)
+        if not row:raise HTTPException(404,"Publication plan not found")
+        if payload.revision!=row.updated_at.isoformat() or row.data["status"] not in {"draft","ready","scheduled"}:
+            raise HTTPException(409,"Plan changed or already finished")
+        data={**row.data,"status":"cancelled","finished_at":now.isoformat()}
+        _archive_publication(session,ws,row,data,now)
+        return {"plan":data}
 
 
 @router.get("/ageing")

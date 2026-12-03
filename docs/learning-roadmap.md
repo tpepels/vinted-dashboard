@@ -13,7 +13,7 @@ Use local models where practical, honest uncertainty and time-separated evaluati
 | 3 | Bulk book management and intelligent bundle discovery | CI #3501 passed; real inventory acceptance outstanding |
 | 4 | Inventory ageing, survival analysis and sale probability | CI #3507: 617 passed, 2 skipped, one UI identifier regression; corrected, rerun pending |
 | 5 | Purchasing assistant, resale valuation and purchasing budget optimization | Implementation in progress; CI and real data acceptance pending |
-| 6 | Intelligent listing generation, publication planning and relisting | Planned |
+| 6 | Intelligent listing generation, publication planning and relisting | Implementation in progress; CI and actual-data acceptance outstanding |
 | 7 | Vestiaire workflow and cross-listing recommendations | Planned |
 | 8 | Controlled selling experiments, automated retraining and outcome evaluation | Planned |
 
@@ -227,3 +227,21 @@ monthly sourcing expenditure and additional user-entered commitments. Manual
 price/probability assumptions require explicit opt-in. No purchases are executed.
 Real-data validation, external independently verified comparables and calibrated
 resale prediction uncertainty are outstanding.
+
+## Phase 6 development
+
+Stock details → Prepare listing and Listings → Listing review → Publication
+planner use a local factual draft generated from recorded item attributes and
+ordered photos. Draft checks surface missing attributes, ISBN conflicts, photo
+coverage and descriptive exposure/detail indicators; no unverified model or
+defect claims are generated. Seller-reviewed plans persist in existing workflow
+state, with photo digest and optimistic revision checks, and due plans enter
+Today. The seller publishes manually. Completion requires an active synced
+replacement linked to the exact physical item, a previously inactive/ended
+original for relists and no competing active Vinted listing. Completion and
+cancellation archive plans; confirmed actions enter the intervention history.
+Publication timing uses exact observed timestamps, 24/72-hour counter windows,
+chronological group-deduplicated validation, and an explicitly observational
+recommendation gate. Low visibility is compared against earlier observations
+in the same recorded marketplace category. No extra marketplace calls or
+automatic edits. Actual-data model coverage and acceptance remain open.
