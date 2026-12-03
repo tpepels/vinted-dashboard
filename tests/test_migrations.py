@@ -189,3 +189,48 @@ def test_learning_journal_migration_preserves_existing_latest_revision(tmp_path,
             assert history["financial_review_observation"]["revenue_cents"]==5000
     finally:
         engine.dispose()
+
+
+def test_photo_library_migration_keeps_legacy_defect_photos(tmp_path, monkeypatch):
+    import uuid
+    import sqlalchemy as sa
+    from datetime import datetime, timezone
+    from sqlalchemy.orm import Session
+    from app.reseller_models import RestorationPhoto
+    import pytest
+
+    url=f"sqlite:///{tmp_path/'photo-library.sqlite3'}"
+    config=_alembic_config(monkeypatch,url)
+    command.upgrade(config,"e72a63c9b410")
+    engine=create_engine(url)
+    try:
+        now=datetime.now(timezone.utc)
+        photo_id=uuid.uuid4()
+        with Session(engine) as session:
+            workspace=models.Workspace(name="Photo migration",slug="photo-migration")
+            session.add(workspace)
+            session.flush()
+            item=models.InventoryItem(workspace_id=workspace.id,sku="PHOTO",title="Photo")
+            session.add(item)
+            session.flush()
+            ws,item_id=workspace.id,item.id
+            old=sa.Table("reseller_restoration_photos",sa.MetaData(),autoload_with=session.connection())
+            session.execute(old.insert(),{"id":photo_id.hex,"workspace_id":ws.hex,"item_id":item_id.hex,
+                "image":b"original repair bytes","label":"Original scratch","phase":"before",
+                "task_id":None,"created_at":now,"updated_at":now})
+            session.commit()
+        command.upgrade(config,"head")
+        with Session(engine) as session:
+            photo=session.get(RestorationPhoto,photo_id)
+            assert photo.image==b"original repair bytes" and photo.phase=="before"
+            assert photo.label=="Original scratch" and photo.analysis=={} and photo.position==0
+            assert photo.original_image is None
+            session.add(RestorationPhoto(workspace_id=ws,item_id=item_id,phase="listing",
+                image=b"listing bytes",label="Listing",position=1))
+            session.commit()
+        with pytest.raises(RuntimeError,match="Export and remove listing photos"):
+            command.downgrade(config,"e72a63c9b410")
+        with Session(engine) as session:
+            assert session.get(RestorationPhoto,photo_id).image==b"original repair bytes"
+    finally:
+        engine.dispose()
