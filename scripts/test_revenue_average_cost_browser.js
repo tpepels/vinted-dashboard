@@ -28,7 +28,7 @@ const bootstrap=String.raw`
   };
   const bag={id:"stock-bag",sku:"BAG-1",title:"Vintage leather bag",category:"bag",quantity:1,location:"Shelf B",cost_cents:1000,recorded_cost_cents:1000,effective_ask_cents:9000,potential_margin_cents:8000,currency:"EUR",stock_authority:"physical",status:"active",attributes:{brand:"Example",model:"Tote",default_price_cents:9000},listings:[]};
   const listingRows=[
-    {id:"listing-high",title:"Vintage bag",channel:"vinted",external_id:"10",inventory_category:"bag",inventory_item_id:"stock-bag",status:"active",currency:"EUR",price_cents:9000,favourites:4,views:20,listed_at:"2026-09-01T00:00:00Z"},
+    {id:"listing-high",title:"Vintage bag",channel:"vinted",external_id:"10",inventory_category:"bag",inventory_item_id:"stock-bag",status:"active",currency:"EUR",price_cents:9000,favourites:4,views:20,image_url:"https://example.invalid/first.jpg",listed_at:"2026-09-01T00:00:00Z"},
     {id:"listing-low",title:"Vintage bag",channel:"vinted",external_id:"11",inventory_category:"bag",status:"active",currency:"EUR",price_cents:1000,favourites:0,views:3,listed_at:"2026-10-01T00:00:00Z"},
     {id:"listing-unknown",title:"Unpriced bag",channel:"vinted",external_id:"12",inventory_category:"bag",status:"active",currency:"EUR",price_cents:null,favourites:null,views:null}
   ];
@@ -343,6 +343,12 @@ const browserTest=String.raw`
     window.fixture.failShortlist=false;flash("");
     await nav("listings");measure("listings");
     result.listingInitial=q("#listings-table").querySelectorAll("tbody tr").length===3;
+    const thumbs=Array.from(q("#listings-table").querySelectorAll(".listing-thumbnail"));
+    const thumbnail=thumbs.find(el=>el.querySelector("img"));
+    result.listingThumbnails=thumbs.length===3&&thumbs.filter(el=>el.querySelector("img")).length===1&&thumbs.every(el=>Math.abs(el.getBoundingClientRect().width-40)<1&&Math.abs(el.getBoundingClientRect().height-40)<1)&&thumbnail.querySelector("img").loading==="lazy"&&thumbnail.querySelector("img").getAttribute("src")==="https://example.invalid/first.jpg";
+    const photoBounds=thumbnail.getBoundingClientRect();
+    thumbnail.querySelector("img").dispatchEvent(new Event("error"));
+    result.thumbnailFallback=thumbnail.querySelector("img").hidden&&thumbnail.getBoundingClientRect().height===photoBounds.height&&thumbnail.getBoundingClientRect().width===photoBounds.width;
     const approx={channel:"vinted",listed_age_source:"vinted_page_relative",listed_age_seconds:86400};
     result.approxDateSort=Math.abs(listingSortTimestamp(approx)-(Date.now()-86400000))<2000&&listingSortTimestamp({channel:"vinted"})===null;
     const mixed=[{price_cents:1,currency:"USD"},{price_cents:500,currency:"EUR"},{price_cents:100,currency:"EUR"},{price_cents:null,currency:"EUR"}];
@@ -392,7 +398,7 @@ const browserTest=String.raw`
     result.settingsTabAccessibility=q('[data-workspace-tab="support"]').getAttribute("aria-controls")==="settings-support-tab-panel";
     flash("First operation failed",true);flash("Second operation failed",true);
     result.concurrentNotices=q("#flash").textContent.includes("First operation failed")&&q("#flash").textContent.includes("Second operation failed");
-    q("#flash .flash-dismiss").click();
+    Array.from(q("#flash").querySelectorAll(".flash")).find(el=>el.dataset.message==="First operation failed").querySelector(".flash-dismiss").click();
     result.noticeDismiss=!q("#flash").textContent.includes("First operation failed")&&q("#flash").textContent.includes("Second operation failed");
     flash("");for(let i=0;i<30;i++)flash("Repeated failure",true);
     result.noticeDedup=q("#flash").children.length===1&&q("#flash").textContent.includes("30 occurrences");
@@ -469,7 +475,7 @@ try {
       && result.monthlyOrdersYtd.includes("20"),
     "Monthly table must follow period and cumulative order totals");
   assert(result.salesRevenue.includes("37"),"Sales lifetime metrics must remain unchanged");
-  for(const key of ["todayIsolation","inventoryActions","restorationSections","photoDraftPreserved","stockMatchingNested","favouriteMenus","favouriteSort","favouriteToolbarSort","favouriteFailurePreserved","shortlistLoaded","shortlistFailurePreserved","listingInitial","listingStatsVisible","listingHeaderSort","listingToolbarSort","duplicateScope","zeroFavourites","emptyListings","bundleSearch","financePriority","marketplaceCards","settingsDraft","settingsTabAccessibility","concurrentNotices","noticeDismiss","dialogLocked","photoFilePreserved","cancelPreservesDraft","reconciliationIsolated","auditStops","auditResumes","cameraCancelled","largeInventory","approxDateSort","currencySort","rawCurrency","financeFailureLabel","financeRecovery","settingsSerialized","diagnosticsStops","diagnosticsResumes","healthConsistent","noticeDedup","noticeBound"]){
+  for(const key of ["todayIsolation","inventoryActions","restorationSections","photoDraftPreserved","stockMatchingNested","favouriteMenus","favouriteSort","favouriteToolbarSort","favouriteFailurePreserved","shortlistLoaded","shortlistFailurePreserved","listingInitial","listingStatsVisible","listingHeaderSort","listingToolbarSort","duplicateScope","zeroFavourites","emptyListings","bundleSearch","financePriority","marketplaceCards","settingsDraft","settingsTabAccessibility","concurrentNotices","noticeDismiss","dialogLocked","photoFilePreserved","cancelPreservesDraft","reconciliationIsolated","auditStops","auditResumes","cameraCancelled","largeInventory","approxDateSort","currencySort","rawCurrency","financeFailureLabel","financeRecovery","settingsSerialized","diagnosticsStops","diagnosticsResumes","healthConsistent","noticeDedup","noticeBound","listingThumbnails","thumbnailFallback"]){
     assert.equal(result[key],true,width+"px "+key+": "+JSON.stringify(result));
   }
   for(const [name,metrics] of Object.entries(result.pages)){
