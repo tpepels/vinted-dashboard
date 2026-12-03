@@ -40,3 +40,53 @@ def test_deterministic_order_and_missing_evidence():
     rows = [row(i, age_days=i*10) for i in range(1, 10)]
     assert suggest(rows) == suggest(list(reversed(rows)))
     assert not suggest([row(1, language="", author=""), row(2, language="", author="")])
+
+
+def test_discovery_api_and_bulk_copies(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import entry, db, models
+    from uuid import UUID
+    monkeypatch.setattr("app.product_api.rate_limiter.check", lambda *args, **kwargs: None)
+
+    def register(email):
+        client = TestClient(entry.app)
+        response = client.post("/api/auth/register", json={
+            "email": email, "password": "a-long-test-password", "workspace_name": email})
+        assert response.status_code == 200, response.text
+        return client, {"X-CSRF-Token": response.json()["csrf_token"]}
+
+    client, headers = register("book-bundles-owner@example.test")
+    other, other_headers = register("book-bundles-other@example.test")
+    ids = []
+    for n, isbn in enumerate(["0306406152", "9780140328721"]):
+        response = client.post("/api/app/inventory", headers=headers, json={
+            "sku": f"B-{n}", "title": f"Book {n}", "category": "book", "quantity": 2,
+            "currency": "EUR", "cost_cents": 100,
+            "attributes": {"author": "Writer", "language": "Dutch", "isbn": isbn,
+                           "default_price_cents": 400}})
+        assert response.status_code == 200, response.text
+        ids.append(response.json()["item"]["id"])
+    path = "/api/app/reseller/books/discover"
+    response = client.post(path, headers=headers, json={})
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["physical_books"] == 2 and data["candidate_count"] == 1
+    assert data["missing_age"] == 2
+    assert len(data["edition_groups"]) == 2
+    assert other.post(path, headers=other_headers, json={}).json()["physical_books"] == 0
+    assert client.post(path, headers=headers, json={"min_age_days": 1}).json()["candidate_count"] == 0
+    bulk = "/api/app/inventory/bulk"
+    assert other.post(bulk, headers=other_headers, json={"item_ids": ids, "quantity": 3}).status_code == 404
+    assert client.post(bulk, headers=headers, json={"item_ids": ids, "quantity": 3,
+                                                    "status": "sold"}).status_code == 422
+    response = client.post(bulk, headers=headers, json={"item_ids": ids, "quantity": 3})
+    assert response.status_code == 200, response.text
+    with db.session_scope() as session:
+        for i in ids:
+            item = session.get(models.InventoryItem, UUID(i))
+            assert item.quantity == 3
+            assert item.attributes["stock_base_quantity"] == 3
+    response = client.post("/api/app/reseller/bundle", headers=headers, json={
+        "items": [{"id": i, "quantity": 1} for i in ids]})
+    assert response.status_code == 200, response.text
+    assert response.json()["profit_cents"] == 600

@@ -453,6 +453,7 @@ globalThis.ResellerTools = (() => {
       fixed_cents:cents(v,"fixed_cents"),target_profit_cents:cents(v,"target_profit_cents"),allow_estimates:checked(v,"allow_estimates")};
     const requestToken=token, data=await post("/books/discover",values);
     if(requestToken!==token||!node.isConnected)return;
+    if(JSON.stringify([...new FormData(node)])!==JSON.stringify([...v]))return;
     context={kind:"book-discovery",values,data};
     node.querySelector("[data-book-discovery-result]").innerHTML=
       summary([["Confirmed book records",data.physical_books],["Unconfirmed stock records",data.unconfirmed_stock],
@@ -480,7 +481,7 @@ globalThis.ResellerTools = (() => {
     if(!node.reportValidity())return;
     const v=new FormData(node),items=[...node.querySelectorAll('[name="qty"]')].map(e=>({id:e.dataset.item,quantity:Number(e.value)}));
     const data=await post("/bundle",{items,discount_bps:cents(v,"discount_bps"),offer_cents:cents(v,"offer_cents",true),fee_bps:cents(v,"fee_bps"),fixed_cents:cents(v,"fixed_cents"),target_profit_cents:cents(v,"target_profit_cents")});
-    if(!node.isConnected)return;
+    if(!node.isConnected||JSON.stringify([...new FormData(node)].filter(([k])=>!["bundle_title","bundle_description"].includes(k)))!==JSON.stringify([...v].filter(([k])=>!["bundle_title","bundle_description"].includes(k))))return;
     const c=data.currency;node.querySelector("[data-bundle-result]").innerHTML=summary([["Total asking price",showMoney(data.asking_cents,c)],["Stock costs",showMoney(data.cost_cents,c)],["Offer",showMoney(data.offer_cents,c)],["Estimated profit",showMoney(data.profit_cents,c)],["Break-even",showMoney(data.break_even_cents,c)],["Minimum acceptable offer",showMoney(data.minimum_offer_cents,c)]])
       +(data.items.some(i=>/^(default|estimated|average)/.test(String(i.cost_source||"")))?'<p class="muted">Some acquisition costs are estimates.</p>':"")
       +title("Manual listing preparation")
@@ -564,8 +565,8 @@ globalThis.ResellerTools = (() => {
     if(pendingAction)return;
     if(a.startsWith("library-")){await libraryAction(a,id,ctx);return;}
     if(a.startsWith("photo-index-")){await photoIndexAction(a,ctx);return;}
-    const inPlace=["add-comparable","remove-comparable","add-task","remove-task"].includes(a);
-    if(inPlace){const owner=button.closest("form");if(owner)dirty.add(owner);}
+    const inPlace=["add-comparable","remove-comparable","add-task","remove-task","book-copy"].includes(a);
+    if(inPlace){const owner=button.closest("form");if(owner&&a!=="book-copy")dirty.add(owner);}
     else if(dialog.open&&dirty.size&&!window.confirm("Discard unsaved changes?"))return;
     button.disabled=true;
     try{
@@ -585,8 +586,8 @@ globalThis.ResellerTools = (() => {
       else if(a==="sale")await saleTools(id);
       else if(a==="bundle")await bundleForm();
       else if(a==="book-discovery")await bookDiscovery(ctx?.values||{});
-      else if(a==="book-review"){const proposal=ctx?.data?.candidates[Number(id)];if(!proposal)throw Error("Suggestion expired");await bundleForm(proposal,ctx.values);}
-      else if(a==="book-copy"){const node=button.closest("form");if(!ctx?.quote||!node)throw Error("Calculate the current bundle first");const v=new FormData(node);await copyTextCompat(get(v,"bundle_title")+"\n\n"+get(v,"bundle_description")+"\n\nOffer: "+showMoney(ctx.quote.offer_cents,ctx.quote.currency));flash("Bundle text copied.");}
+      else if(a==="book-review"){const proposal=ctx?.data?.candidates?.[Number(id)];if(!proposal)throw Error("Suggestion expired");await bundleForm(proposal,ctx.values);}
+      else if(a==="book-copy"){const node=button.closest("form");if(!ctx?.quote||!node)throw Error("Calculate the current bundle first");const v=new FormData(node);try{await copyTextCompat(get(v,"bundle_title")+"\n\n"+get(v,"bundle_description")+"\n\nOffer: "+showMoney(ctx.quote.offer_cents,ctx.quote.currency));flash("Bundle text copied.");}catch{throw Error("Copy failed. Select the prepared title and description manually.");}}
       else if(a==="finance")await loadFinance();
       else if(a==="budget")budgetForm();
       else if(a==="duplicates")await scanDuplicates();
@@ -604,8 +605,8 @@ globalThis.ResellerTools = (() => {
       }
     }catch(err){setError(err);}finally{button.disabled=false;}
   });
-  document.addEventListener("input",e=>{const node=e.target.closest("[data-reseller-form]");if(node?.dataset.resellerForm==="bundle"&&!["bundle_title","bundle_description"].includes(e.target.name)){node.querySelector("[data-bundle-result]")?.replaceChildren();if(context?.kind==="bundle")context.quote=null;}if(node&&!["bundle","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);if(node?.dataset.resellerForm==="source")scheduleDeal(node);});
-  document.addEventListener("change",e=>{const node=e.target.closest("[data-reseller-form]");if(node&&!["bundle","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);});
+  document.addEventListener("input",e=>{const node=e.target.closest("[data-reseller-form]");if(node?.dataset.resellerForm==="book-discovery"){node.querySelector("[data-book-discovery-result]")?.replaceChildren();if(context?.kind==="book-discovery")context.data=null;}if(node?.dataset.resellerForm==="bundle"&&!["bundle_title","bundle_description"].includes(e.target.name)){node.querySelector("[data-bundle-result]")?.replaceChildren();if(context?.kind==="bundle")context.quote=null;}if(node&&!["bundle","book-discovery","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);if(node?.dataset.resellerForm==="source")scheduleDeal(node);});
+  document.addEventListener("change",e=>{const node=e.target.closest("[data-reseller-form]");if(node&&!["bundle","book-discovery","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);});
   document.addEventListener("submit",async e=>{
     const node=e.target,kind=node.dataset.resellerForm;if(!kind)return;
     e.preventDefault();if(pendingAction)return;const ctx=context;const otherDirty=[...dirty].filter(other=>other!==node);const preserveItemDrafts=ctx?.kind==="item"&&["restoration","photo","library-upload","library-edit"].includes(kind);if(otherDirty.length&&!preserveItemDrafts&&!window.confirm("Saving this form will reload the dialog. Discard the other unsaved changes?"))return;const v=new FormData(node),button=node.querySelector('button[type="submit"]');button.disabled=true;error.textContent="";
