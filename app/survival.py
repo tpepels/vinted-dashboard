@@ -90,7 +90,11 @@ def training_rows(runs):
     for episodes in runs.values():
         for active, sold, reason in episodes:
             used = set()
+            prefix_available = _available(active[0])
             for point in active:
+                prefix_available = max(prefix_available, _available(point))
+                if prefix_available > _available(point):
+                    continue
                 age = _days(_at(active[0]), _at(point))
                 bucket = landmark(age)
                 if bucket in used or _available(point) > _at(point) + timedelta(days=1):

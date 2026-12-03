@@ -83,3 +83,9 @@ def test_validated_model_with_monotone_probabilities():
     p=prediction["probabilities"]
     assert p["7"]["probability"] <= p["30"]["probability"] <= p["90"]["probability"]
     assert p["7"]["sample"] >= 30
+
+
+def test_late_prefix_cannot_supply_landmark_exposure():
+    events=[observation(1,0,recorded=20),observation(1,7),observation(1,14),observation(1,21)]
+    rows=survival.training_rows(survival.observation_runs(events,START+timedelta(days=30)))
+    assert len(rows)==1 and rows[0]["anchor_at"]==observation(1,21)["at"]

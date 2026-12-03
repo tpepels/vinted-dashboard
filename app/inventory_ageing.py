@@ -1,6 +1,7 @@
 """Read-only inventory holding and listing ageing report, using canonical data."""
 from collections import defaultdict
 from datetime import date
+import re
 
 from sqlalchemy import select
 from app import models, learning_data, survival
@@ -29,8 +30,10 @@ def purchase_evidence(item, purchases, today):
     valid = []
     for order in purchases:
         state = ((order.status or "")+" "+(order.lifecycle_status or "")).casefold()
-        if usable_purchase(order) and order.occurred_at and (
-                order.is_closed or any(s in state for s in ("paid","completed","delivered","shipped","received"))):
+        tokens = set(re.findall(r"[a-z]+", state))
+        settled = bool(tokens & {"paid","completed","delivered","shipped","received"})
+        blocked = bool(tokens & {"unpaid","pending","awaiting","failed","cancelled","canceled","refunded","disputed"})
+        if usable_purchase(order) and order.occurred_at and settled and not blocked:
             if order.occurred_at.date() <= today:
                 valid.append(order.occurred_at.date())
     if recorded and recorded <= today:

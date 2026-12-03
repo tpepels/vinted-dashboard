@@ -94,6 +94,14 @@ const bootstrap=String.raw`
     if(url.includes("/api/app/settings")){if(options.method==="PATCH")workspace.name=JSON.parse(options.body).name;return {workspace:{...workspace},billing:{enabled:false},security:{derived_encryption_key:false}};}
     if(url.includes("/api/app/diagnostics/status")||url.includes("/api/app/diagnostics/logs"))return {runtime:{environment:"test"},worker:{healthy:true},jobs:[],connector_runs:[],dev_console:window.fixture.devConsole};
     if(url.includes("/api/app/reseller/subjects"))return {items:[bag,{...bag,id:"stock-other",title:"Other stock"}],sales:[]};
+    if(url.includes("/api/app/reseller/ageing")){
+      return {coverage:{stock_records:1,physical_records:1,purchase_dates:1,listing_records:2,publication_dates:1,predictions:1},
+        capital:[{currency:"EUR",known_cents:1000,estimated_cents:0,unknown_records:0}],
+        stocks:[{id:"stock-bag",sku:"BAG-1",title:"Vintage leather bag",category:"bag",quantity:1,purchase_source:"recorded_purchase_date",holding_age_days:120,capital_cents:1000,currency:"EUR",active_listings:1,action:"review_holding"}],
+        listings:[{id:"listing-high",item_id:"stock-bag",title:"Vintage bag",channel:"vinted",category:"bag",listing_age_days:40,prediction:{status:"estimated",observed_age_days:35,observed_at:"2026-12-01T10:00:00Z",probabilities:{"7":{probability:.15,low:.1,high:.25},"30":{probability:.4,low:.3,high:.5}},median_days:50,cohort:"category"},action:"review_listing"},
+          {id:"unknown-book",title:"Uncertain book",channel:"vinted",listing_age_days:null,prediction:{status:"insufficient_validation"},action:"match_stock"}],
+        model:{version:"landmark_km_v1",split_at:"2026-09-01T10:00:00Z",train:100,train_events:40,train_censored:60,validation:30,groups:[{channel:"vinted",landmark:30,train:100,validation:30,model:"global",validated_horizons:[30],metrics:{"30":{scored:25,censored:5,baseline:{brier:.2},global:{brier:.18,predicted:.4,observed:.42,calibration:[{predicted:.4,observed:.42,count:25}]}}}}]}};
+    }
     if(url.includes("/api/app/reseller/books/discover")){
       const params=JSON.parse(options.body),items=[1,2].map(n=>({id:"book-"+n,title:"Book "+n,sku:"B-"+n,available:3,
         isbn:n===1?"9780306406157":"9780140328721",currency:"EUR",quantity:1,ask_cents:400,cost_cents:100,age_days:90}));
@@ -395,7 +403,16 @@ const browserTest=String.raw`
     click('[data-reseller-action="book-discovery"]');await sleep(180);
     result.bookReviewBack=!!q('[data-reseller-form="book-discovery"]')&&q('[data-reseller-form="book-discovery"]').elements.discount_bps.value==="10";
     click('[data-reseller-action="close"]');await sleep(60);
-    await tab("inventory","checks");q("#reconcile-disclosure").open=true;await sleep(180);measure("stock-checks");
+    await tab("inventory","checks");
+    click('[data-reseller-action="stock-ageing"][data-id="stock"]');await sleep(180);
+    const age=q('[data-reseller-form="stock-ageing"]');
+    result.ageingHoldings=!!age&&age.textContent.includes("120 days")&&age.textContent.includes("BAG-1");
+    input('[data-reseller-form="stock-ageing"] [name="ageing_view"]',"listings","change");
+    result.ageingForecast=age.textContent.includes("15%")&&age.textContent.includes("40 days")&&age.textContent.includes("35 days");
+    input('[data-reseller-form="stock-ageing"] [name="ageing_view"]',"validation","change");
+    result.ageingValidation=age.textContent.includes("landmark_km_v1")&&age.textContent.includes("0.18");
+    click('[data-reseller-action="close"]');await sleep(60);
+    q("#reconcile-disclosure").open=true;await sleep(180);measure("stock-checks");
     result.stockMatchingNested=q("#reconcile-disclosure").open&&q("#reconcile-summary").textContent.includes("No candidate matches");
     const reconGate=holdRequest("/api/app/reconciliation");const reconTask=reconcile();await reconGate.arrived;
     await tab("inventory","items");const visibleInventory=state.inventoryItems;reconGate.release();await reconTask;
@@ -626,7 +643,7 @@ try {
       && result.monthlyOrdersYtd.includes("20"),
     "Monthly table must follow period and cumulative order totals");
   assert(result.salesRevenue.includes("37"),"Sales lifetime metrics must remain unchanged");
-  for(const key of ["todayIsolation","inventoryActions","restorationSections","photoDraftPreserved","stockMatchingNested","favouriteMenus","favouriteSort","favouriteToolbarSort","favouriteFailurePreserved","shortlistLoaded","shortlistFailurePreserved","listingInitial","listingStatsVisible","listingHeaderSort","listingToolbarSort","duplicateScope","zeroFavourites","emptyListings","bundleSearch","financePriority","marketplaceCards","settingsDraft","settingsTabAccessibility","concurrentNotices","noticeDismiss","dialogLocked","photoFilePreserved","cancelPreservesDraft","reconciliationIsolated","auditStops","auditResumes","cameraCancelled","largeInventory","approxDateSort","currencySort","rawCurrency","financeFailureLabel","financeRecovery","settingsSerialized","diagnosticsStops","diagnosticsResumes","healthConsistent","noticeDedup","noticeBound","listingThumbnails","thumbnailFallback","learningCoverage","learningHorizon","learningFailure","learningRecovery","learningReset","photoLibrary","photoOrder","photoEdit","photoAnalysis","photoUpload","photoLibraryFits","photoIndex","photoIndexQueued","photoBatchPreview","photoBatchApplied","bookDiscovery","bookDiscoveryFits","bookReview","bookQuoteInvalidated","bookRecalculated","bookReviewBack"]){
+  for(const key of ["todayIsolation","inventoryActions","restorationSections","photoDraftPreserved","stockMatchingNested","favouriteMenus","favouriteSort","favouriteToolbarSort","favouriteFailurePreserved","shortlistLoaded","shortlistFailurePreserved","listingInitial","listingStatsVisible","listingHeaderSort","listingToolbarSort","duplicateScope","zeroFavourites","emptyListings","bundleSearch","financePriority","marketplaceCards","settingsDraft","settingsTabAccessibility","concurrentNotices","noticeDismiss","dialogLocked","photoFilePreserved","cancelPreservesDraft","reconciliationIsolated","auditStops","auditResumes","cameraCancelled","largeInventory","approxDateSort","currencySort","rawCurrency","financeFailureLabel","financeRecovery","settingsSerialized","diagnosticsStops","diagnosticsResumes","healthConsistent","noticeDedup","noticeBound","listingThumbnails","thumbnailFallback","learningCoverage","learningHorizon","learningFailure","learningRecovery","learningReset","photoLibrary","photoOrder","photoEdit","photoAnalysis","photoUpload","photoLibraryFits","photoIndex","photoIndexQueued","photoBatchPreview","photoBatchApplied","bookDiscovery","bookDiscoveryFits","bookReview","bookQuoteInvalidated","bookRecalculated","bookReviewBack","ageingHoldings","ageingForecast","ageingValidation"]){
     assert.equal(result[key],true,width+"px "+key+": "+JSON.stringify(result));
   }
   for(const [name,metrics] of Object.entries(result.pages)){

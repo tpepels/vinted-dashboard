@@ -457,7 +457,9 @@ globalThis.ResellerTools = (() => {
     const t=token,days=Number(new FormData(node).get("history_days")),host=node.querySelector("[data-ageing-result]");
     host.textContent="Evaluating local observations…";
     context={kind:"stock-ageing",days};
-    const data=await api(prefix+"/ageing?days="+encodeURIComponent(days));
+    let data;
+    try{data=await api(prefix+"/ageing?days="+encodeURIComponent(days));}
+    catch(e){if(t===token&&node.isConnected)host.textContent="Ageing evaluation failed: "+e.message;return;}
     if(t!==token||!node.isConnected||Number(new FormData(node).get("history_days"))!==days)return;
     context={kind:"stock-ageing",days,data,page:0};
     renderAgeing(node);
