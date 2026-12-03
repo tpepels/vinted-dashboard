@@ -369,7 +369,7 @@ function feedColumnMode(header, direction) {
   return "column:" + encodeURIComponent(feedColumnKey(header)) + ":" + direction;
 }
 function configureFeedSort(table, control) {
-  if (!control) return;
+  if (!control || !table?.tHead?.rows[0]) return;
   const previous = control.value;
   control.querySelectorAll("optgroup[data-column-sorts], option[data-column-sort]").forEach(node => node.remove());
   const group = document.createElement("optgroup");
@@ -945,6 +945,7 @@ function metric(label, value, sub) {
 }
 
 function authScreen(which) {
+  flash("");
   if (state.diagnosticsTimer) {
     clearInterval(state.diagnosticsTimer);
     state.diagnosticsTimer = null;
@@ -4920,17 +4921,19 @@ function renderVintedFavourites() {
           + '<button class="btn" type="button" data-favourite-action="download">Download photos</button></div></details></td>'
           + "<td>" + esc(row.status || "—") + "</td>"
           + '<td class="favourite-number"' + sortableValueAttribute(row.favourites) + '>' + esc(row.favourites ?? "—") + "</td>"
-          + "<td>" + esc(favouriteAge(row)) + "</td>"
+          + "<td" + sortableValueAttribute(listingAgeSeconds({...row, channel:"vinted"})) + ">" + esc(favouriteAge(row)) + "</td>"
           + '<td class="favourite-details">' + detail + '</td></tr>';
 
       }).join("") + "</tbody></table>"
     : '<div class="empty">No matching Vinted favourites. Run a Chrome Bridge sync to import them.</div>';
   const host = $("#favourites-table");
-  const openDetails = new Set(Array.from(host.querySelectorAll("details[open]"), node => node.closest("[data-favourite-id]")?.dataset.favouriteId));
+  const openDetails = new Set(Array.from(host.querySelectorAll("details.favourite-expanded[open]"), node => node.closest("[data-favourite-id]")?.dataset.favouriteId));
+  const openActions = new Set(Array.from(host.querySelectorAll("details.row-action-menu[open]"), node => node.closest("[data-favourite-id]")?.dataset.favouriteId));
   const configured = globalThis.CategoryTables?.markup("favourite", markup, rows) || markup;
   if (replaceStableTable("#favourites-table", configured)) {
     host.querySelectorAll("[data-favourite-id]").forEach(row => {
-      if (openDetails.has(row.dataset.favouriteId) && row.querySelector("details")) row.querySelector("details").open = true;
+      if (openDetails.has(row.dataset.favouriteId) && row.querySelector(".favourite-expanded")) row.querySelector(".favourite-expanded").open = true;
+      if (openActions.has(row.dataset.favouriteId) && row.querySelector(".row-action-menu")) row.querySelector(".row-action-menu").open = true;
     });
   }
 }
