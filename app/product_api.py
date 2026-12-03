@@ -39,7 +39,7 @@ from app.marketplace_operations import (
 from app.product_models import MarketplaceOperation, CrossChannelAction, ListingIntervention
 from app.listing_performance import change_history
 from app.product_models import SellerWorkflowState
-from app.reseller_models import RestorationRecord, SourcingAssessment
+from app.reseller_models import RestorationRecord, SourcingAssessment, RestorationPhoto
 from app.seller_workflows import states_for, shipping_rows, preparation_rows, operational_tasks, visible_tasks, validate_preparation_stage
 
 from app.auth import (
@@ -3719,7 +3719,11 @@ def vestiaire_photos(item_id: uuid.UUID, context: RequestContext = Depends(requi
         if not draft:
             raise HTTPException(status_code=400, detail="Save a reviewed draft first")
         draft = dict(draft)
-    data, count, total = vestiaire.export_zip(draft)
+        local_photos = list(session.scalars(select(RestorationPhoto.image).where(
+            RestorationPhoto.workspace_id == context.workspace.id,
+            RestorationPhoto.item_id == item_id, RestorationPhoto.phase == "listing"
+        ).order_by(RestorationPhoto.position, RestorationPhoto.created_at, RestorationPhoto.id).limit(12)))
+    data, count, total = vestiaire.export_zip(draft, local_photos=local_photos)
     return Response(content=data, media_type="application/zip", headers={
         "Content-Disposition": 'attachment; filename="vestiaire-listing.zip"',
         "Cache-Control":"no-store", "X-Photos-Available":str(count), "X-Photos-Total":str(total),
