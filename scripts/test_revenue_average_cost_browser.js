@@ -29,6 +29,9 @@ const bootstrap=String.raw`
     return {release,arrived};
   };
   const bag={id:"stock-bag",sku:"BAG-1",title:"Vintage leather bag",category:"bag",quantity:1,location:"Shelf B",cost_cents:1000,recorded_cost_cents:1000,effective_ask_cents:9000,potential_margin_cents:8000,currency:"EUR",stock_authority:"physical",status:"active",attributes:{brand:"Example",model:"Tote",default_price_cents:9000},listings:[]};
+  const thumb="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+  const photoRows=[{id:"photo-one",label:"Front",position:0,width:100,height:80,sha256:"a".repeat(64),url:thumb},{id:"photo-two",label:"Back",position:1,width:100,height:80,sha256:"b".repeat(64),url:thumb}];
+  let indexedJob=null;
   const listingRows=[
     {id:"listing-high",title:"Vintage bag",channel:"vinted",external_id:"10",inventory_category:"bag",inventory_item_id:"stock-bag",status:"active",currency:"EUR",price_cents:9000,favourites:4,views:20,image_url:"https://example.invalid/first.jpg",listed_at:"2026-09-01T00:00:00Z"},
     {id:"listing-low",title:"Vintage bag",channel:"vinted",external_id:"11",inventory_category:"bag",status:"active",currency:"EUR",price_cents:1000,favourites:0,views:3,listed_at:"2026-10-01T00:00:00Z"},
@@ -90,8 +93,21 @@ const bootstrap=String.raw`
     if(url.includes("/api/app/extension/devices"))return {devices:[],latest_version:"3.4.27"};
     if(url.includes("/api/app/settings")){if(options.method==="PATCH")workspace.name=JSON.parse(options.body).name;return {workspace:{...workspace},billing:{enabled:false},security:{derived_encryption_key:false}};}
     if(url.includes("/api/app/diagnostics/status")||url.includes("/api/app/diagnostics/logs"))return {runtime:{environment:"test"},worker:{healthy:true},jobs:[],connector_runs:[],dev_console:window.fixture.devConsole};
+    if(url.includes("/api/app/reseller/subjects"))return {items:[bag,{...bag,id:"stock-other",title:"Other stock"}],sales:[]};
+    if(url.includes("/api/app/reseller/photo-index/rebuild")){indexedJob={status:"queued"};return {job_id:"index-job",status:"queued"};}
+    if(url.includes("/api/app/reseller/photo-index"))return {total:photoRows.length,appearance_indexed:photoRows.length,semantic_indexed:0,ocr_indexed:1,model:{status:"not_configured"},ocr_available:true,job:indexedJob,over_limit:false};
+    if(url.includes("/api/app/reseller/photo-import/preview"))return {digest:"mock-digest",groups:[{indices:[0,1],reason:"Nearby capture time"}],files:[{index:0,label:"front.jpg",thumbnail:thumb},{index:1,label:"back.jpg",thumbnail:thumb}]};
+    if(url.includes("/api/app/reseller/photo-import/apply")){window.fixture.batchAssignment=JSON.parse(options.body.get("assignment"));return {added:2,duplicates:0,skipped:0,items:2};}
+    if(url.includes("/api/app/reseller/items/stock-bag/listing-photos")){
+      if(url.endsWith("/order")){const ids=JSON.parse(options.body).ids;photoRows.sort((a,b)=>ids.indexOf(a.id)-ids.indexOf(b.id));return {photos:photoRows};}
+      if(url.endsWith("/edit")){const id=url.split("/").at(-2),row=photoRows.find(p=>p.id===id);window.fixture.photoEdit=JSON.parse(options.body);row.width=80;row.height=100;return row;}
+      if(url.endsWith("/analyze")){const row=photoRows.find(p=>p.id===url.split("/").at(-2));row.ocr={status:"complete",text:"Recognised text",isbn:["9780306406157"]};row.quality={dark_fraction:.2,bright_fraction:.1,edge_strength:12};return row;}
+      if(url.endsWith("/similar"))return {method:"appearance-v1",indexed_photos:1,available_photos:1,matches:[{title:"Comparable book",category:"book",score:.99}],suggestion:{category:"book",evidence:"ISBN checksum"}};
+      if(options.method==="POST"){window.fixture.uploadedFiles=options.body.getAll("photos").map(f=>f.name);photoRows.push({id:"photo-three",label:"New photo",width:100,height:80,sha256:"c".repeat(64),url:thumb});return {added:1,duplicates:0,photos:photoRows};}
+      return {photos:photoRows};
+    }
     if(url.includes("/api/app/reseller/items/stock-bag/restoration"))return {ok:true};
-    if(url.includes("/api/app/reseller/items/stock-bag"))return {item:bag,restoration:{stage:"inspect",tasks:[]},photos:[],expenses:[],extra_unit_cents:0,minutes_per_unit:0};
+    if(url.includes("/api/app/reseller/items/stock-bag"))return {item:bag,restoration:{stage:"inspect",tasks:[]},photos:[],listing_photos:photoRows,expenses:[],extra_unit_cents:0,minutes_per_unit:0};
     if(url.includes("/api/app/reseller/sourcing"))return window.fixture.failShortlist?null:{sources:[{id:"candidate-1",title:"Candidate bag",category:"bag",status:"watch",brand:"Example",model:"Tote",difficulty:"easy",deal:{currency:"EUR",purchase_cents:1000,sale_cents:9000},calculation:{profit_cents:7000,max_purchase_cents:3000}}]};
     if(url.includes("/api/app/reseller/catalog"))return {catalog:[{id:"model-1",brand:"Example",model:"Tote",currency:"EUR",max_buy_cents:3000,resale_low_cents:7000,resale_high_cents:10000,observed:{stock:1,sold:0}}],observed:[]};
     if(url.includes("/api/app/reseller/finance"))return window.fixture.failFinance?null:{totals:[{currency:"EUR",orders:2,complete:1,revenue_cents:10000,profit_cents:7000,net_after_overhead_cents:6500,profit_per_item_cents:7000}],capital:[{currency:"EUR",known_cents:1000,estimated_cents:0,unknown_items:0}],groups:{category:[{label:"Bags",currency:"EUR",orders:2,complete:1,profit_cents:7000}]},months:[],sales:[],expenses:[],cash:[],unknown_date_orders:0};
@@ -324,6 +340,32 @@ const browserTest=String.raw`
     window.fixture.confirm=false;click('[data-reseller-action="close"]');await sleep(30);
     result.cancelPreservesDraft=q("#reseller-dialog").open&&preservedPhoto.elements.photo.files.length===1;
     window.fixture.confirm=true;click('[data-reseller-action="close"]');await sleep(60);
+    click('#inventory-table [data-reseller-action="item"]');await sleep(180);
+    result.photoLibrary=q(".listing-photo-library").querySelectorAll("figure").length===2&&q(".listing-photo-library figure").textContent.includes("Cover photo");
+    click('[data-reseller-action="library-later"][data-id="photo-one"]');await sleep(180);
+    result.photoOrder=q(".listing-photo-library figure").textContent.includes("Back");
+    const edit=q('[data-reseller-form="library-edit"]');edit.closest("details").open=true;edit.elements.rotation.value="90";edit.requestSubmit();await sleep(180);
+    result.photoEdit=window.fixture.photoEdit?.rotation===90&&q(".listing-photo-library figure").textContent.includes("80 × 100");
+    click('[data-reseller-action="library-analyze"]');await sleep(180);
+    result.photoAnalysis=q("#listing-photo-analysis").textContent.includes("9780306406157")&&q("#listing-photo-analysis").textContent.includes("Suggested category");
+    const upload=q('[data-reseller-form="library-upload"]'),listingFiles=new DataTransfer();
+    listingFiles.items.add(new File(["listing"],"new.jpg",{type:"image/jpeg"}));upload.elements.photos.files=listingFiles.files;
+    upload.elements.photos.dispatchEvent(new Event("change",{bubbles:true}));upload.requestSubmit();await sleep(180);
+    result.photoUpload=window.fixture.uploadedFiles?.[0]==="new.jpg"&&q(".listing-photo-library").querySelectorAll("figure").length===3;
+    const libraryBox=q(".listing-photo-library");result.photoLibraryFits=libraryBox.scrollWidth<=libraryBox.clientWidth+3;
+    click('[data-reseller-action="close"]');await sleep(60);
+    click('[data-reseller-action="photo-batch"]');await sleep(180);
+    result.photoIndex=q("#photo-index-status").textContent.includes("Appearance indexed");
+    q("#photo-index-status").closest("details").open=true;click('[data-reseller-action="photo-index-rebuild"]');await sleep(180);
+    result.photoIndexQueued=q("#photo-index-status").textContent.includes("queued");
+    const batch=q('[data-reseller-form="photo-batch"]'),batchFiles=new DataTransfer();
+    for(const name of ["front.jpg","back.jpg"])batchFiles.items.add(new File(["photo"],name,{type:"image/jpeg"}));
+    batch.elements.photos.files=batchFiles.files;batch.elements.photos.dispatchEvent(new Event("change",{bubbles:true}));
+    batch.requestSubmit();await sleep(180);
+    result.photoBatchPreview=q("#photo-batch-preview").querySelectorAll(".photo-import-row").length===2&&batch.elements.photos.files.length===2;
+    q('[data-photo-group="0"]').value="stock-bag";q('[data-photo-file="1"]').value="stock-other";
+    batch.requestSubmit();await sleep(180);
+    result.photoBatchApplied=window.fixture.batchAssignment?.items.join(",")==="stock-bag,stock-other"&&!q("#reseller-dialog").open;
     await tab("inventory","checks");q("#reconcile-disclosure").open=true;await sleep(180);measure("stock-checks");
     result.stockMatchingNested=q("#reconcile-disclosure").open&&q("#reconcile-summary").textContent.includes("No candidate matches");
     const reconGate=holdRequest("/api/app/reconciliation");const reconTask=reconcile();await reconGate.arrived;
@@ -555,7 +597,7 @@ try {
       && result.monthlyOrdersYtd.includes("20"),
     "Monthly table must follow period and cumulative order totals");
   assert(result.salesRevenue.includes("37"),"Sales lifetime metrics must remain unchanged");
-  for(const key of ["todayIsolation","inventoryActions","restorationSections","photoDraftPreserved","stockMatchingNested","favouriteMenus","favouriteSort","favouriteToolbarSort","favouriteFailurePreserved","shortlistLoaded","shortlistFailurePreserved","listingInitial","listingStatsVisible","listingHeaderSort","listingToolbarSort","duplicateScope","zeroFavourites","emptyListings","bundleSearch","financePriority","marketplaceCards","settingsDraft","settingsTabAccessibility","concurrentNotices","noticeDismiss","dialogLocked","photoFilePreserved","cancelPreservesDraft","reconciliationIsolated","auditStops","auditResumes","cameraCancelled","largeInventory","approxDateSort","currencySort","rawCurrency","financeFailureLabel","financeRecovery","settingsSerialized","diagnosticsStops","diagnosticsResumes","healthConsistent","noticeDedup","noticeBound","listingThumbnails","thumbnailFallback","learningCoverage","learningHorizon","learningFailure","learningRecovery","learningReset"]){
+  for(const key of ["todayIsolation","inventoryActions","restorationSections","photoDraftPreserved","stockMatchingNested","favouriteMenus","favouriteSort","favouriteToolbarSort","favouriteFailurePreserved","shortlistLoaded","shortlistFailurePreserved","listingInitial","listingStatsVisible","listingHeaderSort","listingToolbarSort","duplicateScope","zeroFavourites","emptyListings","bundleSearch","financePriority","marketplaceCards","settingsDraft","settingsTabAccessibility","concurrentNotices","noticeDismiss","dialogLocked","photoFilePreserved","cancelPreservesDraft","reconciliationIsolated","auditStops","auditResumes","cameraCancelled","largeInventory","approxDateSort","currencySort","rawCurrency","financeFailureLabel","financeRecovery","settingsSerialized","diagnosticsStops","diagnosticsResumes","healthConsistent","noticeDedup","noticeBound","listingThumbnails","thumbnailFallback","learningCoverage","learningHorizon","learningFailure","learningRecovery","learningReset","photoLibrary","photoOrder","photoEdit","photoAnalysis","photoUpload","photoLibraryFits","photoIndex","photoIndexQueued","photoBatchPreview","photoBatchApplied"]){
     assert.equal(result[key],true,width+"px "+key+": "+JSON.stringify(result));
   }
   for(const [name,metrics] of Object.entries(result.pages)){
