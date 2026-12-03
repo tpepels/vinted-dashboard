@@ -121,7 +121,7 @@
         <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="inventory-prep-panel" data-workspace-tab="prep">Preparation</button>
         <button class="dashboard-tab" role="tab" type="button" aria-selected="false" aria-controls="reconcile" data-workspace-tab="match">Match stock</button>
         </div>
-        <div id="inventory-prep-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="inventory:prep"><div class="card form"><h2>Stock preparation</h2><p class="muted">Unlisted physical stock.</p><div class="form-grid"><label>Search<input type="search" id="prep-search"></label><label>Category<select id="prep-category"><option value="">All categories</option><option value="bag">Bags</option><option value="book">Books</option></select></label><label>Stage<select id="prep-filter"><option value="">All stages</option><option value="inspect">Inspect</option><option value="restore">Restore</option><option value="photograph">Photograph</option><option value="ready">Ready to list</option></select></label></div><div id="prep-workflows" class="workflow-cards"></div></div></div>
+        <div id="inventory-prep-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="inventory:prep"><div class="card form"><h2>Stock preparation</h2><p class="muted">Unlisted physical stock.</p><div class="form-grid"><label>Search<input type="search" id="prep-search"></label><label>Category<select id="prep-category"><option value="">All categories</option></select></label><label>Stage<select id="prep-filter"><option value="">All stages</option><option value="inspect">Inspect</option><option value="restore">Restore</option><option value="photograph">Photograph</option><option value="ready">Ready to list</option></select></label></div><div id="prep-workflows" class="workflow-cards"></div></div></div>
         <div id="inventory-items-panel" class="dashboard-tab-panel" role="tabpanel" data-workspace-panel="inventory:items">
         <div class="toolbar standard-toolbar dashboard-primary-toolbar">
           <input id="inventory-q" class="search" placeholder="Find an item by title or SKU" aria-label="Find inventory">
@@ -521,7 +521,7 @@
         </div>
         <div id="listings-browse-panel" class="dashboard-tab-panel" role="tabpanel" data-workspace-panel="listings:browse">
         <div class="toolbar listing-toolbar dashboard-primary-toolbar">
-          <input id="listing-search" class="search" placeholder="Search title or SKU">
+          <input id="listing-search" class="search" placeholder="Search title or SKU" aria-label="Search listings">
           <select id="listing-category" aria-label="Item category"><option value="">All categories</option></select>
           <select id="listing-channel" aria-label="Marketplace">
             <option value="">All marketplaces</option>
