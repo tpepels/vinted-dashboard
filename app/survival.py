@@ -372,6 +372,8 @@ class SurvivalModel:
         return {**p,"cohort":cohort,"method":method,"median_days":curve.median()} if p else None
 
     def report(self):
+        if hasattr(self,"registry_report"):
+            return self.registry_report
         return {"version":VERSION,"since":iso(self.since),"as_of":iso(self.end),
                 "split_at":iso(self.split),"event_digest":self.digest,
                 "train":len(self.train),"validation":len(self.validation),

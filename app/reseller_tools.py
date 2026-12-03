@@ -432,7 +432,8 @@ def deal_calculator(payload: Deal, context: RequestContext = Depends(require_con
 def _purchase_model(session, ws, now):
     since=now-timedelta(days=365)
     try:
-        return survival.SurvivalModel(learning_data.read_events(session,ws,since,now),since,now)
+        from app.model_registry import inference
+        return inference(session,ws,learning_data.read_events(session,ws,since,now),since,now)
     except learning_data.LearningDataLimit:
         return None
 

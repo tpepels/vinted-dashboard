@@ -65,7 +65,8 @@ def _listing_row(listing, item, model, end):
 
 def build_report(session, workspace_id, since, end):
     events = learning_data.read_events(session,workspace_id,since,end)
-    model = survival.SurvivalModel(events,since,end)
+    from app.model_registry import inference
+    model = inference(session,workspace_id,events,since,end)
     items = session.execute(select(models.InventoryItem).where(
         models.InventoryItem.workspace_id==workspace_id,models.InventoryItem.status=="active",
         models.InventoryItem.quantity>0).limit(MAX_STOCK_ROWS+1)).scalars().all()

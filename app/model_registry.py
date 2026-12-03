@@ -1,0 +1,136 @@
+"""Local scheduled retraining, immutable model artifacts and reviewed activation."""
+from datetime import datetime, timedelta, timezone
+import uuid
+from sqlalchemy import select
+from app import db, models, learning_data, survival
+from app.learning_models import LearningModelVersion
+from app.product_models import SellerWorkflowState, BackgroundJob
+from app.reseller_repository import lock_workspace
+
+POLICY="learning-training-policy"
+MAX_AGE=timedelta(days=30)
+
+def now_utc():
+    return datetime.now(timezone.utc)
+
+def policy(session, ws):
+    row=session.get(SellerWorkflowState,(ws,POLICY))
+    return dict(row.data) if row else None
+
+def save_policy(session,ws,data):
+    row=session.get(SellerWorkflowState,(ws,POLICY))
+    if row is None:
+        row=SellerWorkflowState(workspace_id=ws,task_key=POLICY)
+        session.add(row)
+    row.data=data
+    row.updated_at=now_utc()
+
+def artifact(model):
+    return {"version":survival.VERSION,
+            "curves":[{"base":list(base),"cohort":list(cohort),"n":curve.n,"times":curve.times,
+                       "steps":curve.steps} for (base,cohort),curve in sorted(model.curves.items(),key=lambda x:repr(x[0]))],
+            "gates":[{"base":list(base),"method":method,"horizons":sorted(h)} for base,(method,h) in sorted(model.gates.items())]}
+
+def eligible(report):
+    return any(g["validated_horizons"] for g in report["groups"])
+
+def restore(row,events,since,end):
+    a=row.artifact
+    if a.get("version")!=survival.VERSION or learning_data.stable_digest(a)!=row.digest:
+        raise ValueError("Incompatible or damaged fitted model")
+    m=survival.SurvivalModel.__new__(survival.SurvivalModel)
+    m.since,m.end=since,end
+    m.runs=survival.observation_runs(events,end)
+    m.curves={}
+    for c in a["curves"]:
+        curve=survival.Curve.__new__(survival.Curve)
+        curve.n,curve.times,curve.steps=c["n"],c["times"],c["steps"]
+        m.curves[(tuple(c["base"]),tuple(c["cohort"]))]=curve
+    m.gates={tuple(g["base"]):(g["method"],set(g["horizons"])) for g in a["gates"]}
+    stale=end-row.created_at>MAX_AGE
+    if stale:m.gates={}
+    m.registry_report={**row.report,"registry_version_id":str(row.id),"registry_status":"expired" if stale else "active",
+                       "inference_as_of":learning_data.iso(end)}
+    return m
+
+def inference(session,ws,events,since,end):
+    p=policy(session,ws)
+    if p is None:
+        return survival.SurvivalModel(events,since,end)
+    ident=p.get("active_id")
+    row=session.get(LearningModelVersion,uuid.UUID(ident)) if ident else None
+    if row and row.workspace_id==ws and eligible(row.report):
+        try:return restore(row,events,since,end)
+        except ValueError:pass
+    # Explicit registry mode with no accepted version: do not silently fit and serve.
+    m=survival.SurvivalModel([],since,end)
+    m.runs=survival.observation_runs(events,end)
+    m.registry_report={**m.report(),"registry_status":"no_active_model"}
+    return m
+
+def queue_locked(session,ws,payload,now):
+    existing=session.execute(select(BackgroundJob).where(BackgroundJob.workspace_id==ws,
+        BackgroundJob.job_type=="learning_train",BackgroundJob.status.in_(["queued","running"]))).scalars().first()
+    if existing:return existing
+    job=BackgroundJob(workspace_id=ws,job_type="learning_train",payload=payload,status="queued",available_at=now)
+    session.add(job);session.flush()
+    return job
+
+def schedule_due():
+    now=now_utc()
+    with db.session_scope() as session:
+        ids=[r.workspace_id for r in session.execute(select(SellerWorkflowState).where(
+            SellerWorkflowState.task_key==POLICY)).scalars() if r.data.get("enabled")]
+    for ws in ids:
+        with db.session_scope() as session:
+            lock_workspace(session,ws)
+            p=policy(session,ws)
+            if not p or not p.get("enabled"):continue
+            due=datetime.fromisoformat(p["next_at"]) if p.get("next_at") else now
+            if due>now:continue
+            queue_locked(session,ws,{"scheduled":True,"days":p["days"]},now)
+            save_policy(session,ws,{**p,"next_at":learning_data.iso(now+timedelta(days=p["interval_days"]))})
+
+def train(workspace_id,payload):
+    now=now_utc();days=int(payload.get("days",365))
+    if not 90<=days<=730:raise ValueError("Training history must be 90–730 days")
+    since=now-timedelta(days=days)
+    with db.session_scope() as session:
+        p=policy(session,workspace_id)
+        if payload.get("scheduled") and not (p or {}).get("enabled"):
+            return {"status":"disabled"}
+        events=learning_data.read_events(session,workspace_id,since,now)
+    model=survival.SurvivalModel(events,since,now)
+    a=artifact(model);report=model.report()
+    with db.session_scope() as session:
+        lock_workspace(session,workspace_id)
+        if session.get(models.Workspace,workspace_id) is None:raise ValueError("Workspace removed")
+        row=LearningModelVersion(workspace_id=workspace_id,created_at=now,artifact=a,report=report,
+                                 digest=learning_data.stable_digest(a))
+        session.add(row);session.flush()
+        return {"version_id":str(row.id),"eligible":eligible(report)}
+
+def status(session,ws):
+    p=policy(session,ws)
+    versions=session.execute(select(LearningModelVersion.id,LearningModelVersion.created_at,LearningModelVersion.report,
+        LearningModelVersion.digest).where(LearningModelVersion.workspace_id==ws).order_by(
+        LearningModelVersion.created_at.desc()).limit(100)).all()
+    jobs=session.execute(select(BackgroundJob).where(BackgroundJob.workspace_id==ws,
+        BackgroundJob.job_type=="learning_train").order_by(BackgroundJob.created_at.desc()).limit(10)).scalars()
+    return {"policy":p,"versions":[{"id":str(r.id),"created_at":learning_data.iso(r.created_at),"eligible":eligible(r.report),
+            "train":r.report["train"],"validation":r.report["validation"],"groups":r.report["groups"],"digest":r.digest,
+            "expired":now_utc()-r.created_at>MAX_AGE} for r in versions],
+            "jobs":[{"id":str(j.id),"status":j.status,"created_at":learning_data.iso(j.created_at),"error":j.last_error} for j in jobs]}
+
+def activate(session,ws,ident):
+    p=policy(session,ws) or {"enabled":False,"days":365,"interval_days":7}
+    if ident:
+        row=session.get(LearningModelVersion,ident)
+        if row is None or row.workspace_id!=ws:raise ValueError("Model version not found")
+        if not eligible(row.report) or now_utc()-row.created_at>MAX_AGE:
+            raise ValueError("Model lacks current validation support")
+        if row.artifact.get("version")!=survival.VERSION or learning_data.stable_digest(row.artifact)!=row.digest:
+            raise ValueError("Incompatible or damaged fitted model")
+    history=[*p.get("activation_history",[]),{"at":learning_data.iso(now_utc()),"previous_id":p.get("active_id"),
+                                             "active_id":str(ident) if ident else None}]
+    save_policy(session,ws,{**p,"active_id":str(ident) if ident else None,"activation_history":history})
