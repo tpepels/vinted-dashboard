@@ -148,7 +148,9 @@ from app.workspace_bootstrap import (
 from app.reseller_tools import router as reseller_router, inventory_financial_fields
 
 router = APIRouter()
+from app.photo_api import router as photo_router
 router.include_router(reseller_router)
+router.include_router(photo_router)
 APP_NAME = os.getenv("APP_NAME", "Reseller Dashboard").strip() or "Reseller Dashboard"
 
 
