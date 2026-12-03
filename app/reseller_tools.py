@@ -172,6 +172,7 @@ class BundleInput(BaseModel):
 
 
 class BookDiscoveryInput(BaseModel):
+    currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")] = "EUR"
     max_unit_cents: Money = 1000
     min_age_days: Annotated[StrictInt, Field(ge=0, le=3650)] = 0
     size: Annotated[StrictInt, Field(ge=2, le=10)] = 4
@@ -865,8 +866,11 @@ def discover_books(payload:BookDiscoveryInput,context:RequestContext=Depends(req
                          "ask_cents":_ask(item,listings[item.id]),
                          "cost_cents":economics["actual_investment_cents"],
                          "cost_source":economics["cost_source"],"estimated":economics["estimated"]})
-        candidates=book_bundles.discover(rows,**payload.model_dump())
+        values=payload.model_dump(exclude={"currency"})
+        matching=[r for r in rows if r["currency"]==payload.currency]
+        candidates=book_bundles.discover(matching,**values)
         return {"physical_books":len(rows),"unconfirmed_stock":len(items)-len(rows),
+                "other_currency":len(rows)-len(matching),
                 "missing_isbn":sum(r["isbn"] is None for r in rows),
                 "missing_age":sum(r["age_days"] is None for r in rows),
                 "missing_cost":sum(r["cost_cents"] is None for r in rows),

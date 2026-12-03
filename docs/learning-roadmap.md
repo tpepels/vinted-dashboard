@@ -175,3 +175,7 @@ copy the editable manual draft. No marketplace publication or stock reservation
 is performed. Alternatives may overlap. The existing bulk editor supports a
 confirmed count of remaining physical book copies through the canonical stock
 baseline function; ISBN groups never merge inventory records automatically.
+
+The discovery form applies monetary thresholds in a selected currency and includes
+coverage, review and quote-invalidation tests in the existing five-viewport
+browser suite. Actual browser CI and real stock acceptance remain outstanding.

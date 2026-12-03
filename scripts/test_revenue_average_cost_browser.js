@@ -94,6 +94,21 @@ const bootstrap=String.raw`
     if(url.includes("/api/app/settings")){if(options.method==="PATCH")workspace.name=JSON.parse(options.body).name;return {workspace:{...workspace},billing:{enabled:false},security:{derived_encryption_key:false}};}
     if(url.includes("/api/app/diagnostics/status")||url.includes("/api/app/diagnostics/logs"))return {runtime:{environment:"test"},worker:{healthy:true},jobs:[],connector_runs:[],dev_console:window.fixture.devConsole};
     if(url.includes("/api/app/reseller/subjects"))return {items:[bag,{...bag,id:"stock-other",title:"Other stock"}],sales:[]};
+    if(url.includes("/api/app/reseller/books/discover")){
+      const params=JSON.parse(options.body),items=[1,2].map(n=>({id:"book-"+n,title:"Book "+n,sku:"B-"+n,available:3,
+        isbn:n===1?"9780306406157":"9780140328721",currency:"EUR",quantity:1,ask_cents:400,cost_cents:100,age_days:90}));
+      window.fixture.bookDiscoveryParams=params;
+      return {physical_books:2,unconfirmed_stock:0,missing_isbn:0,missing_age:0,missing_cost:0,other_currency:0,
+        edition_groups:items.map(r=>({isbn:r.isbn,copies:3,items:[r]})),candidate_count:1,
+        candidates:[{items,currency:"EUR",reasons:[{field:"author",value:"Writer"}],oldest_age_days:90,offer_cents:720,profit_cents:520}]};
+    }
+    if(url.endsWith("/api/app/reseller/bundle")){
+      const params=JSON.parse(options.body);window.fixture.bundleParams=params;
+      const items=params.items.map(r=>({...r,title:r.id==="book-1"?"Book 1":"Book 2",ask_cents:400,cost_cents:100,cost_source:"inventory"}));
+      const count=items.reduce((n,r)=>n+r.quantity,0),ask=count*400,offer=params.offer_cents??Math.round(ask*(1-params.discount_bps/10000));
+      return {currency:"EUR",items,asking_cents:ask,cost_cents:count*100,offer_cents:offer,profit_cents:offer-count*100,
+        break_even_cents:count*100,minimum_offer_cents:count*100};
+    }
     if(url.includes("/api/app/reseller/photo-index/rebuild")){indexedJob={status:"queued"};return {job_id:"index-job",status:"queued"};}
     if(url.includes("/api/app/reseller/photo-index"))return {total:photoRows.length,appearance_indexed:photoRows.length,semantic_indexed:0,ocr_indexed:1,model:{status:"not_configured"},ocr_available:true,job:indexedJob,over_limit:false};
     if(url.includes("/api/app/reseller/photo-import/preview"))return {digest:"mock-digest",groups:[{indices:[0,1],reason:"Nearby capture time"}],files:[{index:0,label:"front.jpg",thumbnail:thumb},{index:1,label:"back.jpg",thumbnail:thumb}]};
@@ -366,6 +381,20 @@ const browserTest=String.raw`
     q('[data-photo-group="0"]').value="stock-bag";q('[data-photo-file="1"]').value="stock-other";
     batch.requestSubmit();await sleep(180);
     result.photoBatchApplied=window.fixture.batchAssignment?.items.join(",")==="stock-bag,stock-other"&&!q("#reseller-dialog").open;
+    click('[data-reseller-action="book-discovery"]');await sleep(180);
+    const discovery=q('[data-reseller-form="book-discovery"]');
+    result.bookDiscovery=!!discovery&&discovery.textContent.includes("Book 1")&&discovery.textContent.includes("9780306406157")&&window.fixture.bookDiscoveryParams.currency==="EUR";
+    const bookBox=q("#reseller-dialog-body");result.bookDiscoveryFits=bookBox.scrollWidth<=bookBox.clientWidth+3;
+    click('[data-reseller-action="book-review"]');await sleep(180);
+    const quote=q('[data-reseller-form="bundle"]');
+    result.bookReview=!!quote&&quote.elements.bundle_description.value.includes("Book 1")&&window.fixture.bundleParams.discount_bps===1000;
+    quote.querySelector('[name="qty"]').value="2";quote.querySelector('[name="qty"]').dispatchEvent(new Event("input",{bubbles:true}));
+    result.bookQuoteInvalidated=!quote.querySelector('[data-reseller-action="book-copy"]');
+    quote.requestSubmit();await sleep(180);
+    result.bookRecalculated=window.fixture.bundleParams.items[0].quantity===2&&quote.elements.bundle_description.value.includes("2 × Book 1");
+    click('[data-reseller-action="book-discovery"]');await sleep(180);
+    result.bookReviewBack=!!q('[data-reseller-form="book-discovery"]')&&q('[data-reseller-form="book-discovery"]').elements.discount_bps.value==="10";
+    click('[data-reseller-action="close"]');await sleep(60);
     await tab("inventory","checks");q("#reconcile-disclosure").open=true;await sleep(180);measure("stock-checks");
     result.stockMatchingNested=q("#reconcile-disclosure").open&&q("#reconcile-summary").textContent.includes("No candidate matches");
     const reconGate=holdRequest("/api/app/reconciliation");const reconTask=reconcile();await reconGate.arrived;
@@ -597,7 +626,7 @@ try {
       && result.monthlyOrdersYtd.includes("20"),
     "Monthly table must follow period and cumulative order totals");
   assert(result.salesRevenue.includes("37"),"Sales lifetime metrics must remain unchanged");
-  for(const key of ["todayIsolation","inventoryActions","restorationSections","photoDraftPreserved","stockMatchingNested","favouriteMenus","favouriteSort","favouriteToolbarSort","favouriteFailurePreserved","shortlistLoaded","shortlistFailurePreserved","listingInitial","listingStatsVisible","listingHeaderSort","listingToolbarSort","duplicateScope","zeroFavourites","emptyListings","bundleSearch","financePriority","marketplaceCards","settingsDraft","settingsTabAccessibility","concurrentNotices","noticeDismiss","dialogLocked","photoFilePreserved","cancelPreservesDraft","reconciliationIsolated","auditStops","auditResumes","cameraCancelled","largeInventory","approxDateSort","currencySort","rawCurrency","financeFailureLabel","financeRecovery","settingsSerialized","diagnosticsStops","diagnosticsResumes","healthConsistent","noticeDedup","noticeBound","listingThumbnails","thumbnailFallback","learningCoverage","learningHorizon","learningFailure","learningRecovery","learningReset","photoLibrary","photoOrder","photoEdit","photoAnalysis","photoUpload","photoLibraryFits","photoIndex","photoIndexQueued","photoBatchPreview","photoBatchApplied"]){
+  for(const key of ["todayIsolation","inventoryActions","restorationSections","photoDraftPreserved","stockMatchingNested","favouriteMenus","favouriteSort","favouriteToolbarSort","favouriteFailurePreserved","shortlistLoaded","shortlistFailurePreserved","listingInitial","listingStatsVisible","listingHeaderSort","listingToolbarSort","duplicateScope","zeroFavourites","emptyListings","bundleSearch","financePriority","marketplaceCards","settingsDraft","settingsTabAccessibility","concurrentNotices","noticeDismiss","dialogLocked","photoFilePreserved","cancelPreservesDraft","reconciliationIsolated","auditStops","auditResumes","cameraCancelled","largeInventory","approxDateSort","currencySort","rawCurrency","financeFailureLabel","financeRecovery","settingsSerialized","diagnosticsStops","diagnosticsResumes","healthConsistent","noticeDedup","noticeBound","listingThumbnails","thumbnailFallback","learningCoverage","learningHorizon","learningFailure","learningRecovery","learningReset","photoLibrary","photoOrder","photoEdit","photoAnalysis","photoUpload","photoLibraryFits","photoIndex","photoIndexQueued","photoBatchPreview","photoBatchApplied","bookDiscovery","bookDiscoveryFits","bookReview","bookQuoteInvalidated","bookRecalculated","bookReviewBack"]){
     assert.equal(result[key],true,width+"px "+key+": "+JSON.stringify(result));
   }
   for(const [name,metrics] of Object.entries(result.pages)){
