@@ -15,6 +15,7 @@ from PIL import Image
 from sqlalchemy import select, update
 
 from app import models
+from app.reseller_models import RestorationPhoto
 from app.constants import Channel, ItemCategory, ListingStatus
 from app.cross_channel import reconcile_sale_state
 from app.stock_relations import confirm_physical_relation
@@ -80,10 +81,14 @@ def preview(session, workspace_id, item_id, candidate):
     item = owned_item(session, workspace_id, item_id)
     listing = current_listing(session, workspace_id, item_id)
     draft = prepare(item, candidate)
+    local_photos = [f"/api/app/reseller/photos/{identifier}?v={(analysis or {}).get('sha256','')}"
+        for identifier,analysis in session.execute(select(RestorationPhoto.id,RestorationPhoto.analysis).where(
+            RestorationPhoto.workspace_id==workspace_id,RestorationPhoto.item_id==item_id,
+            RestorationPhoto.phase=="listing").order_by(RestorationPhoto.position,RestorationPhoto.created_at,RestorationPhoto.id).limit(12))]
     eligible = item.category not in {ItemCategory.BOOK, ItemCategory.ELECTRONICS,
         ItemCategory.HOME, ItemCategory.TOYS_GAMES, ItemCategory.MEDIA, ItemCategory.ART_CRAFTS}
     return {
-        "draft": draft, "eligible": eligible,
+        "draft": draft, "eligible": eligible, "local_photos": local_photos,
         "categories": CATEGORIES, "conditions": CONDITIONS,
         "stock": item.quantity, "seller_url": SELL_URL, "guide_url": GUIDE_URL,
         "api_access_url": API_ACCESS_URL,
