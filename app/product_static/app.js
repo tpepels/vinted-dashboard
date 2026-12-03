@@ -1094,6 +1094,10 @@ function activateWorkspaceTab(group, tab, {load: shouldLoad=true, history=true}=
   if (!selected) return false;
   const changed=workspaceTabState[group]!==tab;
   workspaceTabState[group] = tab;
+  if (group === "inventory" && tab !== "items" && state.barcodeStream) stopBarcodeCamera();
+  if (group === "inventory" && tab !== "checks" && state.storeStockAuditTimer) {
+    clearTimeout(state.storeStockAuditTimer);state.storeStockAuditTimer=null;
+  }
   if (group === "settings" && tab !== "support" && state.diagnosticsTimer) {
     clearInterval(state.diagnosticsTimer); state.diagnosticsTimer=null;
   }
@@ -1354,7 +1358,7 @@ async function load(view) {
     else if (view === "settings") {
       if(workspaceTabState.settings==="files")await imports();
       else if(workspaceTabState.settings==="support")await loadDiagnostics();
-      else if(workspaceTabState.settings==="advanced"){$("#delete-workspace-slug").textContent=state.me.workspace.slug;}
+      else if(workspaceTabState.settings==="advanced"){$("#delete-workspace-slug").textContent=state.me.workspace.slug;$("#delete-workspace-confirm").value="";}
       else await settings();
     }
   } catch (error) {
@@ -1646,7 +1650,7 @@ $("#onboarding-finish").onclick = async () => {
 };
 
 $("#onboarding-import").onclick = async () => {
-  await selectView("inventory");
+  await selectView("inventory",{tab:"items"});
   openStockIntake();
 };
 $("#onboarding-connect").onclick = () => selectView("connections");
@@ -2209,6 +2213,7 @@ function renderItemMarketplacePanel(data) {
 }
 
 async function openItemMarketplaces(itemId) {
+  if (state.view !== "inventory" || workspaceTabState.inventory !== "items") await selectView("inventory",{tab:"items"});
   if (state.itemMarketplaceId !== itemId) state.itemMarketplaceOpenChannel = null;
   state.itemMarketplaceId = itemId;
   const panel = $("#item-marketplaces-panel");
@@ -2379,7 +2384,7 @@ function renderCrossList(data) {
 
 async function openCrossList(itemId, sourceListingId = null) {
   if (!itemId) return flash("Link this listing to a physical inventory item first.", true);
-  if (state.view !== "inventory") await selectView("inventory");
+  if (state.view !== "inventory" || workspaceTabState.inventory !== "items") await selectView("inventory",{tab:"items"});
   state.crossList = { itemId, sourceListingId, data: null, reviewChannel: null };
   $("#cross-list-panel").classList.remove("hidden");
   $("#cross-list-review").classList.add("hidden");
@@ -6876,7 +6881,7 @@ async function connections() {
   $("#connector-page-card").innerHTML = current ? connectorHtml(current)
     : '<p class="muted">This marketplace is not available in the current workspace.</p>';
   if (selectedChannel === "vinted") mountBridgeUpdater();
-  if (selectedChannel === "vestiaire" && $("#vestiaire-go-inventory")) $("#vestiaire-go-inventory").onclick = () => selectView("inventory");
+  if (selectedChannel === "vestiaire" && $("#vestiaire-go-inventory")) $("#vestiaire-go-inventory").onclick = () => selectView("inventory",{tab:"items"});
 
   const accountHelp = $("#connector-page-card .connector-account-help");
   if (accountHelp) $("#connector-page-settings").appendChild(accountHelp);
@@ -7008,7 +7013,7 @@ $("#connector-page-activity-refresh").onclick = async () => {
   catch (error) { flash(error.message, true); }
   finally { button.disabled = false; }
 };
-$("#connections-inventory").onclick = () => selectView("inventory");
+$("#connections-inventory").onclick = () => selectView("inventory",{tab:"items"});
 $("#connections-reconcile").onclick = () => selectView("reconcile");
 
 function openConnectorConfig(channel, connector) {
