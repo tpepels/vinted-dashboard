@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field, StrictInt, model_validator
 from sqlalchemy import select, update
 from PIL import Image, ImageOps
 
-from app import db, models, photo_library
+from app import db, models, photo_library, cross_listing_priority
 from app.auth import RequestContext, require_context, require_write_context
 from app.book_costs import effective_item_cost
 from app import book_bundles, inventory_ageing, learning_data, purchasing_intelligence as purchasing, survival, publication_planning as publication
@@ -1212,6 +1212,17 @@ def cancel_publication_plan(item_id:uuid.UUID,payload:PublicationCancel,context:
         data={**row.data,"status":"cancelled","finished_at":now.isoformat()}
         _archive_publication(session,ws,row,data,now)
         return {"plan":data}
+
+
+@router.get("/cross-list/priorities")
+def cross_priorities(channel: str="vestiaire", currency: Currency="EUR", fee_bps: Percent=0,
+                     fixed_cents: Money=0, minimum_profit_cents: Money=0,
+                     context: RequestContext=Depends(require_context)):
+    if channel not in cross_listing_priority.DESTINATIONS:
+        raise HTTPException(422,"Unsupported destination")
+    with db.session_scope() as session:
+        return cross_listing_priority.report(session,context.workspace.id,channel,currency,
+                                             fee_bps,fixed_cents,minimum_profit_cents)
 
 
 @router.get("/ageing")

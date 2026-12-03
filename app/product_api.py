@@ -3713,7 +3713,9 @@ def vestiaire_save(item_id: uuid.UUID, payload: VestiaireManualRequest,
                    context: RequestContext = Depends(require_write_context)):
     try:
         with db.session_scope() as session:
-            # Lock before reading candidate or current stock.
+            # Lock before reading candidate or current stock, including cross-item references.
+            from app.reseller_repository import lock_workspace
+            lock_workspace(session, context.workspace.id)
             vestiaire.owned_item(session, context.workspace.id, item_id, lock=True)
             candidate = cross_listing.build_candidate(session, context.workspace.id, item_id,
                 source_listing_id=payload.source_listing_id)

@@ -1566,6 +1566,7 @@ function renderTodayWorkQueue(rows, total) {
   $$(".today-nav").forEach((button) => {
     button.onclick = async () => {
       const view = button.dataset.view;
+      if (button.dataset.kind === "vestiaire") { await openCrossList(button.dataset.target); openVestiaireReview(); return; }
       if (button.dataset.kind === "publication" && globalThis.ResellerTools) { await globalThis.ResellerTools.openPublication(button.dataset.target); return; }
       if (button.dataset.kind === "source" && globalThis.ResellerTools) { await globalThis.ResellerTools.openSource(button.dataset.target); return; }
       if (button.dataset.kind==="price_drop") { await selectView("sourcing",{tab:"favourites"}); document.querySelector('[data-reseller-action="assess"][data-id="'+CSS.escape(button.dataset.target)+'"]')?.click();return; }
@@ -2458,8 +2459,10 @@ function openVestiaireReview() {
   $("#vestiaire-price").value = draft.price_cents == null ? "" : (draft.price_cents / 100).toFixed(2);
   $("#vestiaire-external").value = listing?.external_id || "";
   $("#vestiaire-url").value = listing?.url || "";
-  $("#vestiaire-order").value = "";
-  $("#vestiaire-sale").value = "";
+  const order=(manual.orders||[]).find(row=>row.status!=="cancelled");
+  $("#vestiaire-order").value = order?.reference || "";
+  $("#vestiaire-sale").value = order?.amount_cents == null ? "" : (order.amount_cents/100).toFixed(2);
+  $("#vestiaire-history").textContent=(draft.history||[]).map(row=>row.status+" · "+new Date(row.at).toLocaleString()).join(" | ");
   const photos = (draft.image_urls || []).filter(url => /^https:\/\/images\d*\.vinted\.(net|com)\//i.test(url));
   const localPhotos = (manual.local_photos || []).filter(url => /^\/api\/app\/reseller\/photos\/[0-9a-f-]+(?:\?v=[0-9a-f]*)?$/i.test(url));
   const selectedPhotos = localPhotos.length ? localPhotos : photos;
@@ -2467,11 +2470,13 @@ function openVestiaireReview() {
     + '<p class="muted">' + selectedPhotos.length + (localPhotos.length ? ' ordered local stock photos.' : ' downloadable source photos. Supply your own original photos for any missing images.') + '</p>';
   const live = listing?.status === "active";
   const sold = listing?.status === "sold";
-  $("#vestiaire-save").disabled = live || sold || !manual.stock;
+  $("#vestiaire-save").disabled = live || sold || draft.status==="submitted" || !manual.stock;
+  $("#vestiaire-ordered").disabled = !live;
+  $("#vestiaire-settled").disabled = !sold || !order || order.closed;
   $("#vestiaire-submitted").disabled = live || sold || !manual.stock;
   $("#vestiaire-active").disabled = sold || !manual.stock;
   $("#vestiaire-ended").disabled = !live && draft.status !== "submitted";
-  $("#vestiaire-sold").disabled = !live && !sold;
+  $("#vestiaire-sold").disabled = !live;
   $("#vestiaire-cancelled").disabled = !sold;
   $("#vestiaire-review").classList.remove("hidden");
   $("#vestiaire-review").scrollIntoView({behavior:"smooth",block:"nearest"});
@@ -2507,7 +2512,7 @@ async function saveVestiaire(action, button, {reopen=true} = {}) {
     }
     renderCrossList(current.data);
     flash("Vestiaire record saved locally.");
-    if (["active","ended","sold","cancelled"].includes(action)) await inventory();
+    if (["active","ended","ordered","settled","sold","cancelled"].includes(action)) await inventory();
     if (reopen && state.crossList === current) openVestiaireReview();
     return result;
   } finally {button.textContent = old; if (!reopen || state.crossList !== current) button.disabled = false;}
@@ -2518,11 +2523,13 @@ function bindVestiaireReview() {
     submitted:"Confirm you submitted this listing in the Vestiaire seller app.",
     active:"Confirm this exact listing is live on Vestiaire.",
     ended:"Confirm you have removed this listing on Vestiaire.",
-    sold:"Record this actual sale and trigger shared-stock reconciliation?",
+    ordered:"Confirm this actual order and reserve stock? Other listings may require closure.",
+    settled:"Confirm that the recorded order has completed?",
+    sold:"Record this completed sale and trigger shared-stock reconciliation?",
     cancelled:"Confirm the original Vestiaire sale was cancelled. No remote listing will be reopened."
   };
   $("#vestiaire-close").onclick = () => $("#vestiaire-review").classList.add("hidden");
-  for (const action of ["draft","submitted","active","ended","sold","cancelled"]) {
+  for (const action of ["draft","submitted","active","ended","ordered","settled","sold","cancelled"]) {
     const button = $("#vestiaire-" + (action === "draft" ? "save" : action));
     button.onclick = async () => {
       if (confirmations[action] && !window.confirm(confirmations[action])) return;
@@ -2543,8 +2550,8 @@ function bindVestiaireReview() {
     button.disabled = true;
     try {
       const manual = vestiaireDestination()?.manual;
-      if (!manual?.listing || !["active","sold"].includes(manual.listing.status)) {
-        await saveVestiaire(manual?.draft?.status === "submitted" ? "submitted" : "draft", button, {reopen:false});
+      if (manual?.draft?.status !== "submitted" && (!manual?.listing || !["active","sold"].includes(manual.listing.status))) {
+        await saveVestiaire("draft", button, {reopen:false});
       }
       button.disabled = true;
       const result = await fetch("/api/app/inventory/" + encodeURIComponent(current.itemId) + "/vestiaire/photos.zip", {credentials:"same-origin"});

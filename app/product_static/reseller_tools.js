@@ -640,6 +640,25 @@ globalThis.ResellerTools = (() => {
       photo_digest:ctx.data.quality.photo_digest,reviewed:checked(v,"reviewed"),revision:ctx.data.revision},"PUT");
     dirty.delete(node);await publicationDraft(ctx.id);flash("Local publication plan saved.");
   }
+  async function crossPriorities(){
+    const t=open("Cross-list priorities");
+    show(t,form("cross-priorities",grid(select("Destination","channel",["vestiaire","depop","ebay","etsy","shopify","woocommerce","wix","bigcommerce","squarespace"],"vestiaire")
+      +field("Currency","currency","EUR","text","required")+pct("Assumed selling fee (%)","fee_bps",0)+cashInput("Additional selling costs","fixed_cents",0)+cashInput("Minimum profit","minimum_profit_cents",0))
+      +actions(submit("Calculate priorities"))+'<div data-cross-priorities role="status"></div>'),{kind:"cross-priorities"});
+    await loadCrossPriorities(body.querySelector("form"));
+  }
+  async function loadCrossPriorities(node){
+    const v=new FormData(node),host=node.querySelector("[data-cross-priorities]");
+    host.textContent="Checking local stock…";
+    const q=new URLSearchParams({channel:get(v,"channel"),currency:currency(v),fee_bps:cents(v,"fee_bps"),fixed_cents:cents(v,"fixed_cents"),minimum_profit_cents:cents(v,"minimum_profit_cents")});
+    const data=await api(prefix+"/cross-list/priorities?"+q);
+    if(!node.isConnected||JSON.stringify([...new FormData(node)])!==JSON.stringify([...v]))return;
+    host.innerHTML='<p class="muted">Preparation priority using local stock, asking prices and your fee assumptions. Verify current fees, eligibility and demand on the destination. No sale probability is inferred.</p>'
+      +table(["Stock","Status","Asking","Scenario profit","Photos","Review"],data.rows.map(row=>[
+        esc(row.title)+" · "+esc(row.sku),esc(row.status),moneyCell(row.price_cents,row.currency),
+        moneyCell(row.profit_cents,row.currency,row.estimated_cost?" (estimated cost)":""),esc(row.photo_count),
+        esc(row.reasons.join("; "))+(row.status!=="excluded"?actions(btn("Open destinations","cross-priority-open",row.item_id)):"")]));
+  }
   async function publicationTiming(){
     const t=open("Publication timing and early visibility");
     const tz=Intl.DateTimeFormat().resolvedOptions().timeZone||"UTC";
@@ -808,6 +827,8 @@ globalThis.ResellerTools = (() => {
       else if(a==="publication-item")await publicationDraft(id);
       else if(a==="publication-relist")await publicationDraft(id,true);
       else if(a==="publication-timing")await publicationTiming();
+      else if(a==="cross-priorities")await crossPriorities();
+      else if(a==="cross-priority-open"){close();await openCrossList(id);}
       else if(a==="publication-copy"){const v=new FormData(button.closest("form"));const value=get(v,"title")+"\n\n"+get(v,"description");try{await navigator.clipboard.writeText(value);}catch{const el=document.createElement("textarea");el.value=value;el.className="clipboard-copy-buffer";dialog.append(el);try{el.select();if(!document.execCommand("copy"))throw Error("Select the draft text manually.");}finally{el.remove();}}flash("Draft copied.");}
       else if(a==="publication-cancel"){if(!window.confirm("Cancel this local publication plan?"))return;await post("/publication/items/"+ctx.id+"/cancel",{confirm:true,revision:ctx.data.revision});await publicationPlans();}
       else if(a==="purchase-plan")await purchasePlanner();
@@ -850,8 +871,8 @@ globalThis.ResellerTools = (() => {
       }
     }catch(err){setError(err);}finally{button.disabled=false;}
   });
-  document.addEventListener("input",e=>{const node=e.target.closest("[data-reseller-form]");if(node?.dataset.resellerForm==="stock-ageing"){renderAgeing(node);return;}if(node?.dataset.resellerForm==="purchase-plan"){node.querySelector("[data-purchase-plan]")?.replaceChildren();return;}if(node?.dataset.resellerForm==="publication-draft"&&e.target.name!=="reviewed"){node.elements.reviewed.checked=false;}if(node?.dataset.resellerForm==="book-discovery"){node.querySelector("[data-book-discovery-result]")?.replaceChildren();if(context?.kind==="book-discovery")context.data=null;}if(node?.dataset.resellerForm==="bundle"&&!["bundle_title","bundle_description"].includes(e.target.name)){node.querySelector("[data-bundle-result]")?.replaceChildren();if(context?.kind==="bundle")context.quote=null;}if(node&&!["bundle","book-discovery","stock-ageing","purchase-plan","publication-timing","publication-complete","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);if(node?.dataset.resellerForm==="source"){node.querySelector("[data-purchase-estimate]")?.replaceChildren();scheduleDeal(node);}});
-  document.addEventListener("change",e=>{const node=e.target.closest("[data-reseller-form]");if(node?.dataset.resellerForm==="stock-ageing"){renderAgeing(node);return;}if(node&&!["bundle","book-discovery","stock-ageing","purchase-plan","publication-timing","publication-complete","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);});
+  document.addEventListener("input",e=>{const node=e.target.closest("[data-reseller-form]");if(node?.dataset.resellerForm==="stock-ageing"){renderAgeing(node);return;}if(node?.dataset.resellerForm==="purchase-plan"){node.querySelector("[data-purchase-plan]")?.replaceChildren();return;}if(node?.dataset.resellerForm==="publication-draft"&&e.target.name!=="reviewed"){node.elements.reviewed.checked=false;}if(node?.dataset.resellerForm==="book-discovery"){node.querySelector("[data-book-discovery-result]")?.replaceChildren();if(context?.kind==="book-discovery")context.data=null;}if(node?.dataset.resellerForm==="bundle"&&!["bundle_title","bundle_description"].includes(e.target.name)){node.querySelector("[data-bundle-result]")?.replaceChildren();if(context?.kind==="bundle")context.quote=null;}if(node&&!["bundle","book-discovery","stock-ageing","purchase-plan","cross-priorities","publication-timing","publication-complete","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);if(node?.dataset.resellerForm==="source"){node.querySelector("[data-purchase-estimate]")?.replaceChildren();scheduleDeal(node);}});
+  document.addEventListener("change",e=>{const node=e.target.closest("[data-reseller-form]");if(node?.dataset.resellerForm==="stock-ageing"){renderAgeing(node);return;}if(node&&!["bundle","book-discovery","stock-ageing","purchase-plan","cross-priorities","publication-timing","publication-complete","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);});
   document.addEventListener("submit",async e=>{
     const node=e.target,kind=node.dataset.resellerForm;if(!kind)return;
     e.preventDefault();if(pendingAction)return;const ctx=context;const otherDirty=[...dirty].filter(other=>other!==node);const preserveItemDrafts=ctx?.kind==="item"&&["restoration","photo","library-upload","library-edit"].includes(kind);if(otherDirty.length&&!preserveItemDrafts&&!window.confirm("Saving this form will reload the dialog. Discard the other unsaved changes?"))return;const v=new FormData(node),button=node.querySelector('button[type="submit"]');button.disabled=true;error.textContent="";
@@ -920,8 +941,9 @@ globalThis.ResellerTools = (() => {
       else if(kind==="publication-draft"){await savePublication(node,ctx);return;}
       else if(kind==="publication-complete"){if(dirty.has(body.querySelector('[data-reseller-form="publication-draft"]')))throw Error("Save or discard the edited draft before recording publication");if(!get(v,"listing_id")||!checked(v,"confirm"))throw Error("Select and confirm the synced replacement listing");await post("/publication/items/"+ctx.id+"/complete",{listing_id:get(v,"listing_id"),revision:ctx.data.revision,confirm:true});await publicationPlans();}
       else if(kind==="publication-timing")await loadPublicationTiming(node);
+      else if(kind==="cross-priorities")await loadCrossPriorities(node);
       else if(kind==="budget"){await post("/budgets",{month:get(v,"month"),currency:currency(v),amount_cents:cents(v,"amount_cents")});close();await loadFinance();}
-      if(!["bundle","book-discovery","stock-ageing","purchase-plan","publication-timing"].includes(kind))flash("Saved.");
+      if(!["bundle","book-discovery","stock-ageing","purchase-plan","cross-priorities","publication-timing"].includes(kind))flash("Saved.");
     }catch(err){if(pendingAction===action)setError(err);}finally{if(pendingAction===action){pendingAction=null;dialogBusy(false);}button.disabled=false;}
   });
   return {resetSession,loadFinance,openSource,openDuplicates,openPublication:publicationDraft,loadSourcing:tab=>tab==="models"?catalog():sourceList(),analyticsLoaded:()=>reportLoaded,markAnalyticsLoaded:()=>{reportLoaded=true;}};

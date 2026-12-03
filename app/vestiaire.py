@@ -51,7 +51,7 @@ def current_listing(session, workspace_id, item_id):
         models.ChannelListing.workspace_id == workspace_id,
         models.ChannelListing.inventory_item_id == item_id,
         models.ChannelListing.channel == Channel.VESTIAIRE,
-    ).order_by(models.ChannelListing.first_seen_at.desc())).scalars().first()
+    ).order_by((models.ChannelListing.status == ListingStatus.ACTIVE).desc(), models.ChannelListing.first_seen_at.desc(), models.ChannelListing.id.desc())).scalars().first()
 
 
 def prepare(item, candidate):
@@ -87,8 +87,16 @@ def preview(session, workspace_id, item_id, candidate):
             RestorationPhoto.phase=="listing").order_by(RestorationPhoto.position,RestorationPhoto.created_at,RestorationPhoto.id).limit(12))]
     eligible = item.category not in {ItemCategory.BOOK, ItemCategory.ELECTRONICS,
         ItemCategory.HOME, ItemCategory.TOYS_GAMES, ItemCategory.MEDIA, ItemCategory.ART_CRAFTS}
+    orders = [] if listing is None else [
+        {"reference": order.external_order_id, "amount_cents": order.total_cents,
+         "status": order.lifecycle_status, "closed": order.is_closed}
+        for order in session.execute(select(models.Sale).where(
+            models.Sale.workspace_id == workspace_id, models.Sale.inventory_item_id == item_id,
+            models.Sale.channel == Channel.VESTIAIRE, models.Sale.direction == "sell"
+        ).order_by(models.Sale.occurred_at.desc())).scalars()
+        if (order.extra or {}).get("item_external_id") == listing.external_id]
     return {
-        "draft": draft, "eligible": eligible, "local_photos": local_photos,
+        "orders": orders, "draft": draft, "eligible": eligible, "local_photos": local_photos,
         "categories": CATEGORIES, "conditions": CONDITIONS,
         "stock": item.quantity, "seller_url": SELL_URL, "guide_url": GUIDE_URL,
         "api_access_url": API_ACCESS_URL,
@@ -122,6 +130,17 @@ def save(session, workspace, item_id, candidate, payload):
     listing = current_listing(session, workspace.id, item_id)
     action = payload["action"]
     now = datetime.now(timezone.utc)
+    previous = draft.get("status")
+    if previous == "submitted" and action == "draft":
+        raise ValueError("Confirm withdrawal of the submitted listing before returning to draft")
+    def record_transition():
+        if previous != action or not draft.get("saved"):
+            event = {"status": action, "at": now.isoformat(),
+                     "external_id": listing.external_id if listing else None}
+            if action in {"ordered", "settled", "sold", "cancelled"}:
+                event["order_reference"] = payload.get("order_reference")
+            draft["history"] = [*draft.get("history", []), event]
+        draft.update(status=action, saved=True, updated_at=now.isoformat())
     if action in {"draft", "submitted", "active"}:
         if item.quantity <= 0:
             raise ValueError("No available stock. Do not list this item.")
@@ -148,6 +167,8 @@ def save(session, workspace, item_id, candidate, payload):
                 raise ValueError("Review required: " + ", ".join(dict.fromkeys(missing)))
         if listing and listing.status in {ListingStatus.ACTIVE, ListingStatus.SOLD} and action != "active":
             raise ValueError("An existing live or sold listing cannot be replaced with a draft")
+        if action == "submitted" and previous != "submitted":
+            draft["submitted_at"] = now.isoformat()
         if action == "active":
             external_id = str(payload.get("external_id") or "").strip()
             if not re.fullmatch(r"[0-9]{1,30}", external_id):
@@ -160,7 +181,13 @@ def save(session, workspace, item_id, candidate, payload):
             )).scalar_one_or_none()
             if duplicate is not None and duplicate.inventory_item_id != item.id:
                 raise ValueError("This Vestiaire reference belongs to another inventory item")
-            if listing and listing.status == ListingStatus.ACTIVE and listing.external_id != external_id:
+            active_refs = session.execute(select(models.ChannelListing.external_id).where(
+                models.ChannelListing.workspace_id == workspace.id,
+                models.ChannelListing.inventory_item_id == item.id,
+                models.ChannelListing.channel == Channel.VESTIAIRE,
+                models.ChannelListing.status == ListingStatus.ACTIVE,
+            )).scalars().all()
+            if any(ref != external_id for ref in active_refs):
                 raise ValueError("Confirm removal of the existing listing first")
             if duplicate is not None and duplicate.status == ListingStatus.SOLD:
                 raise ValueError("A sold reference cannot be reopened")
@@ -185,8 +212,8 @@ def save(session, workspace, item_id, candidate, payload):
                              "remote_verified": False, "metadata": {key:draft.get(key) for key in FIELDS},
                              "image_urls": draft["image_urls"]}
     elif action == "ended":
-        if listing is None and draft.get("status") == "submitted":
-            draft.update(status="ended", saved=True, updated_at=now.isoformat())
+        if draft.get("status") == "submitted" and (listing is None or listing.status == ListingStatus.ENDED):
+            record_transition()
             item.attributes = {**(item.attributes or {}), DRAFT_KEY: draft}
             session.flush()
             return preview(session, workspace.id, item.id, candidate)
@@ -204,7 +231,7 @@ def save(session, workspace, item_id, candidate, payload):
             pending.status = "acknowledged"
             pending.completed_at = now
             pending.last_error = None
-    elif action in {"sold", "cancelled"}:
+    elif action in {"ordered", "settled", "sold", "cancelled"}:
         if listing is None or listing.status not in {ListingStatus.ACTIVE, ListingStatus.SOLD, ListingStatus.ENDED}:
             raise ValueError("Confirm the Vestiaire listing before recording a sale")
         reference = str(payload.get("order_reference") or "").strip()
@@ -228,20 +255,24 @@ def save(session, workspace, item_id, candidate, payload):
             amount = payload.get("sale_cents")
             if amount is None or amount <= 0:
                 raise ValueError("Enter the actual sale price")
+            if action == "settled" and sale is None:
+                raise ValueError("Record the confirmed order before settlement")
             if sale is None:
                 if item.quantity <= 0 or listing.status != ListingStatus.ACTIVE:
                     raise ValueError("Stock is unavailable or this listing is not active")
                 sale = models.Sale(workspace_id=workspace.id, channel=Channel.VESTIAIRE,
                     channel_account_id=listing.channel_account_id, inventory_item_id=item.id,
                     direction="sell", external_order_id=reference, occurred_at=now,
-                    first_seen_at=now, title=listing.title, extra={"item_external_id":listing.external_id, "manual_confirmation":True})
+                    first_seen_at=now, title=listing.title, extra={"item_external_id":listing.external_id, "manual_confirmation":True, "book_quantity_override":1})
                 session.add(sale)
             elif sale.lifecycle_status == "cancelled":
                 raise ValueError("Cancelled order cannot be reused")
             sale.total_cents = amount
             sale.currency = listing.currency
-            sale.status = sale.lifecycle_status = "sold"
-            sale.is_closed = True
+            if action == "ordered" and sale.is_closed:
+                raise ValueError("A completed order cannot return to pending")
+            sale.status = sale.lifecycle_status = "paid" if action == "ordered" else "sold"
+            sale.is_closed = action != "ordered"
             listing.status = ListingStatus.SOLD
         sale.last_seen_at = now
         listing.quantity = 0
@@ -250,7 +281,7 @@ def save(session, workspace, item_id, candidate, payload):
         reconcile_sale_state(session, sale, external_item_id=listing.external_id)
     else:
         raise ValueError("Unknown manual Vestiaire action")
-    draft.update(status=action, saved=True, updated_at=now.isoformat())
+    record_transition()
     item.attributes = {**(item.attributes or {}), DRAFT_KEY: draft}
     session.flush()
     if action == "ended":
