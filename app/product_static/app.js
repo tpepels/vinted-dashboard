@@ -320,6 +320,7 @@ function parseSortableDate(text) {
 }
 
 function sortableCellValue(cell) {
+  if (cell?.dataset?.sortValue === "") return {kind:"empty", value:""};
   const explicit = cell?.dataset?.sortValue;
   if (explicit != null && explicit !== "") {
     const numeric = Number(explicit);
@@ -352,7 +353,50 @@ function compareSortableValues(left, right, direction) {
   return direction === "asc" ? result : -result;
 }
 
-function sortTableByHeader(header) {
+function sortableValueAttribute(value) {
+  return ' data-sort-value="' + esc(value == null || value === "" || !Number.isFinite(Number(value)) ? "" : Number(value)) + '"';
+}
+
+function feedSortControl(table) {
+  const id = table?.closest(".table-wrap")?.id;
+  return id === "listings-table" ? $("#listing-sort")
+    : id === "favourites-table" ? $("#favourite-sort") : null;
+}
+function feedColumnKey(header) {
+  return header.dataset.columnKey || "base:" + header.textContent.trim();
+}
+function feedColumnMode(header, direction) {
+  return "column:" + encodeURIComponent(feedColumnKey(header)) + ":" + direction;
+}
+function configureFeedSort(table, control) {
+  if (!control) return;
+  const previous = control.value;
+  control.querySelectorAll("optgroup[data-column-sorts], option[data-column-sort]").forEach(node => node.remove());
+  const group = document.createElement("optgroup");
+  group.label = "Sort by column";
+  group.dataset.columnSorts = "";
+  const headers = Array.from(table?.tHead?.rows[0]?.cells || []);
+  for (const header of headers) {
+    if (!tableColumnSortable(header) || !header.textContent.trim()) continue;
+    for (const direction of ["asc","desc"]) {
+      const option = document.createElement("option");
+      option.value = feedColumnMode(header, direction);
+      option.textContent = header.textContent.trim() + (direction === "asc" ? " · ascending" : " · descending");
+      group.append(option);
+    }
+  }
+  if (group.children.length) control.append(group);
+  if (Array.from(control.options).some(option => option.value === previous)) control.value = previous;
+  else if (control.options.length) control.selectedIndex = 0;
+  if (!control.value.startsWith("column:")) return;
+  const direction = control.value.endsWith(":desc") ? "desc" : "asc";
+  const header = headers.find(cell => feedColumnMode(cell, direction) === control.value);
+  if (header) {
+    header.dataset.sortDirection = direction === "asc" ? "desc" : "asc";
+    sortTableByHeader(header, false);
+  }
+}
+function sortTableByHeader(header, useFeedControl = true) {
   const table = header.closest("table");
   const body = table?.tBodies?.[0];
   const headerRow = header.parentElement;
@@ -361,6 +405,19 @@ function sortTableByHeader(header) {
   if (column < 0) return;
 
   const direction = header.dataset.sortDirection === "asc" ? "desc" : "asc";
+  const feed = useFeedControl && feedSortControl(table);
+  if (feed) {
+    const mode = feedColumnMode(header, direction);
+    if (Array.from(feed.options).some(option => option.value === mode)) {
+      const keyboard = document.activeElement === header;
+      const host = table.closest(".table-wrap");
+      feed.value = mode;
+      feed.dispatchEvent(new Event("change", {bubbles:true}));
+      if (keyboard) Array.from(host?.querySelectorAll("thead th") || [])
+        .find(cell => feedColumnMode(cell, direction) === mode)?.focus();
+      return;
+    }
+  }
   Array.from(table.querySelectorAll("thead th")).forEach((cell) => {
     delete cell.dataset.sortDirection;
     cell.removeAttribute("aria-sort");
@@ -392,7 +449,7 @@ const TABLE_MIN_COLUMN_WIDTH = 48;
 const TABLE_MAX_COLUMN_WIDTH = 640;
 
 function tableColumnSortable(header) {
-  return header.dataset?.columnAlign !== "controls" && !["Actions","Details","Books","Total acquisition cost"].includes(header.textContent.trim());
+  return header.dataset?.columnAlign !== "controls" && !["","Actions","Details","Books","Total acquisition cost"].includes(header.textContent.trim());
 }
 
 function tableResizeKey(table) {
@@ -607,11 +664,11 @@ const mobileCardSeen = new WeakSet();
 
 function activateMobileCardTable(table) {
   if (mobileCardSeen.has(table)) return;
-  const scope = table.closest("#" + [...mobileCardTableIds].join(", #"));
+  const scope = table.closest("#" + [...mobileCardTableIds].join(", #")) || (table.dataset?.responsiveTable === "cards" ? table.closest(".table-wrap") : null);
   if (!scope || !table.tHead?.rows?.length || !table.tBodies?.[0]) return;
   const headerRow = table.tHead.rows[0];
   const headers = Array.from(headerRow.cells);
-  if (!headers.length || headers.some(cell => cell.colSpan !== 1)) return;
+  if (!headers.length || headers.some(cell => cell.colSpan !== 1) || table.querySelector('tbody input:not([type="checkbox"]), tbody select, tbody textarea')) return;
   mobileCardSeen.add(table);
   const labels = headers.map(cell => cell.textContent.replace(/\s+/g, " ").trim());
   const kind = scope.id === "inventory-table" ? "inventory"
@@ -700,7 +757,10 @@ const tableRenderCache = new WeakMap();
 function replaceStableTable(selector, html, {preserveSelection = false} = {}) {
   const host = $(selector);
   if (!host) return false;
-  if (tableRenderCache.get(host) === html) return false;
+  const control = host.id === "listings-table" ? $("#listing-sort")
+    : host.id === "favourites-table" ? $("#favourite-sort") : null;
+  const renderKey = control ? control.value + "\n" + html : html;
+  if (tableRenderCache.get(host) === renderKey) return false;
 
   const oldTable = host.querySelector("table");
   const sortHeader = oldTable?.querySelector("thead th[data-sort-direction]");
@@ -715,7 +775,7 @@ function replaceStableTable(selector, html, {preserveSelection = false} = {}) {
   const left = host.scrollLeft;
   const top = host.scrollTop;
   host.innerHTML = html;
-  tableRenderCache.set(host, html);
+  tableRenderCache.set(host, renderKey);
 
   if (selected?.size) {
     host.querySelectorAll(".inventory-select").forEach(box => {
@@ -733,25 +793,26 @@ function replaceStableTable(selector, html, {preserveSelection = false} = {}) {
   const nextHeader = sortKey
     ? Array.from(nextTable?.tHead?.rows?.[0]?.cells || []).find(cell => cell.dataset.columnKey === sortKey)
     : nextTable?.tHead?.rows?.[0]?.cells?.[sortIndex];
-  if (sortDirection && nextHeader && oldLayoutKey === nextTable?.dataset.layoutKey) {
+  if (!control && sortDirection && nextHeader && oldLayoutKey === nextTable?.dataset.layoutKey) {
     // sortTableByHeader toggles the header direction before sorting.
     nextHeader.dataset.sortDirection = sortDirection === "asc" ? "desc" : "asc";
     sortTableByHeader(nextHeader);
   }
+  if (control) configureFeedSort(nextTable, control);
   host.scrollLeft = left;
   host.scrollTop = top;
   return true;
 }
 
 function startResponsiveTables() {
-  const root = document.querySelector("main");
-  if (!root) return;
+  const roots = [document.querySelector("main"), document.getElementById("reseller-dialog")].filter(Boolean);
+  if (!roots.length) return;
   const activate = table => {
     if (!table.isConnected || !table.closest(".table-wrap")) return;
     activateResizableTable(table);
     activateMobileCardTable(table);
   };
-  root.querySelectorAll(".table-wrap table").forEach(activate);
+  roots.forEach(root => root.querySelectorAll(".table-wrap table").forEach(activate));
   const observer = new MutationObserver(records => {
     const added = new Set();
     for (const record of records) for (const node of record.addedNodes) {
@@ -764,7 +825,7 @@ function startResponsiveTables() {
     }
     added.forEach(activate);
   });
-  observer.observe(root, {childList: true, subtree: true});
+  roots.forEach(root => observer.observe(root, {childList: true, subtree: true}));
 }
 
 document.addEventListener("keydown", event => {
@@ -2749,8 +2810,8 @@ async function inventory() {
         + '<div class="sub">' + esc(item.stock_authority === "physical" ? "Confirmed stock"
           : item.stock_authority === "provisional" ? "Provisional import" : "Legacy · unclassified") + '</div>'
         + "</td><td>" + esc(item.category)
-        + "</td><td>" + item.quantity + "</td><td>" + esc(item.location || "—")
-        + "</td><td>" + money(item.cost_cents, item.currency)
+        + "</td><td" + sortableValueAttribute(item.quantity) + ">" + item.quantity + "</td><td>" + esc(item.location || "—")
+        + "</td><td" + sortableValueAttribute(item.cost_cents) + ">" + money(item.cost_cents, item.currency)
         + (item.attributes?.cost_source
           ? '<div class="sub">' + esc(
             item.attributes.cost_source === "vinted_purchase"
@@ -2759,17 +2820,19 @@ async function inventory() {
               : item.attributes.cost_source
           ) + "</div>"
           : "")
-        + "</td><td>" + money(item.effective_ask_cents, item.currency)
+        + "</td><td" + sortableValueAttribute(item.effective_ask_cents) + ">" + money(item.effective_ask_cents, item.currency)
         + (item.effective_ask_source === "marketplace" ? '<div class="sub">marketplace</div>' : "")
-        + "</td><td>" + money(item.potential_margin_cents, item.currency)
+        + "</td><td" + sortableValueAttribute(item.potential_margin_cents) + ">" + money(item.potential_margin_cents, item.currency)
         + "</td><td>"
         + ((item.listings || []).map((listing) =>
           marketplaceListingBadge(listing)
         ).join(" ") || "—")
         + "</td><td>" + esc(item.status) + '</td><td class="row-actions">'
-        + inventoryCrossListAction(item)
-        + '<button class="btn edit-item" data-id="' + item.id + '">Edit</button>'
-        + '<button class="btn" type="button" data-reseller-action="item" data-id="'+esc(item.id)+'">'+(item.category==="bag"?"Restoration":"Costs")+'</button></td></tr>'
+        + '<button class="btn edit-item" data-id="' + esc(item.id) + '">Edit</button>'
+        + '<button class="btn item-marketplaces" data-item-id="' + esc(item.id) + '" type="button">Listings</button>'
+        + '<details class="row-action-menu" data-native-summary><summary>More actions</summary><div class="row-action-menu-items">'
+        + '<button class="btn cross-list" data-item-id="' + esc(item.id) + '" type="button">Publish</button>'
+        + '<button class="btn" type="button" data-reseller-action="item" data-id="'+esc(item.id)+'">'+(item.category==="bag"?"Restoration":"Costs")+'</button></div></details></td></tr>'
       ).join("")
       + "</tbody></table>"
     : '<div class="empty">No inventory yet. Add an item or import a file.</div>';
@@ -4735,12 +4798,12 @@ function renderListings() {
                   : "from Vinted relative age")
                 + "</div>"
               : "";
-            return '<td>' + shown.text + approximate
-              + '</td><td>' + listingAgeLabel(row) + approximate + '</td>';
+            return '<td' + sortableValueAttribute(listingDisplayDate(row) ? Date.parse(listingDisplayDate(row)) : null) + '>' + shown.text + approximate
+              + '</td><td' + sortableValueAttribute(listingAgeSeconds(row)) + '>' + listingAgeLabel(row) + approximate + '</td>';
           })() : "")
-          + (showFavourites ? "<td>" + esc(row.favourites == null ? "—" : row.favourites) + "</td>" : "")
-          + (showViews ? "<td>" + esc(row.views == null ? "—" : row.views) + "</td>" : "")
-          + "<td>" + money(row.price_cents, row.currency) + "</td>"
+          + (showFavourites ? "<td" + sortableValueAttribute(row.favourites) + ">" + esc(row.favourites == null ? "—" : row.favourites) + "</td>" : "")
+          + (showViews ? "<td" + sortableValueAttribute(row.views) + ">" + esc(row.views == null ? "—" : row.views) + "</td>" : "")
+          + "<td" + sortableValueAttribute(row.price_cents) + ">" + money(row.price_cents, row.currency) + "</td>"
           + '<td class="row-actions">'
           + listingCrossListAction(row)
           + "</td></tr>";
@@ -4849,13 +4912,14 @@ function renderVintedFavourites() {
           + '<td class="favourite-item"><div class="favourite-title">' + photo + '<div class="favourite-title-text"><div class="title">' + title + '</div><div class="sub">'
             + esc(row.external_id || "") + " · " + photos.length + " saved photo" + (photos.length === 1 ? "" : "s")
             + (row.detail_complete ? "" : " · Details incomplete") + "</div></div></div></td>"
-          + '<td class="favourite-number">' + (row.price_cents == null ? "—" : money(row.price_cents, row.currency)) + "</td>"
+          + '<td class="favourite-number"' + sortableValueAttribute(row.price_cents) + '>' + (row.price_cents == null ? "—" : money(row.price_cents, row.currency)) + "</td>"
           + "<td>" + esc(row.seller || "—") + "</td>"
-          + '<td class="favourite-actions"><button class="btn primary" type="button" data-reseller-action="assess" data-id="'+esc(row.id)+'">Assess</button><button class="btn" type="button" data-favourite-action="image">Copy photos</button>'
+          + '<td class="favourite-actions"><button class="btn primary" type="button" data-reseller-action="assess" data-id="'+esc(row.id)+'">Assess</button>'
+          + '<details class="row-action-menu" data-native-summary><summary>Copy / export</summary><div class="row-action-menu-items"><button class="btn" type="button" data-favourite-action="image">Copy photos</button>'
           + '<button class="btn" type="button" data-favourite-action="text">Copy text</button>'
-          + '<button class="btn" type="button" data-favourite-action="download">Download photos</button></td>'
+          + '<button class="btn" type="button" data-favourite-action="download">Download photos</button></div></details></td>'
           + "<td>" + esc(row.status || "—") + "</td>"
-          + '<td class="favourite-number">' + esc(row.favourites ?? "—") + "</td>"
+          + '<td class="favourite-number"' + sortableValueAttribute(row.favourites) + '>' + esc(row.favourites ?? "—") + "</td>"
           + "<td>" + esc(favouriteAge(row)) + "</td>"
           + '<td class="favourite-details">' + detail + '</td></tr>';
 
@@ -4891,6 +4955,10 @@ function favouriteFields(row) {
   };
 }
 
+function favouritesInDisplayOrder() {
+  const byId = new Map((state.favouriteRowsShown || []).map(row => [String(row.id), row]));
+  return $("#favourites-table tbody tr[data-favourite-id]").map(node => byId.get(node.dataset.favouriteId)).filter(Boolean);
+}
 function favouriteTsvCell(value) {
   return String(value == null ? "" : value).replace(/[\t\r\n]+/g, " ").trim();
 }
@@ -5106,7 +5174,7 @@ $("#favourites-refresh").onclick = async () => {
   }
 };
 $("#favourites-copy").onclick = async () => {
-  const rows = state.favouriteRowsShown || [];
+  const rows = favouritesInDisplayOrder();
   if (!rows.length) return flash("There are no shown favourites to copy.", true);
   try {
     await copyTextCompat(favouritesAsTsv(rows));
@@ -5117,7 +5185,7 @@ $("#favourites-copy").onclick = async () => {
 };
 
 $("#favourites-photos").onclick = async () => {
-  const rows = state.favouriteRowsShown || [];
+  const rows = favouritesInDisplayOrder();
   if (!rows.length) return flash("There are no shown favourites to export.", true);
   // One item can be pasted as a real image; multiple items use a real-photo PDF.
   if (rows.length === 1) {
@@ -5464,7 +5532,7 @@ function renderSales() {
         + esc(sale.channel) + '">' + esc(sale.channel) + "</span></td><td>"
         + esc(sale.title || "—") + "</td><td>" + esc(sale.counterparty || "—")
         + "</td><td>" + esc(sale.direction) + "</td><td>"
-        + esc(sale.status || "—") + "</td><td>" + money(sale.total_cents, sale.currency)
+        + esc(sale.status || "—") + "</td><td" + sortableValueAttribute(sale.total_cents) + ">" + money(sale.total_cents, sale.currency)
         + "</td><td>" + saleQuantityControls(sale)
         + "</td><td>" + saleCostControls(sale)
         + (sale.direction==="sell" ? '<button class="btn" type="button" data-reseller-action="sale" data-id="'+esc(sale.id)+'">Costs</button>' : '') + "</td></tr>"
