@@ -65,6 +65,8 @@ def photo_summary(row):
             "sha256": data.get("sha256"), "capture_time_local": data.get("capture_time_local"),
             "quality": data.get("quality"), "embedding_version": data.get("embedding_version"),
             "ocr": data.get("ocr"),
+            "semantic_status": (data.get("semantic") or {}).get("status","not_configured"),
+            "semantic_version": (data.get("semantic") or {}).get("version"),
             "url": f"/api/app/reseller/photos/{row.id}?v={data.get('sha256','')}"}
 
 
@@ -290,23 +292,38 @@ def similar_photos(item_id:uuid.UUID,photo_id:uuid.UUID,context:RequestContext=D
         rows=session.execute(stmt).all()
         if len(rows)>20000:
             raise HTTPException(422,"Photo index exceeds 20,000 images; indexed search required")
-        matches={}
-        indexed=0
-        for identifier,other_id,analysis,title,category,attrs in rows:
-            analysis=analysis or {}
-            if analysis.get("embedding_version")!=data.get("embedding_version"):
-                continue
-            score=library.similarity(data.get("embedding"),analysis.get("embedding"))
-            if score is None:
-                continue
-            indexed+=1
-            if other_id not in matches or score>matches[other_id]["score"]:
-                matches[other_id]={"photo_id":str(identifier),"item_id":str(other_id),
-                                   "title":title,"category":category,"score":score,
-                                   "confirmed":bool((attrs or {}).get("category_user_selected"))}
-        ranked=sorted(matches.values(),key=lambda m:(-m["score"],m["item_id"]))[:10]
-        return {"method":library.EMBEDDING_VERSION,"indexed_photos":indexed,"matches":ranked,
-                "suggestion":library.suggest_category(data.get("ocr") or {},ranked)}
+        semantic=data.get("semantic") or {}
+        version=semantic.get("version")
+        use_semantic=bool(version and semantic.get("status")=="complete")
+        def rank(neural):
+            matches={}
+            indexed=0
+            for identifier,other_id,analysis,title,category,attrs in rows:
+                analysis=analysis or {}
+                if neural:
+                    candidate=analysis.get("semantic") or {}
+                    if candidate.get("version")!=version:
+                        continue
+                    score=library.similarity(semantic.get("vector"),candidate.get("vector"),512)
+                else:
+                    if analysis.get("embedding_version")!=data.get("embedding_version"):
+                        continue
+                    score=library.similarity(data.get("embedding"),analysis.get("embedding"))
+                if score is None:
+                    continue
+                indexed+=1
+                if other_id not in matches or score>matches[other_id]["score"]:
+                    matches[other_id]={"photo_id":str(identifier),"item_id":str(other_id),
+                                       "title":title,"category":category,"score":score,
+                                       "confirmed":bool((attrs or {}).get("category_user_selected"))}
+            return sorted(matches.values(),key=lambda m:(-m["score"],m["item_id"]))[:10],indexed
+        ranked,indexed=rank(use_semantic)
+        if use_semantic and not indexed:
+            use_semantic=False
+            ranked,indexed=rank(False)
+        method=version if use_semantic else library.EMBEDDING_VERSION
+        return {"method":method,"indexed_photos":indexed,"available_photos":len(rows),
+                "matches":ranked,"suggestion":library.suggest_category(data.get("ocr") or {},ranked,method)}
 
 
 def export_listing_photos(session, ws, item_id):
