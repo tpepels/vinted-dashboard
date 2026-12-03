@@ -111,7 +111,7 @@ globalThis.ResellerTools = (() => {
     const host=document.getElementById("sourcing-shortlist-content");
     return refreshPanel(host,prefix+"/sourcing",()=>t===sourceSeq&&epoch===resellerSessionEpoch,data=>{
     const rows=data.sources||[];
-    host.innerHTML=actions(btn("New candidate","new-source","",true))
+    host.innerHTML=actions(btn("New candidate","new-source","",true)+btn("Plan purchasing budget","purchase-plan")+btn("Recent price drops","purchase-drops"))
       +table(["Candidate","Status","Asking / expected sale","Estimated profit","Maximum purchase","Restoration",""],rows.map(r=>{
         const c=r.deal.currency;return [esc(r.title)+'<div class="sub">'+esc([r.brand,r.model].filter(Boolean).join(" · "))+'</div>',esc(r.status),
           esc(showMoney(r.favourite?.price_cents??r.deal.purchase_cents,r.favourite?.currency||c)+" / "+showMoney(r.deal.sale_cents,c)),moneyCell((r.current_calculation||r.calculation).profit_cents,c),moneyCell(r.calculation.max_purchase_cents,c),esc(r.category==="bag"?(r.difficulty||"Unknown"):"—"),
@@ -139,10 +139,11 @@ globalThis.ResellerTools = (() => {
     const html=actions(btn("Shortlist","sources")+btn("Brand & model library","catalog"))
       +observations+(priceHistory.length?disclosure("Observed price history",table(["Observed","Before","After"],priceHistory.map(p=>[esc(when(p.at)),esc(showMoney(p.before,p.currency)),esc(showMoney(p.after,p.currency))]))):"")
       +(purchased?summary([["Status","Purchased"],["Actual purchase",showMoney(source.actual_purchase?.purchase_cents,d.currency)]])+actions(btn("Open inventory","item",source.inventory_id,true)+btn("Reconcile purchase","purchase-links",source.id)):form("source",
-      grid(field("Title","title",source.title||"","text",'required maxlength="500"')+select("Category","category",categories,source.category||"bag")+field("Brand","brand",source.brand||"")+field("Model","model",source.model||"")+field("Seller / supplier","seller",source.seller||"")+field("Listing URL","url",source.url||"","url")+select("Status","status",[["watch","Watch"],["review","Review"],["pass","Pass"]],source.status||"watch")+select("Restoration difficulty","difficulty",difficulty,source.difficulty||"unknown")+select("Authenticity","authenticity",authentication,source.authenticity||"unknown")+count("Expected days to sell","expected_days",source.expected_days??"",3650))
+      grid(field("Title","title",source.title||"","text",'required maxlength="500"')+select("Category","category",categories,source.category||"bag")+field("Brand","brand",source.brand||"")+field("Model","model",source.model||"")+field("Seller / supplier","seller",source.seller||"")+field("Listing URL","url",source.url||"","url")+select("Status","status",[["watch","Watch"],["review","Review"],["pass","Pass"]],source.status||"watch")+select("Restoration difficulty","difficulty",difficulty,source.difficulty||"unknown")+select("Authenticity","authenticity",authentication,source.authenticity||"unknown")+count("Expected days to sell","expected_days",source.expected_days??"",3650)+field("90-day sale probability (%) — optional override","sale_probability_90",source.sale_probability_90_bps==null?"":source.sale_probability_90_bps/100,"number",'min="0" max="100" step="0.01"')+cashInput("Labour value per hour","labour_hour_cents",source.labour_hour_cents??0))
       +area("Assessment notes","note",source.note||"")
       +'<div data-catalog-reference></div>'+title("Purchase calculator")+dealInputs(d)+'<div data-deal-result>'+(c?resultHtml(c,d.currency):"")+'</div>'
       +disclosure("Comparable listings",'<p class="muted">Record asking and confirmed sold prices separately.</p><div id="source-comparables">'+(source.comparables||[]).map(comparableRow).join("")+'</div>'+actions(btn("Add comparable","add-comparable")),Boolean(source.comparables?.length))
+      +title("Purchase intelligence")+actions(btn("Evaluate local evidence","purchase-estimate"))+'<div data-purchase-estimate role="status"></div>'
       +actions(submit("Save assessment")+(source.id?btn("Record purchase","purchase",source.id)+btn("Delete","delete-source",source.id):""))));
     show(t,html,{kind:"source",source,favouriteId:source.favourite_id||fav?.id||null});
     const node=body.querySelector('[data-reseller-form="source"]');
@@ -176,6 +177,71 @@ globalThis.ResellerTools = (() => {
     }
     for(const n of ["brand","model","category"])node.elements[n].addEventListener("change",()=>lookup().catch(setError));
     lookup().catch(setError);
+  }
+  function sourcePayload(node,ctx){
+    const v=new FormData(node);
+    return {favourite_id:ctx.favouriteId,title:get(v,"title"),category:get(v,"category"),brand:get(v,"brand"),model:get(v,"model"),isbn:get(v,"category_isbn"),condition:get(v,"condition"),item_fields:Object.fromEntries([...node.querySelectorAll("[data-source-field]")].map(e=>[e.dataset.sourceField,e.value.trim()])),seller:get(v,"seller"),url:get(v,"url"),status:get(v,"status"),difficulty:get(v,"difficulty"),authenticity:get(v,"authenticity"),expected_days:get(v,"expected_days")===""?null:Number(v.get("expected_days")),sale_probability_90_bps:cents(v,"sale_probability_90",true),labour_hour_cents:cents(v,"labour_hour_cents"),note:get(v,"note"),deal:readDeal(v),comparables:comparisonRows(node)};
+  }
+  async function estimatePurchase(node,ctx){
+    if(!node||!node.reportValidity())return;
+    const payload=sourcePayload(node,ctx),key=JSON.stringify(payload),host=node.querySelector("[data-purchase-estimate]");
+    host.textContent="Evaluating local evidence…";
+    let data;
+    try{data=await post("/purchase-intelligence/estimate",payload);}
+    catch(e){if(node.isConnected)host.textContent="Evaluation failed: "+e.message;return;}
+    if(!node.isConnected||context!==ctx||key!==JSON.stringify(sourcePayload(node,ctx)))return;
+    const v=data.valuation,s=data.scenario,c=v.currency,dist=(d)=>showMoney(d.low_cents,c)+" – "+showMoney(d.high_cents,c);
+    host.innerHTML=table(["Evidence","Count","Median","Observed range"],[
+      ["Completed local single-item orders, same model/edition and condition",esc(v.own_completed_sales.count),esc(showMoney(v.own_completed_sales.median_cents,c)),esc(dist(v.own_completed_sales))],
+      ["Manually recorded sold claims",esc(v.manual_sold.count+" ("+v.manual_sold.documented_count+" dated links)"),esc(showMoney(v.manual_sold.median_cents,c)),esc(dist(v.manual_sold))],
+      ["Asking prices",esc(v.manual_asking.count),esc(showMoney(v.manual_asking.median_cents,c)),esc(dist(v.manual_asking))]])
+      +'<p class="muted">Local order prices use current recorded item identity and condition. Ranges describe observed prices, not calibrated prediction intervals. Manual claims are not independently verified. '+esc(v.own_completed_sales.other_condition_count)+' local orders excluded for different or unknown condition.</p>'
+      +(v.suggested_sale_cents!=null?actions(btn("Use local median resale","purchase-apply-price",v.suggested_sale_cents)): '<p>Insufficient matched sales for an automatic resale estimate.</p>')
+      +(s.status==="scenario"?summary([["Resale assumption",showMoney(s.sale_cents,c)],["Total cash investment",showMoney(s.investment_cents,c)],
+        ["Profit if sold",showMoney(s.profit_if_sold_cents,c)],["Labour value",showMoney(s.labour_cents,c)],["Economic profit",showMoney(s.economic_profit_cents,c)],
+        ["ROI after labour",s.roi_pct==null?"—":s.roi_pct+"%"],["Days estimate",s.expected_days??"—"],
+        ["Profit per 30 days",showMoney(s.profit_per_30_days_cents,c)],["90-day probability",s.probability_90_bps==null?"—":s.probability_90_bps/100+"%"],
+        ["90-day cash recovery less investment",showMoney(s.expected_cash_90_cents,c)],["90-day expected realized profit",showMoney(s.expected_realized_profit_90_cents,c)]])
+        +'<p class="muted">Price: '+esc(s.price_source.replaceAll("_"," "))+' · timing: '+esc(s.days_source.replaceAll("_"," "))+' · probability: '+esc((s.probability_source||"unknown").replaceAll("_"," "))+
+        '. Model probabilities apply to a comparable first active observation, not to an unlisted purchase. Unsold inventory value is excluded from cash recovery.</p>'
+        +(s.initial_forecast?'<p>Model 90-day interval: '+esc(probabilityText(s.initial_forecast.low))+' – '+esc(probabilityText(s.initial_forecast.high))+'</p>':"")
+        +(s.sensitivity?'<p>Economic profit across observed resale range: '+esc(showMoney(s.sensitivity.low_profit_cents,c)+" – "+showMoney(s.sensitivity.high_profit_cents,c))+'</p>':"")
+        :'<p>Enter a resale assumption to evaluate the purchase.</p>');
+  }
+  async function purchasePlanner(){
+    const t=open("Purchasing budget");
+    show(t,form("purchase-plan",grid(field("Month","month",todayDate().slice(0,7),"month","required")
+      +field("Currency","currency","EUR","text",'maxlength="3" pattern="[A-Za-z]{3}" required')
+      +cashInput("Monthly budget override (optional)","budget_cents")+cashInput("Unrecorded purchase commitments","unrecorded_cents",0)
+      +select("Optimize","objective",[["realized_profit","Expected realized economic profit (90 days)"],["cash_recovery","Cash recovered less investment (90 days)"]],"realized_profit"))
+      +checkbox("Include manual resale assumptions","allow_manual_prices",false)
+      +checkbox("Include manual probability assumptions","allow_manual_probability",false)
+      +actions(submit("Optimize shortlist"))+'<div data-purchase-plan role="status"></div>'),{kind:"purchase-plan"});
+  }
+  async function runPurchasePlan(node){
+    const v=new FormData(node),host=node.querySelector("[data-purchase-plan]");
+    host.textContent="Calculating budget…";
+    const data=await post("/purchase-intelligence/plan",{month:get(v,"month"),currency:currency(v),
+      budget_cents:cents(v,"budget_cents",true),unrecorded_cents:cents(v,"unrecorded_cents"),objective:get(v,"objective"),
+      allow_manual_prices:checked(v,"allow_manual_prices"),allow_manual_probability:checked(v,"allow_manual_probability")});
+    if(!node.isConnected)return;
+    const c=data.currency,selected=new Set(data.selected_ids);
+    host.innerHTML=summary([["Monthly budget",showMoney(data.budget_cents,c)],["Recorded sourcing",showMoney(data.recorded_sourcing_cents,c)],
+      ["Unrecorded commitments",showMoney(data.unrecorded_cents,c)],["Available",showMoney(data.available_cents,c)],["Planned investment",showMoney(data.spent_cents,c)],["Remaining",showMoney(data.remaining_cents,c)],["Objective",showMoney(data.objective_cents,c)]])
+      +'<p class="muted">The exact bounded optimizer uses all planned costs and picks whole candidates. Recorded spending excludes unrecorded purchases: check commitments before buying. Unknown order dates: '+esc(data.unknown_date_orders)+'; unresolved acquisitions: '+esc(data.unresolved_acquisitions)+'. No purchase is executed.</p>'
+      +table(["Candidate","Investment","Economic profit if sold","90-day probability","Expected realized profit","Decision"],data.candidates.map(r=>[
+        esc(r.title)+' '+btn("Open","source",r.id),moneyCell(r.investment_cents,c),moneyCell(r.economic_profit_cents,c),
+        esc(r.probability_90_bps==null?"—":r.probability_90_bps/100+"%"),moneyCell(r.expected_realized_profit_90_cents,c),
+        esc(selected.has(r.id)?"Selected":r.reason?r.reason.replaceAll("_"," "):"Not selected")]));
+  }
+  async function priceDrops(){
+    const t=open("Recent favourite price drops");
+    const data=await api(prefix+"/purchase-intelligence/price-drops");
+    show(t,'<p class="muted">Observed price reductions in the last 30 days; only recently synced available favourites. A price drop alone does not establish resale profitability.</p>'+
+      table(["Favourite","Previous price","Current price","Reduction","Buy ceiling","Review"],data.rows.map(r=>[
+        esc(r.title)+' '+safeLink(r.url,"View listing"),moneyCell(r.before_cents,r.currency),moneyCell(r.price_cents,r.currency),
+        numeric(r.drop_bps,esc(r.drop_bps/100+"%")),moneyCell(r.max_purchase_cents,r.currency,r.within_ceiling===true?" · Within ceiling":""),
+        r.source_id?btn("Assessment","source",r.source_id):safeLink(r.url,"Review on Vinted")])),{kind:"purchase-drops"});
   }
   async function openSource(id){
     const t=open("Purchase assessment");const row=await api(prefix+"/sourcing/"+encodeURIComponent(id));
@@ -656,7 +722,7 @@ globalThis.ResellerTools = (() => {
     if(pendingAction)return;
     if(a.startsWith("library-")){await libraryAction(a,id,ctx);return;}
     if(a.startsWith("photo-index-")){await photoIndexAction(a,ctx);return;}
-    const inPlace=["add-comparable","remove-comparable","add-task","remove-task","book-copy","age-page"].includes(a);
+    const inPlace=["add-comparable","remove-comparable","add-task","remove-task","book-copy","age-page","purchase-estimate","purchase-apply-price"].includes(a);
     if(inPlace){const owner=button.closest("form");if(owner&&!["book-copy","age-page"].includes(a))dirty.add(owner);}
     else if(dialog.open&&dirty.size&&!window.confirm("Discard unsaved changes?"))return;
     button.disabled=true;
@@ -665,6 +731,10 @@ globalThis.ResellerTools = (() => {
       else if(a==="sources"){close();await selectView("sourcing",{tab:"shortlist"});}
       else if(a==="new-source")newSource();
       else if(a==="source")await openSource(id);
+      else if(a==="purchase-plan")await purchasePlanner();
+      else if(a==="purchase-drops")await priceDrops();
+      else if(a==="purchase-estimate")await estimatePurchase(button.closest("form"),ctx);
+      else if(a==="purchase-apply-price"){const node=button.closest("form");if(node){node.elements.sale_cents.value=(Number(id)/100).toFixed(2);node.elements.sale_cents.dispatchEvent(new Event("input",{bubbles:true}));}}
       else if(a==="assess")await assess(id);
       else if(a==="purchase")await purchase(id);
       else if(a==="purchase-links")await purchaseLinks(id);
@@ -701,15 +771,15 @@ globalThis.ResellerTools = (() => {
       }
     }catch(err){setError(err);}finally{button.disabled=false;}
   });
-  document.addEventListener("input",e=>{const node=e.target.closest("[data-reseller-form]");if(node?.dataset.resellerForm==="stock-ageing"){renderAgeing(node);return;}if(node?.dataset.resellerForm==="book-discovery"){node.querySelector("[data-book-discovery-result]")?.replaceChildren();if(context?.kind==="book-discovery")context.data=null;}if(node?.dataset.resellerForm==="bundle"&&!["bundle_title","bundle_description"].includes(e.target.name)){node.querySelector("[data-bundle-result]")?.replaceChildren();if(context?.kind==="bundle")context.quote=null;}if(node&&!["bundle","book-discovery","stock-ageing","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);if(node?.dataset.resellerForm==="source")scheduleDeal(node);});
-  document.addEventListener("change",e=>{const node=e.target.closest("[data-reseller-form]");if(node?.dataset.resellerForm==="stock-ageing"){renderAgeing(node);return;}if(node&&!["bundle","book-discovery","stock-ageing","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);});
+  document.addEventListener("input",e=>{const node=e.target.closest("[data-reseller-form]");if(node?.dataset.resellerForm==="stock-ageing"){renderAgeing(node);return;}if(node?.dataset.resellerForm==="book-discovery"){node.querySelector("[data-book-discovery-result]")?.replaceChildren();if(context?.kind==="book-discovery")context.data=null;}if(node?.dataset.resellerForm==="bundle"&&!["bundle_title","bundle_description"].includes(e.target.name)){node.querySelector("[data-bundle-result]")?.replaceChildren();if(context?.kind==="bundle")context.quote=null;}if(node&&!["bundle","book-discovery","stock-ageing","purchase-plan","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);if(node?.dataset.resellerForm==="source"){node.querySelector("[data-purchase-estimate]")?.replaceChildren();scheduleDeal(node);}});
+  document.addEventListener("change",e=>{const node=e.target.closest("[data-reseller-form]");if(node?.dataset.resellerForm==="stock-ageing"){renderAgeing(node);return;}if(node&&!["bundle","book-discovery","stock-ageing","purchase-plan","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);});
   document.addEventListener("submit",async e=>{
     const node=e.target,kind=node.dataset.resellerForm;if(!kind)return;
     e.preventDefault();if(pendingAction)return;const ctx=context;const otherDirty=[...dirty].filter(other=>other!==node);const preserveItemDrafts=ctx?.kind==="item"&&["restoration","photo","library-upload","library-edit"].includes(kind);if(otherDirty.length&&!preserveItemDrafts&&!window.confirm("Saving this form will reload the dialog. Discard the other unsaved changes?"))return;const v=new FormData(node),button=node.querySelector('button[type="submit"]');button.disabled=true;error.textContent="";
     const action={};pendingAction=action;dialogBusy(true);
     try{
       if(kind==="source"){
-        const payload={favourite_id:ctx.favouriteId,title:get(v,"title"),category:get(v,"category"),brand:get(v,"brand"),model:get(v,"model"),isbn:get(v,"category_isbn"),condition:get(v,"condition"),item_fields:Object.fromEntries([...node.querySelectorAll("[data-source-field]")].map(e=>[e.dataset.sourceField,e.value.trim()])),seller:get(v,"seller"),url:get(v,"url"),status:get(v,"status"),difficulty:get(v,"difficulty"),authenticity:get(v,"authenticity"),expected_days:get(v,"expected_days")===""?null:Number(v.get("expected_days")),note:get(v,"note"),deal:readDeal(v),comparables:comparisonRows(node)};
+        const payload=sourcePayload(node,ctx);
         const result=await post("/sourcing"+(ctx.source.id?"/"+ctx.source.id:""),payload,ctx.source.id?"PUT":"POST");
         await openSource(result.id);
       }else if(kind==="purchase"){
@@ -767,8 +837,9 @@ globalThis.ResellerTools = (() => {
       }else if(kind==="bundle")await calcBundle(node);
       else if(kind==="book-discovery")await findBookBundles(node);
       else if(kind==="stock-ageing")await loadAgeing(node);
+      else if(kind==="purchase-plan")await runPurchasePlan(node);
       else if(kind==="budget"){await post("/budgets",{month:get(v,"month"),currency:currency(v),amount_cents:cents(v,"amount_cents")});close();await loadFinance();}
-      if(!["bundle","book-discovery","stock-ageing"].includes(kind))flash("Saved.");
+      if(!["bundle","book-discovery","stock-ageing","purchase-plan"].includes(kind))flash("Saved.");
     }catch(err){if(pendingAction===action)setError(err);}finally{if(pendingAction===action){pendingAction=null;dialogBusy(false);}button.disabled=false;}
   });
   return {resetSession,loadFinance,openSource,openDuplicates,loadSourcing:tab=>tab==="models"?catalog():sourceList(),analyticsLoaded:()=>reportLoaded,markAnalyticsLoaded:()=>{reportLoaded=true;}};

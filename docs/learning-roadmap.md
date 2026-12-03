@@ -12,7 +12,7 @@ Use local models where practical, honest uncertainty and time-separated evaluati
 | 2 | Photo management, image embeddings, OCR, automatic categorisation | CI #3495 passed; actual deployment and pretrained-model verification open |
 | 3 | Bulk book management and intelligent bundle discovery | CI #3501 passed; real inventory acceptance outstanding |
 | 4 | Inventory ageing, survival analysis and sale probability | CI #3507: 617 passed, 2 skipped, one UI identifier regression; corrected, rerun pending |
-| 5 | Purchasing assistant, resale valuation and purchasing budget optimization | Planned |
+| 5 | Purchasing assistant, resale valuation and purchasing budget optimization | Implementation in progress; CI and real data acceptance pending |
 | 6 | Intelligent listing generation, publication planning and relisting | Planned |
 | 7 | Vestiaire workflow and cross-listing recommendations | Planned |
 | 8 | Controlled selling experiments, automated retraining and outcome evaluation | Planned |
@@ -211,3 +211,19 @@ selection and is not an independent final test. Purchase age is record-level,
 not per-copy acquisition history. Model construction occurs on demand; durable
 model registry and scheduled retraining belong to Phase 8. Real account
 coverage, CI, deployment and operational performance still require verification.
+
+## Phase 5 development
+
+Sourcing → Shortlist provides a local evidence report, monthly budget optimizer
+and recent observed price drops. Completed local single-item orders with exact
+ISBN or brand/model and matching recorded condition are separated from manual
+sold claims and asking prices. At least five distinct stock records are required
+for a descriptive median estimate; observed ranges are not calibrated market
+prediction intervals. The existing calculator supports manual probability and
+hourly labour assumptions; an optional validated first-active-observation
+survival scenario is used when available. Budget optimization is exact within
+explicit candidate/frontier limits, uses total planned cash costs, recorded
+monthly sourcing expenditure and additional user-entered commitments. Manual
+price/probability assumptions require explicit opt-in. No purchases are executed.
+Real-data validation, external independently verified comparables and calibrated
+resale prediction uncertainty are outstanding.

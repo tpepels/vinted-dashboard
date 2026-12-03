@@ -22,7 +22,7 @@ from PIL import Image, ImageOps
 from app import db, models, photo_library
 from app.auth import RequestContext, require_context, require_write_context
 from app.book_costs import effective_item_cost
-from app import book_bundles, inventory_ageing, learning_data
+from app import book_bundles, inventory_ageing, learning_data, purchasing_intelligence as purchasing, survival
 from app.constants import KNOWN_ITEM_CATEGORIES
 from app.category_fields import CATEGORY_FIELDS, validate_custom_name, rename_custom_attribute, rename_custom_preferences
 from app.vinted_favourites import serialize_favourite
@@ -87,9 +87,22 @@ class SourceInput(BaseModel):
     difficulty: Literal["unknown", "easy", "moderate", "difficult", "specialist"] = "unknown"
     authenticity: Literal["unknown", "review", "verified", "suspect"] = "unknown"
     expected_days: Annotated[StrictInt, Field(ge=0, le=3650)] | None = None
+    sale_probability_90_bps: Annotated[StrictInt, Field(ge=0, le=10000)] | None = None
+    labour_hour_cents: Money = 0
     note: Text = ""
     deal: Deal = Field(default_factory=Deal)
     comparables: list[Comparable] = Field(default_factory=list, max_length=30)
+
+
+class PurchasePlanInput(BaseModel):
+    month: Annotated[str, Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")]
+    currency: Currency = "EUR"
+    budget_cents: Money | None = None
+    unrecorded_cents: Money = 0
+    candidate_ids: list[uuid.UUID] | None = Field(default=None,max_length=100)
+    allow_manual_prices: bool = False
+    allow_manual_probability: bool = False
+    objective: Literal["realized_profit","cash_recovery"] = "realized_profit"
 
 
 class CatalogInput(BaseModel):
@@ -391,6 +404,135 @@ def change_custom_field(payload: CustomFieldChange, context: RequestContext = De
 @router.post("/calculate")
 def deal_calculator(payload: Deal, context: RequestContext = Depends(require_context)):
     return calculate_deal(payload.model_dump())
+
+
+def _purchase_model(session, ws, now):
+    since=now-timedelta(days=365)
+    try:
+        return survival.SurvivalModel(learning_data.read_events(session,ws,since,now),since,now)
+    except learning_data.LearningDataLimit:
+        return None
+
+
+def _purchase_scenario(data, history, model, today):
+    valuation=purchasing.valuation(data,history,today)
+    deal=data["deal"]
+    price=deal.get("sale_cents") or valuation.get("suggested_sale_cents")
+    features={"channel":"vinted","price_cents":price,"currency":deal["currency"],
+              "views":None,"favourites":None,"attributes":{"category":data["category"],
+              "brand":data.get("brand"),"model":data.get("model"),"condition":data.get("condition")}}
+    forecast=model.initial_observation_scenario(features) if model and price else None
+    return {"valuation":valuation,"scenario":purchasing.scenario(data,valuation,forecast)}
+
+
+@router.post("/purchase-intelligence/estimate")
+def purchase_estimate(payload: SourceInput,context: RequestContext=Depends(require_context)):
+    if payload.category not in KNOWN_ITEM_CATEGORIES:
+        raise HTTPException(422,"Unknown category")
+    now=_now();data=payload.model_dump(mode="json")
+    with db.session_scope() as session:
+        ws=context.workspace.id
+        if payload.favourite_id:
+            _owned(session,models.VintedFavourite,payload.favourite_id,ws)
+        return _purchase_scenario(data,purchasing.completed_sales(session,ws,now),
+                                  _purchase_model(session,ws,now),now.date())
+
+
+@router.post("/purchase-intelligence/plan")
+def purchase_plan(payload:PurchasePlanInput,context:RequestContext=Depends(require_context)):
+    import calendar
+    now=_now()
+    start=Date.fromisoformat(payload.month+"-01")
+    end=start.replace(day=calendar.monthrange(start.year,start.month)[1])
+    with db.session_scope() as session:
+        ws=context.workspace.id
+        finance=_financial_report(session,ws,start,end)
+        month=next((m for m in finance["months"] if m["month"]==payload.month and m["currency"]==payload.currency),{})
+        saved_budget=month.get("budget_cents")
+        budget=payload.budget_cents if payload.budget_cents is not None else saved_budget
+        if budget is None:
+            raise HTTPException(422,"Set a monthly budget or enter a planning budget")
+        spent=month.get("sourcing_cents",0)
+        remaining=max(0,budget-spent-payload.unrecorded_cents)
+        sources=_records(session,ws,["source"])
+        if payload.candidate_ids is not None:
+            wanted=set(payload.candidate_ids)
+            if not wanted <= {r.id for r in sources}:raise HTTPException(404,"Candidate not found")
+            sources=[r for r in sources if r.id in wanted]
+        candidates=[];eligible=[]
+        history=purchasing.completed_sales(session,ws,now)
+        model=_purchase_model(session,ws,now)
+        for row in sources:
+            data=_serialize(row)
+            deal=dict(data["deal"])
+            if data.get("inventory_id") or data["status"] not in {"watch","review"} or deal["currency"]!=payload.currency:
+                continue
+            reason=None
+            if row.subject_id:
+                fav=_owned(session,models.VintedFavourite,row.subject_id,ws)
+                if fav.removed_at or str(fav.status or "").casefold() not in {"active","available"}:
+                    reason="favourite_unavailable"
+                elif fav.currency!=payload.currency or fav.price_cents is None:
+                    reason="missing_current_price"
+                elif now-fav.last_seen_at>timedelta(days=3):
+                    reason="stale_favourite"
+                else:
+                    deal["purchase_cents"]=fav.price_cents
+            result=_purchase_scenario({**data,"deal":deal},history,model,now.date())
+            s=result["scenario"]
+            value=s.get("expected_realized_profit_90_cents" if payload.objective=="realized_profit" else "expected_cash_90_cents")
+            cost=s.get("investment_cents")
+            if not reason:
+                if data["category"]=="bag" and data.get("authenticity")!="verified":reason="authentication_review"
+                elif s["status"]!="scenario":reason="missing_resale_price"
+                elif s["price_source"]=="manual" and not payload.allow_manual_prices:reason="manual_price_assumption"
+                elif s.get("probability_source")=="manual" and not payload.allow_manual_probability:reason="manual_probability_assumption"
+                elif value is None:reason="missing_probability"
+                elif value<=0:reason="nonpositive_objective"
+                elif cost is None or cost>remaining:reason="over_budget"
+            record={"id":str(row.id),"title":data["title"],"reason":reason,**s}
+            candidates.append(record)
+            if reason is None:eligible.append({"id":str(row.id),"cost_cents":cost,"value_cents":value})
+        try:
+            plan=purchasing.optimize(eligible,remaining)
+        except ValueError as exc:
+            raise HTTPException(422,str(exc)) from exc
+        return {"currency":payload.currency,"month":payload.month,"budget_cents":budget,
+                "recorded_sourcing_cents":spent,"unrecorded_cents":payload.unrecorded_cents,
+                "available_cents":remaining,"unknown_date_orders":finance["unknown_date_orders"],
+                "unresolved_acquisitions":len(finance["unresolved_acquisitions"]),
+                "objective":payload.objective,"candidates":candidates,**plan}
+
+
+@router.get("/purchase-intelligence/price-drops")
+def purchase_price_drops(context:RequestContext=Depends(require_context)):
+    now=_now()
+    with db.session_scope() as session:
+        ws=context.workspace.id
+        sources={r.subject_id:r for r in _records(session,ws,["source"]) if r.subject_id}
+        rows=[]
+        for fav in session.scalars(select(models.VintedFavourite).where(
+                models.VintedFavourite.workspace_id==ws,models.VintedFavourite.removed_at.is_(None))):
+            if str(fav.status or "").casefold() not in {"active","available"} or now-fav.last_seen_at>timedelta(days=3):
+                continue
+            data=serialize_favourite(fav);p=data.get("price_change") or {}
+            if not isinstance(p,dict):continue
+            before,after=p.get("before"),p.get("after")
+            if type(before) is not int or type(after) is not int or before<=after or after!=fav.price_cents or p.get("currency")!=fav.currency:
+                continue
+            try:
+                at=datetime.fromisoformat(p["at"].replace("Z","+00:00"))
+                if not at.tzinfo or not timedelta(0)<=now-at<=timedelta(days=30):continue
+            except (ValueError,TypeError,KeyError,AttributeError):continue
+            source=sources.get(fav.id)
+            if source and source.data.get("status") in {"bought","pass"}:continue
+            ceiling=calculate_deal(source.data["deal"])["max_purchase_cents"] if source and source.data["deal"]["currency"]==fav.currency and source.data["deal"].get("sale_cents") else None
+            rows.append({"id":str(fav.id),"source_id":str(source.id) if source else None,
+                         "title":fav.title,"url":fav.url,"currency":fav.currency,
+                         "before_cents":before,"price_cents":after,"drop_bps":round((before-after)*10000/before),
+                         "observed_at":p["at"],"max_purchase_cents":ceiling,
+                         "within_ceiling":after<=ceiling if ceiling is not None else None})
+        return {"rows":sorted(rows,key=lambda r:(r["within_ceiling"] is not True,-r["drop_bps"],r["id"]))}
 
 
 def _source_details(session, ws, row, favourite=None):

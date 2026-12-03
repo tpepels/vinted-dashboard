@@ -114,13 +114,18 @@ def valuation(source, history, today):
             "range_kind":"empirical observed range (not calibrated prediction interval)"}
 
 
-def scenario(source, valuation_result):
+def scenario(source, valuation_result, initial_forecast=None):
     deal=dict(source["deal"])
     sale=deal.get("sale_cents") or valuation_result.get("suggested_sale_cents")
     prob=source.get("sale_probability_90_bps")
+    prob_source="manual" if prob is not None else None
+    if prob is None and initial_forecast:
+        prob=round(initial_forecast["probability"]*10000)
+        prob_source="first_active_observation_model"
     labour_rate=source.get("labour_hour_cents") or 0
     labour=(deal.get("labour_minutes",0)*labour_rate+30)//60
     days=source.get("expected_days")
+    if days is None and initial_forecast:days=initial_forecast.get("median_days")
     if days is None:days=valuation_result.get("observed_median_days")
     if not sale:
         return {"status":"missing_resale_price","labour_cents":labour}
@@ -142,8 +147,8 @@ def scenario(source, valuation_result):
             "acquisition_cents":acquisition,"investment_cents":investment,
             "profit_if_sold_cents":economics["profit_cents"],"economic_profit_cents":economic_profit,
             "labour_cents":labour,"roi_pct":round(100*economic_profit/investment,1) if investment else None,
-            "expected_days":days,"days_source":"manual" if source.get("expected_days") is not None else "historical_sold_only",
-            "probability_90_bps":prob,"probability_source":"manual" if prob is not None else None,
+            "expected_days":days,"days_source":"manual" if source.get("expected_days") is not None else "first_active_observation_model" if initial_forecast and initial_forecast.get("median_days") is not None else "historical_sold_only",
+            "probability_90_bps":prob,"probability_source":prob_source,"initial_forecast":initial_forecast,
             "profit_per_30_days_cents":round(economic_profit*30/days) if days and days>0 else None,
             "expected_cash_90_cents":round(sale_net*prob/10000)-investment if prob is not None else None,
             "expected_realized_profit_90_cents":round(economic_profit*prob/10000) if prob is not None else None,

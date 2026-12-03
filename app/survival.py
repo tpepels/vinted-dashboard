@@ -357,6 +357,20 @@ class SurvivalModel:
                 "model":model,"cohort":cohort,"probabilities":estimates,
                 "median_days":curve.median() if "90" in estimates else None}
 
+    def initial_observation_scenario(self, features):
+        """Conditional forecast for a comparable first active observation.
+
+        This does not predict publication-to-sale time or the outcome of an
+        unlisted purchase. Features must describe the proposed listing.
+        """
+        row={"landmark":0,"features":features}
+        method,passed=self.gates.get(_base(row),("global",set()))
+        if "90" not in passed:
+            return None
+        curve,cohort=self._choose(row,method=="stratified")
+        p=curve.estimate(90) if curve else None
+        return {**p,"cohort":cohort,"method":method,"median_days":curve.median()} if p else None
+
     def report(self):
         return {"version":VERSION,"since":iso(self.since),"as_of":iso(self.end),
                 "split_at":iso(self.split),"event_digest":self.digest,
