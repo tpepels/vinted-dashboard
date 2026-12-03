@@ -22,7 +22,7 @@ from PIL import Image, ImageOps
 from app import db, models, photo_library
 from app.auth import RequestContext, require_context, require_write_context
 from app.book_costs import effective_item_cost
-from app import book_bundles
+from app import book_bundles, inventory_ageing, learning_data
 from app.constants import KNOWN_ITEM_CATEGORIES
 from app.category_fields import CATEGORY_FIELDS, validate_custom_name, rename_custom_attribute, rename_custom_preferences
 from app.vinted_favourites import serialize_favourite
@@ -830,6 +830,18 @@ def delete_record(record_id:uuid.UUID,context:RequestContext=Depends(require_wri
 
 def _ask(item,listings):
     return effective_ask(item,listings)[0]
+
+
+@router.get("/ageing")
+def ageing_report(days:int=365,context:RequestContext=Depends(require_context)):
+    if not 30<=days<=730:
+        raise HTTPException(422,"Choose 30–730 history days")
+    end=_now()
+    try:
+        with db.session_scope() as session:
+            return inventory_ageing.build_report(session,context.workspace.id,end-timedelta(days=days),end)
+    except learning_data.LearningDataLimit as exc:
+        raise HTTPException(422,str(exc)) from exc
 
 
 @router.post("/books/discover")

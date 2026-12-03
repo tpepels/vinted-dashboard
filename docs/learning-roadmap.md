@@ -11,7 +11,7 @@ Use local models where practical, honest uncertainty and time-separated evaluati
 | 1 | Historical event store, training datasets, model evaluation infrastructure | CI #3445 passed on learning-data-foundation (draft PR #127); not merged |
 | 2 | Photo management, image embeddings, OCR, automatic categorisation | CI #3495 passed; actual deployment and pretrained-model verification open |
 | 3 | Bulk book management and intelligent bundle discovery | Implementation in progress; CI and workflow acceptance outstanding |
-| 4 | Inventory ageing, survival analysis and sale probability | Planned |
+| 4 | Inventory ageing, survival analysis and sale probability | Implementation in progress; full CI and actual-data validation outstanding |
 | 5 | Purchasing assistant, resale valuation and purchasing budget optimization | Planned |
 | 6 | Intelligent listing generation, publication planning and relisting | Planned |
 | 7 | Vestiaire workflow and cross-listing recommendations | Planned |
@@ -179,3 +179,35 @@ baseline function; ISBN groups never merge inventory records automatically.
 The discovery form applies monetary thresholds in a selected currency and includes
 coverage, review and quote-invalidation tests in the existing five-viewport
 browser suite. Actual browser CI and real stock acceptance remain outstanding.
+
+## Phase 4 development
+
+Inventory → Stock checks → Stock ageing; Listings → Listing statistics → Sale
+probability & ageing; Analytics → Learning data & model validation → Survival
+validation reuse one contextual report. Holding age is based on a recorded
+purchase date or an unambiguous linked paid purchase order, never on creation
+or first-seen time. Known publication age and continuous observation tenure
+are separate fields. Confirmed physical stock capital is grouped by currency
+and estimated costs are separate. Missing dates and unlinked listings are
+visible, with manual action suggestions.
+
+The local landmark Kaplan–Meier model learns from sold and unsold continuous
+observation runs. Gaps over 14 days, non-active status and follow-up ending
+are right-censored at the last active observation. Forecasts concern detected
+sold status, not paid orders or exact transaction times. Fixed observed-tenure
+buckets and point-in-time category, price, brand, condition and engagement
+cohorts avoid retroactive current metadata. Training cutoff, physical-group
+holdout, inverse censoring weights and temporal validation compare a fixed
+baseline, pooled KM and hierarchical KM. Minimum cohort/risk/validation
+counts and calibration gates suppress unsupported forecasts. A single chosen
+hierarchy per marketplace/tenure ensures monotone 7/30/90-day probabilities;
+pointwise Greenwood intervals and median time within the validated horizon
+are shown when supported. Stale observations (over three days) receive no
+forecast. All recommendations are advisory.
+
+Limitations: observation-time probabilities depend on sync cadence and the
+independent-censoring assumption; the held-out segment is used for model
+selection and is not an independent final test. Purchase age is record-level,
+not per-copy acquisition history. Model construction occurs on demand; durable
+model registry and scheduled retraining belong to Phase 8. Real account
+coverage, CI, deployment and operational performance still require verification.

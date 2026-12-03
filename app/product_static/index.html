@@ -411,6 +411,7 @@
         </form>
         </div>
         <div id="inventory-checks-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="inventory:checks">
+        <div class="actions"><button type="button" class="btn" data-reseller-action="stock-ageing" data-id="stock">Stock ageing</button></div>
         <details id="reconcile-disclosure" class="dashboard-task-disclosure"><summary>Match stock and orders</summary>
       <section id="reconcile" aria-label="Stock matching">
         <p class="dashboard-page-intro">Match listings and orders to physical stock.</p>
@@ -547,6 +548,7 @@
         </details>
 
         <details id="listings-insights-panel" class="dashboard-filter-details listing-insights"><summary>Listing statistics</summary>
+        <div class="actions"><button type="button" class="btn" data-reseller-action="stock-ageing" data-id="listings">Sale probability &amp; ageing</button></div>
         <div class="listing-stats-primary">
           <article class="card mini-metric"><span>Shown</span><strong id="listing-stat-count">0</strong></article>
           <button class="card mini-metric age-stat" id="listing-stat-youngest" type="button" title="Show Vinted listings with the youngest real posting first">
@@ -845,6 +847,7 @@
               <label>History <select id="learning-days"><option value="90">90 days</option><option value="180">180 days</option><option value="365" selected>365 days</option><option value="730">730 days</option></select></label>
               <label>Outcome horizon <select id="learning-horizon"><option value="7">7 days</option><option value="30" selected>30 days</option><option value="90">90 days</option></select></label>
               <button id="learning-refresh" class="btn" type="button">Evaluate</button>
+              <button type="button" class="btn" data-reseller-action="stock-ageing" data-id="validation">Survival validation</button>
               <a id="learning-export" class="btn" aria-disabled="true">Export dataset (JSON)</a>
             </div>
             <p class="muted">Uses local listing observations. A sold status is evidence of an observed marketplace state, not a confirmed completed payment. No additional marketplace requests.</p>
