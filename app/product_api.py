@@ -5004,12 +5004,15 @@ def learning_report(days: int = 365, horizon: int = 30, as_of: datetime | None =
 
 @router.get("/api/app/learning/export")
 def learning_export(days: int = 365, horizon: int = 30, as_of: datetime | None = None,
+                    digest: str | None = None,
                     context: RequestContext = Depends(require_context)):
     since, end = _learning_window(days, horizon, as_of)
     try:
         with db.session_scope() as session:
             events = learning_data.read_events(session, context.workspace.id, since, end)
         data = learning_data.build_dataset(events, since, end, horizon)
+        if digest is not None and digest != data["manifest"]["event_digest"]:
+            raise HTTPException(409, "Source evidence changed. Refresh the learning report before exporting.")
         data["events"] = events
         return Response(content=json.dumps(data, ensure_ascii=False, sort_keys=True),
                         media_type="application/json",
