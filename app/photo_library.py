@@ -87,7 +87,7 @@ def similarity(left, right, dimensions=104):
     return round(max(0, min(1, sum(x*y for x,y in zip(left,right))/(a*b))), 5) if a and b else None
 
 
-def analyze(blob, captured_at=None):
+def analyze(blob, captured_at=None, *, include_semantic=True):
     with Image.open(io.BytesIO(blob)) as image:
         gray = image.convert("L").resize((128,128))
         pixels = list(gray.getdata())
@@ -100,7 +100,7 @@ def analyze(blob, captured_at=None):
         return {"sha256": digest(blob), "width": image.width, "height": image.height,
                 "capture_time_local": captured_at, "embedding_version": EMBEDDING_VERSION,
                 "embedding": appearance_embedding(image),
-                "semantic": photo_embeddings.embedding(image),
+                "semantic": photo_embeddings.embedding(image) if include_semantic else {"status":"not_requested"},
                 "quality": {"dark_fraction": round(dark,3), "bright_fraction": round(bright,3),
                             "edge_strength": round(sum(edges)/len(edges),2)}}
 
