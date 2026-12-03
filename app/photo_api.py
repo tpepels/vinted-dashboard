@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, Upl
 from pydantic import BaseModel, Field, StrictInt, model_validator
 from sqlalchemy import select, update
 from PIL import Image, UnidentifiedImageError
+from starlette.concurrency import run_in_threadpool
 
 from app import db, models, photo_library as library
 from app.auth import RequestContext, require_context, require_write_context
@@ -80,7 +81,12 @@ def listing_photos(item_id: uuid.UUID, context: RequestContext = Depends(require
         return {"photos": list_photo_summaries(session, context.workspace.id, item_id)}
 
 
-async def _prepare_uploads(photos):
+def _prepare_blob(blob, include_semantic):
+    image, captured = library.prepare(blob)
+    return image, library.analyze(image, captured, include_semantic=include_semantic)
+
+
+async def _prepare_uploads(photos, *, include_semantic=True):
     if not 1 <= len(photos) <= library.MAX_PHOTOS:
         raise HTTPException(422, "Select 1–30 photos")
     prepared = []
@@ -91,8 +97,7 @@ async def _prepare_uploads(photos):
         if len(blob) > library.MAX_UPLOAD or total > library.MAX_BATCH_BYTES:
             raise HTTPException(413, "Maximum 8 MB per photo and 64 MB per batch")
         try:
-            image, captured = library.prepare(blob)
-            data = library.analyze(image, captured)
+            image, data = await run_in_threadpool(_prepare_blob, blob, include_semantic)
         except (ValueError, OSError, Image.DecompressionBombError, UnidentifiedImageError) as exc:
             raise HTTPException(422, "Invalid or unsupported still image") from exc
         # The filename is only a display label; never a filesystem path.
@@ -141,7 +146,7 @@ def _batch_digest(prepared):
 @router.post("/photo-import/preview")
 async def preview_import(photos: Annotated[list[UploadFile], File()],
                          context: RequestContext = Depends(require_write_context)):
-    prepared=await _prepare_uploads(photos)
+    prepared=await _prepare_uploads(photos,include_semantic=False)
     groups=library.group_photos([data for _,data,_ in prepared])
     files=[]
     for index,(image,data,name) in enumerate(prepared):
