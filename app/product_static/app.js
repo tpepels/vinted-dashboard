@@ -969,6 +969,7 @@ function metric(label, value, sub) {
 
 function authScreen(which) {
   flash("");
+  resetLearningReport();
   stopDiagnosticsPolling();
   stopStoreStockAuditPolling();
   stopBarcodeCamera();
@@ -1007,6 +1008,7 @@ async function init() {
     if (previousIdentity !== state.me?.user?.id + ":" + state.me?.workspace?.id) {
       resellerSessionEpoch++;
       settingsDraftDirty=false;
+      resetLearningReport();
       settingsDraftRevision++; settingsSave=null; settingsLoadSequence++;
       $("#settings-form").removeAttribute("aria-busy");
       const settingsButton = $("#settings-form button[type=submit], #settings-form button:not([type])");
@@ -5939,6 +5941,13 @@ async function loadListingReview(){
   renderListingRecommendations(data.recommendations||[]);
 }
 let learningReportSequence = 0;
+function resetLearningReport(){
+  learningReportSequence++;
+  const panel=$("#learning-data-panel"),host=$("#learning-report"),link=$("#learning-export");
+  if(panel)panel.open=false;
+  if(host){host.textContent="Open to measure training-data coverage.";host.removeAttribute("aria-busy");}
+  if(link){link.removeAttribute("href");link.setAttribute("aria-disabled","true");}
+}
 async function loadLearningReport() {
   const request = ++learningReportSequence, epoch = resellerSessionEpoch;
   const panel = $("#learning-data-panel"), host = $("#learning-report"), exportLink = $("#learning-export");
@@ -5964,7 +5973,7 @@ async function loadLearningReport() {
         evaluation.models.map(m=>'<tr><td>'+esc(m.name)+'</td><td>'+esc(m.brier)+'</td><td>'+esc(m.log_loss)+'</td><td>'+esc((m.mean_prediction*100).toFixed(1))+'%</td><td>'+esc((m.observed_rate*100).toFixed(1))+'%</td></tr>').join("")+'</tbody></table></div>' :
         '<p class="muted">Insufficient data for reliable validation. Collect more observations; no predictions are issued.</p>') +
       '<p class="muted">Missing fields: '+Object.entries(data.missing_features).map(([k,v])=>esc(k.replaceAll("_"," "))+': '+esc(v)).join(' · ')+'</p>';
-    exportLink.href="/api/app/learning/export"+query+"&as_of="+encodeURIComponent(data.as_of);
+    exportLink.href="/api/app/learning/export"+query+"&as_of="+encodeURIComponent(data.as_of)+"&digest="+encodeURIComponent(data.event_digest);
     exportLink.removeAttribute("aria-disabled");
   } catch (error) {
     if (current()) host.textContent="Learning report unavailable: "+error.message;
