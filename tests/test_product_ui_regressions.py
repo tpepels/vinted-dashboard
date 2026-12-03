@@ -782,7 +782,9 @@ def test_reseller_navigation_contains_nine_workspaces_and_unique_controls():
     html = (Path(__file__).resolve().parents[1] / "app" / "product_static" / "index.html").read_text()
     navigation = html.split('<nav id="workspace-navigation"',1)[1].split("</nav>",1)[0]
     assert re.findall(r'data-view="([^"]+)"',navigation)==["today","inventory","sourcing","listings","sales","finance","analytics","connections","settings"]
-    assert 'data-workspace-panel="inventory:match"' in html
+    assert 'id="reconcile-disclosure"' in html
+    assert 'data-workspace-panel="inventory:checks"' in html
+    assert 'data-workspace-tab="match"' not in html
     assert 'data-workspace-panel="settings:files"' in html
     assert 'data-workspace-panel="listings:review"' in html
     assert 'data-workspace-panel="finance:costs"' in html
