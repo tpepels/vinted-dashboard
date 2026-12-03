@@ -373,7 +373,7 @@ globalThis.ResellerTools = (() => {
   document.addEventListener("change",e=>{const node=e.target.closest("[data-reseller-form]");if(node&&!["bundle","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);});
   document.addEventListener("submit",async e=>{
     const node=e.target,kind=node.dataset.resellerForm;if(!kind)return;
-    e.preventDefault();if(pendingAction)return;if([...dirty].some(other=>other!==node)){setError(new Error("Save the other changes in this dialog first."));return;}const ctx=context,v=new FormData(node),button=node.querySelector('button[type="submit"]');button.disabled=true;error.textContent="";
+    e.preventDefault();if(pendingAction)return;const otherDirty=[...dirty].filter(other=>other!==node);if(otherDirty.length&&!window.confirm("Saving this form will reload the dialog. Discard the other unsaved changes?"))return;const ctx=context,v=new FormData(node),button=node.querySelector('button[type="submit"]');button.disabled=true;error.textContent="";
     const action={};pendingAction=action;
     try{
       if(kind==="source"){
