@@ -2045,3 +2045,8 @@ main > header .eyebrow{color:#436e65}
 .listing-thumbnail img{display:block;width:100%;height:100%;object-fit:contain}
 .listing-thumbnail img[hidden]{display:none}
 @container data-table (max-width:580px){.listing-title-cell{width:100%}}
+
+#learning-data-panel .standard-toolbar{margin:12px 0}
+#learning-export[aria-disabled="true"]{opacity:.55;pointer-events:none;cursor:default}
+#learning-report .metrics{grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr))}
+#learning-report{overflow-wrap:anywhere;min-width:0}
