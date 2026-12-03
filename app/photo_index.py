@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import shutil
+import time
+from datetime import datetime, timezone
 from sqlalchemy import select
 from app import db, models, photo_embeddings, photo_library
 from app.product_models import BackgroundJob
@@ -74,6 +76,7 @@ def rebuild(ws, include_ocr=False):
             raise RuntimeError("Photo index exceeds 20,000 images")
         targets=[identifier for identifier,data in rows if _needs(data,model,include_ocr)]
     changed=skipped=failed=0
+    last_heartbeat=0.0
     for index,identifier in enumerate(targets):
         # Do not keep a DB lock while reading text or running a model.
         with db.session_scope() as session:
@@ -91,7 +94,7 @@ def rebuild(ws, include_ocr=False):
         if model.get("version") and (data.get("semantic") or {}).get("version")!=model["version"]:
             failed+=1
             continue
-        if prior.get("ocr",{}).get("status")=="complete":
+        if (prior.get("ocr") or {}).get("status")=="complete":
             data["ocr"]=prior["ocr"]
         elif include_ocr:
             data["ocr"]=photo_library.read_text(blob)
@@ -109,13 +112,15 @@ def rebuild(ws, include_ocr=False):
             # Keep OCR produced by a concurrent explicit analysis of the same
             # bytes; avoid reverting successful evidence with a stale result.
             current=(row.analysis or {}).get("ocr")
-            if current and current.get("status")=="complete" and not data.get("ocr",{}).get("status")=="complete":
+            if current and current.get("status")=="complete" and not (data.get("ocr") or {}).get("status")=="complete":
                 data["ocr"]=current
             row.analysis=data
+            row.updated_at=datetime.now(timezone.utc)
             changed+=1
-        if index%5==0:
+        if time.monotonic()-last_heartbeat>=20:
             from app.service_status import touch
             touch("worker",detail={"photo_index_processed":index+1,"photo_index_total":len(targets)})
+            last_heartbeat=time.monotonic()
     if failed:
         raise RuntimeError(f"Local photo indexing incomplete: {failed} photos could not be analyzed; retry after checking the model or OCR engine")
     return {"updated":changed,"skipped":skipped}
