@@ -51,7 +51,7 @@ const button={disabled:false};
   assert(flashes.length>0);
   for (const part of [
     "id=\"connection-health-summary\"",
-    "Choose a book to sell",
+    "Choose an item to sell",
     "Choose a marketplace",
     'data-view="connections">Marketplaces',
   ]) assert(html.includes(part),"Missing workflow guidance: "+part);
