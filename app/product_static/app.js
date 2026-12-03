@@ -881,7 +881,16 @@ function csrf() {
 function flash(message, error = false) {
   const host = $("#flash");
   if (!message) { host.replaceChildren(); return; }
+  const duplicate = Array.from(host.querySelectorAll(".flash")).find(node =>
+    node.dataset.message === String(message) && node.classList.contains("error") === error);
+  if (duplicate) {
+    const count = Number(duplicate.dataset.count || 1) + 1;
+    duplicate.dataset.count = String(count);
+    duplicate.querySelector("span").textContent = message + " (" + count + " occurrences)";
+    return;
+  }
   const notice = document.createElement("div");
+  notice.dataset.message = String(message);
   notice.className = "flash " + (error ? "error" : "");
   notice.setAttribute("role", error ? "alert" : "status");
   const text = document.createElement("span");
@@ -893,6 +902,12 @@ function flash(message, error = false) {
   dismiss.onclick = () => notice.remove();
   notice.append(text, dismiss);
   host.append(notice);
+  const notices = Array.from(host.querySelectorAll(".flash"));
+  if (notices.length > 12) {
+    const oldest = notices.find(node => !node.classList.contains("error")) || notices[0];
+    oldest.remove();
+    diagnosticLog("warning","ui.notice_limit","Older notification removed; see diagnostics for request history.");
+  }
   if (!error) setTimeout(() => notice.remove(), 4500);
 }
 
@@ -946,10 +961,9 @@ function metric(label, value, sub) {
 
 function authScreen(which) {
   flash("");
-  if (state.diagnosticsTimer) {
-    clearInterval(state.diagnosticsTimer);
-    state.diagnosticsTimer = null;
-  }
+  stopDiagnosticsPolling();
+  stopStoreStockAuditPolling();
+  stopBarcodeCamera();
   $("#auth").classList.remove("hidden");
   $("#shell").classList.add("hidden");
   $("#login").classList.toggle("hidden", which === "register");
@@ -1094,13 +1108,9 @@ function activateWorkspaceTab(group, tab, {load: shouldLoad=true, history=true}=
   if (!selected) return false;
   const changed=workspaceTabState[group]!==tab;
   workspaceTabState[group] = tab;
-  if (group === "inventory" && tab !== "items" && state.barcodeStream) stopBarcodeCamera();
-  if (group === "inventory" && tab !== "checks" && state.storeStockAuditTimer) {
-    clearTimeout(state.storeStockAuditTimer);state.storeStockAuditTimer=null;
-  }
-  if (group === "settings" && tab !== "support" && state.diagnosticsTimer) {
-    clearInterval(state.diagnosticsTimer); state.diagnosticsTimer=null;
-  }
+  if (group === "inventory" && tab !== "items") stopBarcodeCamera();
+  if (group === "inventory" && tab !== "checks") stopStoreStockAuditPolling();
+  if (group === "settings" && tab !== "support") stopDiagnosticsPolling();
   if (group === "finance") {
     const card = $("#purchase-cost-card");
     if (card) card.classList.toggle("hidden", tab !== "costs");
@@ -1305,15 +1315,9 @@ async function selectView(view, {historyMode = "push", tab = null} = {}) {
     window.history[historyMode === "replace" ? "replaceState" : "pushState"](
       {}, "", window.location.pathname + window.location.search + route);
   }
-  if (view !== "inventory" && state.storeStockAuditTimer) {
-    clearTimeout(state.storeStockAuditTimer);
-    state.storeStockAuditTimer = null;
-  }
-  if (view !== "inventory" && state.barcodeStream) stopBarcodeCamera();
-  if ((view !== "settings" || tab !== "support") && state.diagnosticsTimer) {
-    clearInterval(state.diagnosticsTimer);
-    state.diagnosticsTimer = null;
-  }
+  if (view !== "inventory" || tab !== "checks") stopStoreStockAuditPolling();
+  if (view !== "inventory" || tab !== "items") stopBarcodeCamera();
+  if (view !== "settings" || tab !== "support") stopDiagnosticsPolling();
   if (channel && state.view !== view) activateWorkspaceTab("connector", "overview");
   state.view = view;
   $$(".nav").forEach((button) => {
@@ -1338,7 +1342,10 @@ async function load(view) {
     if (view === "today") await today();
     else if (view === "inventory") {
       if(workspaceTabState.inventory==="checks"){
-        if($("#reconcile-disclosure").open) await loadReconciliationPanel();
+        const tasks = [];
+        if($("#reconcile-disclosure").open) tasks.push(loadReconciliationPanel());
+        if($("#store-stock-audit-panel").open) tasks.push(loadStoreStockAudit());
+        await Promise.all(tasks);
       } else if(workspaceTabState.inventory==="prep")await loadSellerWorkflows();
       else await inventory();
     } else if (view === "sourcing") {
@@ -2753,21 +2760,32 @@ function renderStoreStockAudit(data) {
   });
 }
 
+let stockAuditPollGeneration = 0;
+function stockAuditVisible() {
+  return state.view === "inventory" && workspaceTabState.inventory === "checks" && $("#store-stock-audit-panel")?.open;
+}
+function stopStoreStockAuditPolling() {
+  stockAuditPollGeneration++;
+  clearTimeout(state.storeStockAuditTimer);
+  state.storeStockAuditTimer = null;
+}
 async function loadStoreStockAudit() {
   if (state.storeStockAuditTimer) {
     clearTimeout(state.storeStockAuditTimer);
     state.storeStockAuditTimer = null;
   }
-  const panel = $("#store-stock-audit-panel");
-  if (!panel?.open || state.view !== "inventory") return;
+  if (!stockAuditVisible()) return;
+  const generation = ++stockAuditPollGeneration, epoch = resellerSessionEpoch;
+  const current = () => generation === stockAuditPollGeneration && epoch === resellerSessionEpoch && stockAuditVisible();
   try {
     const data = await api("/api/app/inventory/store-stock-audit");
-    if (!panel.open || state.view !== "inventory") return;
+    if (!current()) return;
     renderStoreStockAudit(data);
     if (data.job && ["queued", "running"].includes(data.job.status)) {
       state.storeStockAuditTimer = setTimeout(loadStoreStockAudit, 2500);
     }
   } catch (error) {
+    if (!current()) return;
     $("#store-stock-audit-progress").textContent = "Unable to load results";
     $("#store-stock-audit-results").textContent = error.message;
   }
@@ -2776,10 +2794,7 @@ async function loadStoreStockAudit() {
 $("#store-stock-audit-panel").addEventListener("toggle", () => {
   if ($("#store-stock-audit-panel").open) {
     loadStoreStockAudit();
-  } else if (state.storeStockAuditTimer) {
-    clearTimeout(state.storeStockAuditTimer);
-    state.storeStockAuditTimer = null;
-  }
+  } else stopStoreStockAuditPolling();
 });
 $("#store-stock-audit-start").onclick = async () => {
   const button = $("#store-stock-audit-start");
@@ -2876,7 +2891,7 @@ async function inventory() {
     };
   }
   updateInventorySelection();
-  if ($("#store-stock-audit-panel").open && !state.storeStockAuditTimer) loadStoreStockAudit();
+
   // Do not rebuild this table on a timer while a marketplace upload runs.
   // An explicit Refresh stock action keeps the user's scroll/selection stable.
 }
@@ -3462,7 +3477,9 @@ function noteCameraBarcodeMiss() {
 }
 
 async function barcodeCameraTick() {
-  if (state.barcodeBusy) return;
+  if (state.barcodeBusy || !state.barcodeStream) return;
+  const generation = barcodeCameraGeneration;
+  const current = () => generation === barcodeCameraGeneration;
   const video = $("#stock-barcode-video");
   if (!video || video.readyState < 2) return;
   state.barcodeBusy = true;
@@ -3472,8 +3489,10 @@ async function barcodeCameraTick() {
       try {
         found = await state.barcodeDetector.detect(video);
       } catch {
+        if (!current()) return;
         state.barcodeDetector = null;
       }
+      if (!current()) return;
       if (found.length) {
         state.barcodeMisses = 0;
         const first = found[0];
@@ -3491,6 +3510,7 @@ async function barcodeCameraTick() {
 
     state.barcodeMisses = 0;
     const decoded = await captureBarcodeFrame();
+    if (!current()) return;
     if (decoded.length) {
       acceptCameraBarcode(decoded[0].code, decoded[0].format || "camera");
       $("#stock-camera-status").textContent = "Captured. Move to the next barcode.";
@@ -3498,13 +3518,15 @@ async function barcodeCameraTick() {
       noteCameraBarcodeMiss();
     }
   } catch (error) {
-    $("#stock-camera-status").textContent = error.message;
+    if (current()) $("#stock-camera-status").textContent = error.message;
   } finally {
-    state.barcodeBusy = false;
+    if (current()) state.barcodeBusy = false;
   }
 }
 
+let barcodeCameraGeneration = 0;
 function stopBarcodeCamera() {
+  barcodeCameraGeneration++;
   if (state.barcodeTimer) {
     window.clearInterval(state.barcodeTimer);
     state.barcodeTimer = null;
@@ -3558,12 +3580,17 @@ function closeStockIntake() {
 }
 
 async function startBarcodeCamera() {
+  if (state.view !== "inventory" || workspaceTabState.inventory !== "items") return;
   if (!navigator.mediaDevices?.getUserMedia) {
     $("#stock-camera-status").textContent = "This browser cannot open a camera. Use Scan photo instead.";
     $("#stock-camera-box").classList.remove("hidden");
     return;
   }
   stopBarcodeCamera();
+  const generation = barcodeCameraGeneration, epoch = resellerSessionEpoch;
+  const current = () => generation === barcodeCameraGeneration && epoch === resellerSessionEpoch && state.view === "inventory" && workspaceTabState.inventory === "items";
+  $("#stock-start-camera").classList.add("hidden");
+  $("#stock-stop-camera").classList.remove("hidden");
   try {
     const stream = await navigator.mediaDevices.getUserMedia({
       video: {
@@ -3573,10 +3600,12 @@ async function startBarcodeCamera() {
       },
       audio: false,
     });
+    if (!current()) { stream.getTracks().forEach(track => track.stop()); return; }
     state.barcodeStream = stream;
     const video = $("#stock-barcode-video");
     video.srcObject = stream;
     await video.play();
+    if (!current()) return;
 
     const Detector = window.BarcodeDetector;
     if (Detector) {
@@ -3584,6 +3613,7 @@ async function startBarcodeCamera() {
         const supported = typeof Detector.getSupportedFormats === "function"
           ? await Detector.getSupportedFormats()
           : [];
+        if (!current()) return;
         const desired = [
           "ean_13", "ean_8", "upc_a", "upc_e", "code_128", "qr_code",
         ].filter((format) => !supported.length || supported.includes(format));
@@ -3591,9 +3621,11 @@ async function startBarcodeCamera() {
           ? new Detector({ formats: desired })
           : new Detector();
       } catch {
+        if (!current()) return;
         state.barcodeDetector = null;
       }
     }
+    if (!current()) return;
     $("#stock-camera-box").classList.remove("hidden");
     $("#stock-start-camera").classList.add("hidden");
     $("#stock-stop-camera").classList.remove("hidden");
@@ -3602,6 +3634,8 @@ async function startBarcodeCamera() {
       : "Camera ready. Server decode fallback is active.";
     state.barcodeTimer = window.setInterval(barcodeCameraTick, 400);
   } catch (error) {
+    if (!current()) return;
+    stopBarcodeCamera();
     $("#stock-camera-box").classList.remove("hidden");
     $("#stock-camera-status").textContent = "Could not open the camera: " + error.message;
   }
@@ -7215,30 +7249,43 @@ function renderDiagnosticsRows() {
   ).join("");
 }
 
+let diagnosticsPollGeneration = 0;
+let diagnosticsRefreshSequence = 0;
+function diagnosticsVisible() { return state.view === "settings" && workspaceTabState.settings === "support"; }
+function stopDiagnosticsPolling() {
+  diagnosticsPollGeneration++;
+  clearInterval(state.diagnosticsTimer); state.diagnosticsTimer = null;
+}
 async function refreshDiagnostics() {
-  if (!state.diagnosticsDevConsole || state.view !== "settings") return;
+  if (!state.diagnosticsDevConsole || !diagnosticsVisible()) return;
+  const generation = diagnosticsPollGeneration, sequence = ++diagnosticsRefreshSequence, epoch = resellerSessionEpoch;
+  const current = () => generation === diagnosticsPollGeneration && sequence === diagnosticsRefreshSequence && epoch === resellerSessionEpoch && diagnosticsVisible();
   try {
     const data = await api("/api/app/diagnostics/logs?limit=350");
+    if (!current()) return;
     $("#diagnostics-summary").innerHTML = diagnosticsSummaryHtml(data);
     state.diagnosticsRows = formatDiagnostics(data);
     renderDiagnosticsRows();
     $("#diagnostics-log-window").scrollTop = $("#diagnostics-log-window").scrollHeight;
     $("#diagnostics-live-status").textContent = "Updated " + new Intl.DateTimeFormat(undefined, {hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).format(new Date());
   } catch (error) {
-    $("#diagnostics-live-status").textContent = error.message;
+    if (current()) $("#diagnostics-live-status").textContent = error.message;
   }
 }
 
 async function loadDiagnostics() {
+  stopDiagnosticsPolling();
+  const generation = diagnosticsPollGeneration, epoch = resellerSessionEpoch;
+  const current = () => generation === diagnosticsPollGeneration && epoch === resellerSessionEpoch && diagnosticsVisible();
   const data = await api("/api/app/diagnostics/status");
+  if (!current()) return;
   $("#diagnostics-summary").innerHTML = diagnosticsSummaryHtml(data);
   state.diagnosticsDevConsole = Boolean(data.dev_console);
   $("#diagnostics-live").classList.toggle("hidden", !state.diagnosticsDevConsole);
   $("#diagnostics-refresh").classList.toggle("hidden", !state.diagnosticsDevConsole);
   if (state.diagnosticsDevConsole) {
     await refreshDiagnostics();
-    if (state.diagnosticsTimer) clearInterval(state.diagnosticsTimer);
-    state.diagnosticsTimer = setInterval(refreshDiagnostics, 2500);
+    if (current()) state.diagnosticsTimer = setInterval(refreshDiagnostics, 2500);
   }
 }
 
