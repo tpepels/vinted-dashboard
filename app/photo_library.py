@@ -136,7 +136,10 @@ def read_text(blob):
         return {"status":"unavailable","text":"","isbn":[]}
     try:
         # Never pass user filenames/paths/arguments to the subprocess.
-        result = subprocess.run([executable,"stdin","stdout","--psm","11"],input=blob,
+        languages = subprocess.run([executable,"--list-langs"],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=5,check=False)
+        installed = set(languages.stdout.decode("utf-8",errors="replace").splitlines())
+        selected = "+".join(lang for lang in ("eng","por","nld","fra") if lang in installed) or "eng"
+        result = subprocess.run([executable,"stdin","stdout","--psm","11","-l",selected],input=blob,
                                 stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
                                 timeout=20,check=False)
         if result.returncode:
@@ -166,3 +169,43 @@ def suggest_category(ocr, matches):
     if len(strong) >= 2 and len({m["category"] for m in strong}) == 1 and strong[0]["category"] != "general":
         return {"category":strong[0]["category"],"evidence":"Visually similar photos from two or more confirmed stock items","method":"appearance"}
     return None
+
+
+def group_photos(analyses):
+    """Conservative grouping in selection order, for human review.
+
+    Use camera-local EXIF times only when available; missing or reversed
+    timestamps do not imply continuity. Exact duplicate appearances can
+    share a group. Low visual similarity helps split pauses between items,
+    but a different angle alone is not proof of a different item.
+    """
+    groups=[]
+    prior=None
+    for index,data in enumerate(analyses):
+        reason="First photo"
+        same=False
+        if prior is not None:
+            if data.get("sha256")==prior.get("sha256"):
+                same=True
+                reason="Same prepared image"
+            else:
+                try:
+                    gap=(datetime.fromisoformat(data["capture_time_local"])-
+                         datetime.fromisoformat(prior["capture_time_local"])).total_seconds()
+                except (TypeError,KeyError,ValueError):
+                    gap=None
+                score=similarity(data.get("embedding"),prior.get("embedding"))
+                if gap is None:
+                    reason="No reliable capture-time continuity"
+                elif gap<0 or gap>90:
+                    reason="Capture-time break"
+                elif gap>20 and score is not None and score<.85:
+                    reason="Time gap and appearance change"
+                else:
+                    same=True
+                    reason="Nearby capture time"
+        if not same:
+            groups.append({"indices":[],"reason":reason})
+        groups[-1]["indices"].append(index)
+        prior=data
+    return groups
