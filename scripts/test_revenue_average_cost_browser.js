@@ -77,6 +77,14 @@ const bootstrap=String.raw`
     if(url.includes("/api/app/listings"))return {listings:window.fixture.empty?[]:listingRows,age_history_pending:false};
     if(url.includes("/api/app/vinted-favourites"))return window.fixture.failFavourites?null:{favourites:window.fixture.empty?[]:favourites,sync:{state:"complete",received:favourites.length}};
     if(url.includes("/api/app/today"))return {work_queue:[{id:"task-1",kind:"shipping",title:"Pack the pending order",detail:"Shelf B",view:"sales",priority:"urgent"}]};
+    if(url.includes("/api/app/learning/report")){
+      if(window.fixture.failLearning)return null;
+      const horizon=Number(url.match(/horizon=(\d+)/)?.[1]||30);
+      return {schema_version:1,since:"2025-12-01T00:00:00Z",as_of:"2026-12-01T00:00:00Z",horizon_days:horizon,
+        event_counts:{listing_observation:100,seller_intervention:2},examples:30,labelled:12,censored:18,
+        missing_features:{price_cents:2,currency:8,views:4,favourites:5},event_digest:"test-digest",
+        evaluation:{train:8,validation:4,excluded_labelled:0,status:"insufficient_data",models:[]}};
+    }
     if(url.includes("/api/app/onboarding"))return {completed:true};
     if(url.includes("/api/app/connectors"))return {connectors:connectors.map(c=>c.channel==="vinted"&&window.fixture.failedSync?{...c,last_run:{status:"failed"}}:c)};
     if(url.includes("/api/app/extension/devices"))return {devices:[],latest_version:"3.4.27"};
@@ -382,6 +390,12 @@ const browserTest=String.raw`
     window.fixture.failFinance=false;click('[data-reseller-action="finance"]');await sleep(180);
     result.financeRecovery=q("#finance-period-status").textContent.startsWith("Showing 2025-01-01")&&q("#finance-export").href.includes("start=2025-01-01");
     await nav("analytics");measure("analytics");
+    await tab("analytics","detail");q("#learning-data-panel").open=true;await sleep(180);measure("learning-data");
+    result.learningCoverage=q("#learning-report").textContent.includes("102")&&q("#learning-report").textContent.includes("Insufficient data")&&q("#learning-export").href.includes("digest=test-digest");
+    input("#learning-horizon","90","change");await sleep(180);result.learningHorizon=q("#learning-report").textContent.includes("within 90 days")&&q("#learning-export").href.includes("horizon=90");
+    window.fixture.failLearning=true;click("#learning-refresh");await sleep(180);result.learningFailure=q("#learning-report").textContent.includes("unavailable")&&!q("#learning-export").hasAttribute("href");
+    window.fixture.failLearning=false;click("#learning-refresh");await sleep(180);result.learningRecovery=q("#learning-export").hasAttribute("href");
+    resetLearningReport();result.learningReset=!q("#learning-data-panel").open&&!q("#learning-export").hasAttribute("href");
     await nav("connections");measure("connections");
     result.marketplaceCards=!!q(".marketplace-card")&&!!q(".marketplace-logo");
     await nav("settings");measure("settings");
@@ -541,7 +555,7 @@ try {
       && result.monthlyOrdersYtd.includes("20"),
     "Monthly table must follow period and cumulative order totals");
   assert(result.salesRevenue.includes("37"),"Sales lifetime metrics must remain unchanged");
-  for(const key of ["todayIsolation","inventoryActions","restorationSections","photoDraftPreserved","stockMatchingNested","favouriteMenus","favouriteSort","favouriteToolbarSort","favouriteFailurePreserved","shortlistLoaded","shortlistFailurePreserved","listingInitial","listingStatsVisible","listingHeaderSort","listingToolbarSort","duplicateScope","zeroFavourites","emptyListings","bundleSearch","financePriority","marketplaceCards","settingsDraft","settingsTabAccessibility","concurrentNotices","noticeDismiss","dialogLocked","photoFilePreserved","cancelPreservesDraft","reconciliationIsolated","auditStops","auditResumes","cameraCancelled","largeInventory","approxDateSort","currencySort","rawCurrency","financeFailureLabel","financeRecovery","settingsSerialized","diagnosticsStops","diagnosticsResumes","healthConsistent","noticeDedup","noticeBound","listingThumbnails","thumbnailFallback"]){
+  for(const key of ["todayIsolation","inventoryActions","restorationSections","photoDraftPreserved","stockMatchingNested","favouriteMenus","favouriteSort","favouriteToolbarSort","favouriteFailurePreserved","shortlistLoaded","shortlistFailurePreserved","listingInitial","listingStatsVisible","listingHeaderSort","listingToolbarSort","duplicateScope","zeroFavourites","emptyListings","bundleSearch","financePriority","marketplaceCards","settingsDraft","settingsTabAccessibility","concurrentNotices","noticeDismiss","dialogLocked","photoFilePreserved","cancelPreservesDraft","reconciliationIsolated","auditStops","auditResumes","cameraCancelled","largeInventory","approxDateSort","currencySort","rawCurrency","financeFailureLabel","financeRecovery","settingsSerialized","diagnosticsStops","diagnosticsResumes","healthConsistent","noticeDedup","noticeBound","listingThumbnails","thumbnailFallback","learningCoverage","learningHorizon","learningFailure","learningRecovery","learningReset"]){
     assert.equal(result[key],true,width+"px "+key+": "+JSON.stringify(result));
   }
   for(const [name,metrics] of Object.entries(result.pages)){
