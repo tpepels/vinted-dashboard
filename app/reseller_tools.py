@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field, StrictInt, model_validator
 from sqlalchemy import select, update
 from PIL import Image, ImageOps
 
-from app import db, models
+from app import db, models, photo_library
 from app.auth import RequestContext, require_context, require_write_context
 from app.book_costs import effective_item_cost
 from app.constants import KNOWN_ITEM_CATEGORIES
@@ -27,6 +27,7 @@ from app.category_fields import CATEGORY_FIELDS, validate_custom_name, rename_cu
 from app.vinted_favourites import serialize_favourite
 from app.product_models import SellerWorkflowState
 from app.reseller_models import RestorationPhoto, SourcingAssessment, ExpenseRecord, SaleFinancialReview
+from app.photo_api import list_photo_summaries
 from app.reseller_repository import MODELS, records as domain_records, get_record, find_key, write_payload
 from app.reseller_economics import calculate_deal, bundle_totals, cost_allocation, group_finance, sale_financial_inputs, review_matches, stock_economics, effective_ask
 from app.seller_workflows import states_for, preparation_stage, validate_preparation_stage
@@ -630,7 +631,7 @@ def item_tools(item_id: uuid.UUID,context: RequestContext = Depends(require_cont
         item=_owned(session,models.InventoryItem,item_id,context.workspace.id)
         rows=_records(session,context.workspace.id,["restoration","expense"],item.id)
         photos=session.execute(select(RestorationPhoto.id,RestorationPhoto.created_at,RestorationPhoto.label,RestorationPhoto.phase,RestorationPhoto.task_id).where(
-            RestorationPhoto.workspace_id==context.workspace.id,RestorationPhoto.item_id==item.id)).all()
+            RestorationPhoto.workspace_id==context.workspace.id,RestorationPhoto.item_id==item.id,RestorationPhoto.phase!="listing")).all()
         expenses=[_serialize(row) for row in rows if row.kind=="expense" and row.data["scope"] in {"item","acquisition"}]
         item_expenses=[e for e in expenses if e["scope"]=="item"]
         extras,minutes=_unit_extras(item,item_expenses)
@@ -641,7 +642,8 @@ def item_tools(item_id: uuid.UUID,context: RequestContext = Depends(require_cont
         return {"item":{"id":str(item.id),"title":item.title,"sku":item.sku,"category":item.category,
             "currency":item.currency or "EUR","cost_cents":cost,"quantity":item.quantity,"attributes":item.attributes},
             "restoration":restore,"expenses":expenses,"extra_unit_cents":extras,"minutes_per_unit":minutes,
-            "photos":[{"id":str(p.id),"date":p.created_at.isoformat(),"label":p.label,"phase":p.phase,"task_id":p.task_id} for p in photos]}
+            "photos":[{"id":str(p.id),"date":p.created_at.isoformat(),"label":p.label,"phase":p.phase,"task_id":p.task_id} for p in photos],
+            "listing_photos":list_photo_summaries(session,context.workspace.id,item.id)}
 
 
 @router.put("/items/{item_id}/restoration")
@@ -676,11 +678,7 @@ async def add_photo(item_id:uuid.UUID,photo:UploadFile=File(...),label: str=Form
     blob=await photo.read(8*1024*1024+1)
     if not blob or len(blob)>8*1024*1024: raise HTTPException(413,"Photo limit is 8 MB")
     try:
-        with Image.open(io.BytesIO(blob)) as img:
-            if img.width*img.height>30_000_000: raise ValueError("Image too large")
-            img=ImageOps.exif_transpose(img).convert("RGB")
-            img.thumbnail((1600,1600))
-            out=io.BytesIO();img.save(out,format="JPEG",quality=82)
+        normalized, captured = photo_library.prepare(blob)
     except Exception as exc:
         raise HTTPException(422,"Use a supported image under 30 megapixels") from exc
     with db.session_scope() as session:
@@ -688,13 +686,13 @@ async def add_photo(item_id:uuid.UUID,photo:UploadFile=File(...),label: str=Form
         _lock(session,ws)
         item=_owned(session,models.InventoryItem,item_id,ws)
         if item.category!="bag": raise HTTPException(422,"Defect photos are available for bags")
-        count=len(session.execute(select(RestorationPhoto.id).where(RestorationPhoto.workspace_id==ws,RestorationPhoto.item_id==item.id)).all())
+        count=len(session.execute(select(RestorationPhoto.id).where(RestorationPhoto.workspace_id==ws,RestorationPhoto.item_id==item.id,RestorationPhoto.phase!="listing")).all())
         if count>=20: raise HTTPException(422,"Maximum 20 defect photos per bag")
         if task_id:
             restoration=find_key(session,ws,"restoration",str(item.id))
             if not restoration or task_id not in {str(t.get("id")) for t in restoration.data.get("tasks",[])}:
                 raise HTTPException(422,"Select a saved repair task")
-        row=_save(session,ws,"photo",{"jpeg":base64.b64encode(out.getvalue()).decode(),"label":label,"phase":phase,"task_id":task_id or None},subject=item.id)
+        row=_save(session,ws,"photo",{"jpeg":base64.b64encode(normalized).decode(),"label":label,"phase":phase,"task_id":task_id or None},subject=item.id)
         return {"id":str(row.id)}
 
 
@@ -809,6 +807,8 @@ def delete_record(record_id:uuid.UUID,context:RequestContext=Depends(require_wri
         if row.kind not in {"expense","source","catalog","photo","budget"}: raise HTTPException(422,"Record cannot be deleted")
         if row.kind=="source" and row.data.get("inventory_id") or row.kind=="expense" and row.record_key:
             raise HTTPException(409,"This record belongs to a recorded purchase")
+        if row.kind=="photo":
+            _owned(session,models.InventoryItem,row.subject_id,ws)
         if row.kind=="expense":
             scope=row.data["scope"]
             related=[row.subject_id] if scope=="sale" else session.execute(select(models.Sale.id).where(
