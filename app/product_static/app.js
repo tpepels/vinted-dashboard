@@ -1106,6 +1106,11 @@ relocateConnectorPanels();
 // Small, reusable task navigation. All forms, controls, and charts retain their
 // original DOM nodes; switching sections never rebuilds or resets user input.
 const workspaceTabState = {};
+// Lifecycle counters must exist before initial tab activation calls cancellation helpers.
+let stockAuditPollGeneration = 0;
+let barcodeCameraGeneration = 0;
+let diagnosticsPollGeneration = 0;
+let diagnosticsRefreshSequence = 0;
 const commonPageViews = new Set(["today","inventory","sourcing","listings","sales","finance","analytics","connections","settings"]);
 const legacyWorkspaceRoutes = {reconcile:["inventory","match"],imports:["settings","files"],"sales/costs":["finance","costs"],"analytics/finance":["finance","overview"],"listings/favourites":["sourcing","favourites"]};
 function activateWorkspaceTab(group, tab, {load: shouldLoad=true, history=true}={}) {
@@ -2752,7 +2757,6 @@ function renderStoreStockAudit(data) {
   });
 }
 
-let stockAuditPollGeneration = 0;
 function stockAuditVisible() {
   return state.view === "inventory" && workspaceTabState.inventory === "checks" && $("#store-stock-audit-panel")?.open;
 }
@@ -3516,7 +3520,6 @@ async function barcodeCameraTick() {
   }
 }
 
-let barcodeCameraGeneration = 0;
 function stopBarcodeCamera() {
   barcodeCameraGeneration++;
   if (state.barcodeTimer) {
@@ -7256,8 +7259,6 @@ function renderDiagnosticsRows() {
   ).join("");
 }
 
-let diagnosticsPollGeneration = 0;
-let diagnosticsRefreshSequence = 0;
 function diagnosticsVisible() { return state.view === "settings" && workspaceTabState.settings === "support"; }
 function stopDiagnosticsPolling() {
   diagnosticsPollGeneration++;
