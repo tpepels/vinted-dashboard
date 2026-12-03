@@ -80,6 +80,17 @@ const bootstrap=String.raw`
     if(url.includes("/api/app/listings"))return {listings:window.fixture.empty?[]:listingRows,age_history_pending:false};
     if(url.includes("/api/app/vinted-favourites"))return window.fixture.failFavourites?null:{favourites:window.fixture.empty?[]:favourites,sync:{state:"complete",received:favourites.length}};
     if(url.includes("/api/app/today"))return {work_queue:[{id:"task-1",kind:"shipping",title:"Pack the pending order",detail:"Shelf B",view:"sales",priority:"urgent"}]};
+    if(url.includes("/api/app/reseller/learning/models"))return {policy:window.fixture.modelPolicy||{enabled:false,days:365,interval_days:7},versions:[],jobs:window.fixture.modelQueued?[{id:"job-1",status:"queued",created_at:"2026-12-01T00:00:00Z"}]:[]};
+    if(url.includes("/api/app/reseller/learning/policy")){window.fixture.modelPolicy=JSON.parse(options.body);return {saved:true};}
+    if(url.includes("/api/app/reseller/learning/train")){window.fixture.modelQueued=JSON.parse(options.body);return {job_id:"job-1",status:"queued"};}
+    if(url.includes("/api/app/reseller/experiments/candidates"))return {rows:[{id:"exp-stock-1",title:"Book A",sku:"B1",stratum:"book/EUR/3",ask_cents:1000,currency:"EUR"},{id:"exp-stock-2",title:"Book B",sku:"B2",stratum:"book/EUR/3",ask_cents:1000,currency:"EUR"}]};
+    if(url.endsWith("/api/app/reseller/experiments")&&options.method==="POST"){window.fixture.experiment=JSON.parse(options.body);return {id:"exp-1"};}
+    if(url.endsWith("/api/app/reseller/experiments"))return {rows:[]};
+    if(url.includes("/api/app/reseller/experiments/exp-1/assignments/")){window.fixture.experimentConfirmed=JSON.parse(options.body);return {saved:true};}
+    if(url.includes("/api/app/reseller/experiments/exp-1")){
+      const engagement=Object.fromEntries(["views_24h","views_72h","favourites_24h","favourites_72h"].map(k=>[k,{mean:null,n:0}]));
+      return {id:"exp-1",title:"Browser price trial",kind:"price",status:"running",deadline:"2099-12-01T00:00:00Z",matured:false,arms:["Keep price","Reduce price"],risk_difference_bounds:[-1,1],outcomes:["control","treatment"].map(arm=>({arm,assigned:1,confirmed:0,sold:0,known:0,rate_low:0,rate_high:1,engagement})),assignments:[{id:"assignment-1",arm:"control",items:[{id:"exp-stock-1",title:"Book A",currency:"EUR",baseline:{price_cents:1000}}],outcome:null,choices:[{id:"listing-exp",title:"Book A",external_id:"123"}],confirmation:window.fixture.experimentConfirmed?{at:"2026-12-01T00:00:00Z"}:null}]};
+    }
     if(url.includes("/api/app/learning/report")){
       if(window.fixture.failLearning)return null;
       const horizon=Number(url.match(/horizon=(\d+)/)?.[1]||30);
@@ -537,6 +548,20 @@ const browserTest=String.raw`
     input("#learning-horizon","90","change");await sleep(180);result.learningHorizon=q("#learning-report").textContent.includes("within 90 days")&&q("#learning-export").href.includes("horizon=90");
     window.fixture.failLearning=true;click("#learning-refresh");await sleep(180);result.learningFailure=q("#learning-report").textContent.includes("unavailable")&&!q("#learning-export").hasAttribute("href");
     window.fixture.failLearning=false;click("#learning-refresh");await sleep(180);result.learningRecovery=q("#learning-export").hasAttribute("href");
+    click('[data-reseller-action="experiments-home"]');await sleep(180);
+    click('[data-reseller-action="experiment-new"]');await sleep(180);
+    const expForm=q('[data-reseller-form="experiment-new"]');
+    expForm.elements.title.value="Browser price trial";expForm.querySelectorAll('[name="item_ids"]').forEach(x=>x.checked=true);expForm.elements.confirm.checked=true;expForm.requestSubmit();await sleep(180);
+    result.experimentCreated=window.fixture.experiment?.item_ids.length===2&&q("#reseller-dialog-body").textContent.includes("Possible treatment minus control sale rate");
+    const assignment=q('[data-reseller-form="experiment-confirm"]');assignment.closest("details").open=true;
+    assignment.querySelector('[name="listing_ids"]').checked=true;assignment.elements.confirm.checked=true;assignment.requestSubmit();await sleep(180);
+    result.experimentConfirmed=window.fixture.experimentConfirmed?.listing_ids[0]==="listing-exp"&&q("#reseller-dialog-body").textContent.includes("Intervention confirmed");
+    click('[data-reseller-action="close"]');click('[data-reseller-action="model-registry"]');await sleep(180);
+    const policy=q('[data-reseller-form="model-policy"]');policy.elements.enabled.checked=true;policy.requestSubmit();await sleep(180);
+    result.modelPolicy=window.fixture.modelPolicy?.enabled===true&&q("#reseller-dialog-body").textContent.includes("Prospective model monitoring");
+    click('[data-reseller-action="model-train"]');await sleep(180);
+    result.modelTraining=window.fixture.modelQueued?.days===365&&q("#reseller-dialog-body").textContent.includes("queued");
+    click('[data-reseller-action="close"]');
     resetLearningReport();result.learningReset=!q("#learning-data-panel").open&&!q("#learning-export").hasAttribute("href");
     await nav("connections");measure("connections");
     result.marketplaceCards=!!q(".marketplace-card")&&!!q(".marketplace-logo");
@@ -697,7 +722,7 @@ try {
       && result.monthlyOrdersYtd.includes("20"),
     "Monthly table must follow period and cumulative order totals");
   assert(result.salesRevenue.includes("37"),"Sales lifetime metrics must remain unchanged");
-  for(const key of ["todayIsolation","inventoryActions","restorationSections","photoDraftPreserved","stockMatchingNested","favouriteMenus","favouriteSort","favouriteToolbarSort","favouriteFailurePreserved","shortlistLoaded","shortlistFailurePreserved","listingInitial","listingStatsVisible","listingHeaderSort","listingToolbarSort","duplicateScope","zeroFavourites","emptyListings","bundleSearch","financePriority","marketplaceCards","settingsDraft","settingsTabAccessibility","concurrentNotices","noticeDismiss","dialogLocked","photoFilePreserved","cancelPreservesDraft","reconciliationIsolated","auditStops","auditResumes","cameraCancelled","largeInventory","approxDateSort","currencySort","rawCurrency","financeFailureLabel","financeRecovery","settingsSerialized","diagnosticsStops","diagnosticsResumes","healthConsistent","noticeDedup","noticeBound","listingThumbnails","thumbnailFallback","learningCoverage","learningHorizon","learningFailure","learningRecovery","learningReset","photoLibrary","photoOrder","photoEdit","photoAnalysis","photoUpload","photoLibraryFits","photoIndex","photoIndexQueued","photoBatchPreview","photoBatchApplied","bookDiscovery","bookDiscoveryFits","bookReview","bookQuoteInvalidated","bookRecalculated","bookReviewBack","ageingHoldings","ageingForecast","ageingValidation","purchaseEstimate","purchaseApply","purchasePlan","purchaseDrops","publicationDraft","publicationSaved","publicationPlanner","publicationTiming","crossPriorities"]){
+  for(const key of ["todayIsolation","inventoryActions","restorationSections","photoDraftPreserved","stockMatchingNested","favouriteMenus","favouriteSort","favouriteToolbarSort","favouriteFailurePreserved","shortlistLoaded","shortlistFailurePreserved","listingInitial","listingStatsVisible","listingHeaderSort","listingToolbarSort","duplicateScope","zeroFavourites","emptyListings","bundleSearch","financePriority","marketplaceCards","settingsDraft","settingsTabAccessibility","concurrentNotices","noticeDismiss","dialogLocked","photoFilePreserved","cancelPreservesDraft","reconciliationIsolated","auditStops","auditResumes","cameraCancelled","largeInventory","approxDateSort","currencySort","rawCurrency","financeFailureLabel","financeRecovery","settingsSerialized","diagnosticsStops","diagnosticsResumes","healthConsistent","noticeDedup","noticeBound","listingThumbnails","thumbnailFallback","learningCoverage","learningHorizon","learningFailure","learningRecovery","learningReset","photoLibrary","photoOrder","photoEdit","photoAnalysis","photoUpload","photoLibraryFits","photoIndex","photoIndexQueued","photoBatchPreview","photoBatchApplied","bookDiscovery","bookDiscoveryFits","bookReview","bookQuoteInvalidated","bookRecalculated","bookReviewBack","ageingHoldings","ageingForecast","ageingValidation","purchaseEstimate","purchaseApply","purchasePlan","purchaseDrops","publicationDraft","publicationSaved","publicationPlanner","publicationTiming","crossPriorities","experimentCreated","experimentConfirmed","modelPolicy","modelTraining"]){
     assert.equal(result[key],true,width+"px "+key+": "+JSON.stringify(result));
   }
   for(const [name,metrics] of Object.entries(result.pages)){
