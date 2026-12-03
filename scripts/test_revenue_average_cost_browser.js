@@ -7,7 +7,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const {pathToFileURL} = require("node:url");
-const {execFileSync} = require("node:child_process");
+const {execFileSync,spawn} = require("node:child_process");
 
 const root=path.join(__dirname,"..");
 const html=fs.readFileSync(path.join(root,"app/product_static/index.html"),"utf8");
@@ -172,6 +172,7 @@ const bootstrap=String.raw`
 const browserTest=String.raw`
   (async()=>{
     const result={};
+    const progress=message=>parent!==window&&parent.postMessage({browserTestProgress:message},"*");
     const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
     await sleep(200);
     document.querySelector('.nav[data-view="inventory"]').click();
@@ -286,6 +287,7 @@ const browserTest=String.raw`
     const input=(selector,value,event="input")=>{const el=q(selector);el.value=value;el.dispatchEvent(new Event(event,{bubbles:true}));};
     result.pages={};
     const measure=name=>{
+      progress(name);
       const main=q("main"), shell=q("#shell"), active=q(".view.active");
       result.pages[name]={view:active?.id,viewport:innerWidth,body:document.documentElement.scrollWidth,
         main:main.clientWidth,mainScroll:main.scrollWidth,shell:shell.clientWidth,shellScroll:shell.scrollWidth,
@@ -433,6 +435,74 @@ for(const [index,name] of scripts.entries()){
   ));
 }
 assert(!resultHtml.includes('<script src="/app-static/'),"Uninlined dashboard script in browser fixture");
+// Dump-dom with virtual time can exit before real File reads, rendering work,
+// or the iframe's message completes. Wait for the actual result via CDP.
+async function browserReport(browser,url,width){
+  const profile=fs.mkdtempSync(path.join(os.tmpdir(),"dashboard-chrome-"));
+  const child=spawn(browser,[
+    "--headless=new","--no-sandbox","--disable-gpu","--disable-dev-shm-usage",
+    "--disable-background-networking","--host-resolver-rules=MAP * ~NOTFOUND",
+    "--window-size="+Math.max(500,width)+",1200","--remote-debugging-pipe",
+    "--user-data-dir="+profile,"about:blank"
+  ],{stdio:["ignore","ignore","pipe","pipe","pipe"]});
+  let id=0,buffer="",failure=null,stderr="";
+  const pending=new Map();
+  const fail=err=>{
+    failure=err;
+    for(const waiter of pending.values()){clearTimeout(waiter.timer);waiter.reject(err);}
+    pending.clear();
+  };
+  child.stderr.on("data",data=>{stderr=(stderr+data).slice(-6000);});
+  child.on("error",fail);
+  child.on("exit",(code,signal)=>fail(Error("Chrome exited "+code+"/"+signal+": "+stderr)));
+  child.stdio[3].on("error",fail);child.stdio[4].on("error",fail);
+  child.stdio[4].setEncoding("utf8");
+  child.stdio[4].on("data",chunk=>{
+    buffer+=chunk;let end;
+    while((end=buffer.indexOf("\0"))>=0){
+      const line=buffer.slice(0,end);buffer=buffer.slice(end+1);
+      if(!line)continue;
+      let message;try{message=JSON.parse(line);}catch(error){fail(error);return;}
+      const waiter=pending.get(message.id);if(!waiter)continue;
+      pending.delete(message.id);clearTimeout(waiter.timer);
+      if(message.error)waiter.reject(Error(JSON.stringify(message.error)));else waiter.resolve(message.result);
+    }
+  });
+  const send=(method,params={},sessionId)=>new Promise((resolve,reject)=>{
+    if(failure)return reject(failure);
+    const key=++id,timer=setTimeout(()=>{pending.delete(key);reject(Error("CDP timeout: "+method));},15000);
+    pending.set(key,{resolve,reject,timer});
+    child.stdio[3].write(JSON.stringify({id:key,method,params,...(sessionId?{sessionId}:{})})+"\0");
+  });
+  try{
+    const {targetId}=await send("Target.createTarget",{url:"about:blank"});
+    const {sessionId}=await send("Target.attachToTarget",{targetId,flatten:true});
+    const navigation=await send("Page.navigate",{url},sessionId);
+    if(navigation.errorText)throw Error("Could not load browser fixture: "+navigation.errorText);
+    const deadline=Date.now()+90000;let last="";
+    while(Date.now()<deadline){
+      const r=await send("Runtime.evaluate",{
+        expression:'JSON.stringify({result:document.getElementById("e2e-revenue-and-average-cost")?.textContent||null,progress:document.body?.dataset.progress||"",ready:document.readyState})',
+        returnByValue:true
+      },sessionId);
+      if(r?.result?.value){
+        const state=JSON.parse(r.result.value);last=JSON.stringify(state);
+        if(state.result)return JSON.parse(state.result);
+      }
+      await new Promise(resolve=>setTimeout(resolve,100));
+    }
+    throw Error("Browser test did not finish at "+width+"px: "+last+"\n"+stderr);
+  }finally{
+    if(child.exitCode===null&&child.signalCode===null&&child.pid){
+      const done=new Promise(resolve=>child.once("exit",resolve));
+      child.kill("SIGTERM");
+      await Promise.race([done,new Promise(resolve=>setTimeout(resolve,1500))]);
+      if(child.exitCode===null&&child.signalCode===null){child.kill("SIGKILL");await done;}
+    }
+    fs.rmSync(profile,{recursive:true,force:true,maxRetries:5,retryDelay:100});
+  }
+}
+async function run(){
 const tmp=fs.mkdtempSync(path.join(os.tmpdir(),"dashboard-e2e-"));
 const file=path.join(tmp,"test.html");
 try {
@@ -443,14 +513,8 @@ try {
   const evidence=[];
   for(const width of [360,390,768,1024,1440]){
   const frame=path.join(tmp,"frame-"+width+".html");
-  fs.writeFileSync(frame,'<!doctype html><meta charset="utf-8"><style>body{margin:0}iframe{display:block;border:0}</style><script>window.addEventListener("message",e=>{const out=document.createElement("output");out.id="e2e-revenue-and-average-cost";out.textContent=JSON.stringify(e.data);document.body.append(out);});</script><iframe src="'+pathToFileURL(file).href+'" width="'+width+'" height="1100"></iframe>');
-  const rendered=execFileSync(browser,[
-    "--headless=new","--no-sandbox","--disable-gpu","--disable-dev-shm-usage",
-    "--disable-features=Translate","--host-resolver-rules=MAP * ~NOTFOUND","--virtual-time-budget=45000","--window-size="+Math.max(500,width)+",1200",
-    "--dump-dom","file://"+frame],{encoding:"utf8",timeout:90000,maxBuffer:8*1024*1024});
-  const match=rendered.match(/<output id="e2e-revenue-and-average-cost">([^<]+)<\/output>/);
-  assert(match,"Headless browser did not finish the interaction test at "+width+"px: "+rendered.slice(-2000));
-  const result=JSON.parse(match[1].replace(/&quot;/g,'"').replace(/&amp;/g,"&"));
+  fs.writeFileSync(frame,'<!doctype html><meta charset="utf-8"><style>body{margin:0}iframe{display:block;border:0}</style><script>window.addEventListener("message",e=>{if(e.data?.browserTestProgress){document.body.dataset.progress=e.data.browserTestProgress;return;}const out=document.createElement("output");out.id="e2e-revenue-and-average-cost";out.textContent=JSON.stringify(e.data);document.body.append(out);});</script><iframe src="'+pathToFileURL(file).href+'" width="'+width+'" height="1100"></iframe>');
+  const result=await browserReport(browser,pathToFileURL(frame).href,width);
   console.log("BROWSER_E2E_REPORT "+JSON.stringify(result));
   assert(!result.error,"Browser test failed: "+JSON.stringify(result));
   assert.deepEqual(result.errors,[],"Page had JavaScript errors: "+JSON.stringify(result.errors));
@@ -494,3 +558,5 @@ try {
 } finally {
   fs.rmSync(tmp,{recursive:true,force:true});
 }
+}
+run().catch(error=>{console.error(error);process.exitCode=1;});
