@@ -19,7 +19,7 @@ from sqlalchemy import select, update
 from PIL import Image, UnidentifiedImageError
 from starlette.concurrency import run_in_threadpool
 
-from app import db, models, photo_library as library
+from app import db, models, photo_library as library, photo_index
 from app.auth import RequestContext, require_context, require_write_context
 from app.reseller_models import RestorationPhoto
 from app.reseller_repository import lock_workspace as _lock
@@ -345,3 +345,20 @@ def download_photos(item_id:uuid.UUID,context:RequestContext=Depends(require_con
     return Response(data,media_type="application/zip",headers={
         "Content-Disposition":'attachment; filename="listing-photos.zip"',
         "Cache-Control":"private, no-store"})
+
+
+@router.get("/photo-index")
+def photo_index_status(context: RequestContext = Depends(require_context)):
+    return photo_index.status(context.workspace.id)
+
+
+class IndexRequest(BaseModel):
+    include_ocr: bool = False
+
+
+@router.post("/photo-index/rebuild")
+def rebuild_photo_index(payload: IndexRequest, context: RequestContext = Depends(require_write_context)):
+    try:
+        return photo_index.queue(context.workspace.id,payload.include_ocr)
+    except ValueError as exc:
+        raise HTTPException(422,str(exc)) from exc
