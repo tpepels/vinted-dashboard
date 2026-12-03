@@ -188,3 +188,44 @@ def test_real_local_ocr():
     result=library.read_text(library.jpeg(image))
     assert result["status"]=="complete",result
     assert "9780306406157" in result["isbn"],result
+
+
+def test_real_local_onnx_inference_and_explicit_fallback(tmp_path,monkeypatch):
+    # A small deterministic ONNX graph exercises the real inference runtime
+    # without downloading proprietary or pretrained weights during CI.
+    onnx=pytest.importorskip("onnx")
+    pytest.importorskip("onnxruntime")
+    import numpy as np
+    from onnx import TensorProto, helper, numpy_helper
+    from app import photo_embeddings
+
+    path=tmp_path/"features.onnx"
+    monkeypatch.setenv("PHOTO_EMBEDDING_MODEL",str(path))
+    monkeypatch.setenv("PHOTO_EMBEDDING_DEVICE","cpu")
+    image=Image.new("RGB",(100,80),"red")
+    assert photo_embeddings.embedding(image)=={"status":"not_configured"}
+    assert photo_embeddings.preprocess(image).shape==(1,3,224,224)
+    weight=np.tile(np.eye(3,dtype=np.float32),(1,171))[:,:512]
+    graph=helper.make_graph([
+        helper.make_node("GlobalAveragePool",["image"],["mean"]),
+        helper.make_node("Flatten",["mean"],["flat"],axis=1),
+        helper.make_node("MatMul",["flat","weight"],["embedding"]),
+    ],"test-feature-contract",[
+        helper.make_tensor_value_info("image",TensorProto.FLOAT,[1,3,224,224])
+    ],[helper.make_tensor_value_info("embedding",TensorProto.FLOAT,[1,512])],
+        [numpy_helper.from_array(weight,name="weight")])
+    model=helper.make_model(graph,opset_imports=[helper.make_opsetid("",17)],ir_version=8)
+    onnx.save(model,path)
+    a=photo_embeddings.embedding(image)
+    b=photo_embeddings.embedding(Image.new("RGB",(100,80),"blue"))
+    assert a["status"]==b["status"]=="complete"
+    assert a["version"]==b["version"]
+    assert a["provider"]=="CPUExecutionProvider"
+    assert len(a["vector"])==512
+    assert library.similarity(a["vector"],a["vector"],512)==1
+    assert library.similarity(a["vector"],b["vector"],512)<.99
+    path.write_bytes(b"invalid model")
+    assert photo_embeddings.embedding(image)=={"status":"unavailable"}
+    # A failed neural model must not disable the CPU image descriptor.
+    data=library.analyze(library.jpeg(image))
+    assert len(data["embedding"])==104 and data["semantic"]["status"]=="unavailable"
