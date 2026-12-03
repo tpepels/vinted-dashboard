@@ -817,13 +817,22 @@ function csrf() {
   return hit ? decodeURIComponent(hit.split("=")[1]) : "";
 }
 
-let flashTimer = null;
 function flash(message, error = false) {
-  clearTimeout(flashTimer);
-  $("#flash").innerHTML = message
-    ? '<div class="flash ' + (error ? "error" : "") + '">' + esc(message) + "</div>"
-    : "";
-  if (message) flashTimer = setTimeout(() => { $("#flash").innerHTML = ""; }, error ? 10000 : 4500);
+  const host = $("#flash");
+  if (!message) { host.replaceChildren(); return; }
+  const notice = document.createElement("div");
+  notice.className = "flash " + (error ? "error" : "");
+  notice.setAttribute("role", error ? "alert" : "status");
+  const text = document.createElement("span");
+  text.textContent = message;
+  const dismiss = document.createElement("button");
+  dismiss.type = "button";
+  dismiss.className = "btn flash-dismiss";
+  dismiss.textContent = "Dismiss";
+  dismiss.onclick = () => notice.remove();
+  notice.append(text, dismiss);
+  host.append(notice);
+  if (!error) setTimeout(() => notice.remove(), 4500);
 }
 
 let resellerSessionEpoch = 0;
@@ -7286,6 +7295,11 @@ async function loadSellerWorkflows() {
   const data = await api("/api/app/workflows?include_closed=true");
   if (request !== sellerWorkflowSequence || workspace !== state.me?.workspace?.id) return;
   sellerWorkflowData = data;
+  const category = $("#prep-category");
+  const source = $("#item-category");
+  if (category && source && category.options.length === 1) {
+    for (const option of source.options) category.append(option.cloneNode(true));
+  }
   const channel=$("#shipping-channel");
   if (channel) {
     const selected=channel.value;
@@ -7315,7 +7329,7 @@ document.addEventListener("input",event=>{
 function renderSellerWorkflows() {
   const ships=$("#shipping-workflows"), prep=$("#prep-workflows");
   if (!ships || !prep) return;
-  const search=$("#shipping-search").value.toLowerCase(), filter=$("#shipping-filter").value, channel=$("#shipping-channel").value;
+  const search=$("#shipping-search").value.trim().toLowerCase(), filter=$("#shipping-filter").value, channel=$("#shipping-channel").value;
   const rows=sellerWorkflowData.shipping.filter(r=>{
     const stage=r.remote_sent?"dispatched":r.stage;
     return (!channel||channel===r.channel)&&shippingSearchMatches(r,search)
@@ -7331,7 +7345,7 @@ function renderSellerWorkflows() {
       +'<div class="form-grid"><label>Local stage<select name="stage">'+opt("pending","Pending",stage)+opt("packed","Packed",stage)+opt("dispatched","Dispatched",stage)+'</select></label><label>Ship by<input name="deadline" type="date" value="'+esc(r.deadline||"")+'"></label><label>Carrier<input name="carrier" maxlength="100" value="'+esc(r.carrier||"")+'"></label><label>Tracking<input name="tracking" maxlength="200" value="'+esc(r.tracking||"")+'"></label></div><label>Notes<input name="note" maxlength="1000" value="'+esc(r.note||"")+'"></label><div class="actions"><button type="submit" class="btn primary">Save shipping record</button><button class="btn" type="button" data-reseller-action="sale" data-id="'+esc(r.id)+'">Order costs</button></div></form></details></article>';
   }).join(""):'<p class="muted">No matching orders.</p>';
   syncShippingSelection();
-  const ps=$("#prep-search").value.toLowerCase(),pc=$("#prep-category").value,pf=$("#prep-filter").value;
+  const ps=$("#prep-search").value.trim().toLowerCase(),pc=$("#prep-category").value,pf=$("#prep-filter").value;
   const ready=sellerWorkflowData.preparation.filter(r=>(!pc||r.category===pc)&&(!pf||r.stage===pf)&&(!ps||[r.title,r.sku,r.location].join(" ").toLowerCase().includes(ps)));
   prep.innerHTML=ready.length?ready.map(r=>'<form class="workflow-card" data-workflow-kind="prep" data-id="'+esc(r.id)+'"><h3>'+esc(r.title)+'</h3><p class="muted">'+esc([r.category,r.sku,r.location,"Qty "+r.quantity].filter(Boolean).join(" · "))+'</p><label>Stage<select name="stage">'+opt("inspect","Inspect / clean",r.stage)+(r.category==="bag"?opt("restore","Restoration",r.stage):"")+opt("photograph","Photograph",r.stage)+opt("ready","Ready to list",r.stage)+'</select></label><label>Notes<input name="note" maxlength="1000" value="'+esc(r.note||"")+'"></label><div class="actions"><button class="btn primary" type="submit">Save stage</button>'+(r.category==="bag"?'<button class="btn" type="button" data-reseller-action="item" data-id="'+esc(r.id)+'">Restoration details</button>':'')+'</div></form>').join(""):'<p class="muted">No matching unlisted physical stock.</p>';
   for(const form of [...ships.querySelectorAll("[data-workflow-kind]"),...prep.querySelectorAll("[data-workflow-kind]")]){
