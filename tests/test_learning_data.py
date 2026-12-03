@@ -6,6 +6,10 @@ from fastapi.testclient import TestClient
 from app import db, entry, learning_data as learning, models
 from app.product_models import ListingIntervention
 from app.reseller_models import ExpenseRecord
+from app.learning_models import LearningObservation
+from app.learning_capture import payload_for
+from sqlalchemy import select
+import pytest
 
 ORIGIN = datetime(2025, 1, 1, tzinfo=timezone.utc)
 
@@ -120,9 +124,16 @@ def test_learning_api_isolation_and_export(monkeypatch):
                     status="active", price_cents=4444))
                 session.add(ListingIntervention(workspace_id=ws, listing_id=listing.id,
                     happened_at=now-timedelta(days=8), kind="price", note="private note", price_cents=1200))
-                session.add(ExpenseRecord(workspace_id=ws,item_id=item.id,scope="item",category="restoration",
+                expense = ExpenseRecord(workspace_id=ws,item_id=item.id,scope="item",category="restoration",
                     amount_cents=100,currency="EUR",units=1,minutes=15,incurred_on=(now-timedelta(days=9)).date(),
-                    created_at=now-timedelta(days=9),updated_at=now-timedelta(days=9),note="private expense"))
+                    created_at=now-timedelta(days=9),updated_at=now-timedelta(days=9),note="private expense")
+                session.add(expense)
+                session.flush()
+                # Simulate the migration's latest historical revision. The
+                # transactionally captured new revision is after the cutoff.
+                session.add(LearningObservation(workspace_id=ws,source_kind="expense_observation",
+                    source_id=expense.id,observed_at=now-timedelta(days=9),
+                    payload={**payload_for(expense),"origin":"legacy_latest"}))
     params = {"days": 90, "horizon": 7, "as_of": cutoff.isoformat()}
     report = client.get("/api/app/learning/report", params=params)
     assert report.status_code == 200, report.text
@@ -132,6 +143,8 @@ def test_learning_api_isolation_and_export(monkeypatch):
     assert "attachment" in export.headers["content-disposition"]
     data = export.json()
     assert data["manifest"] == report.json()
+    assert client.get("/api/app/learning/export",params={**params,"digest":"wrong"}).status_code == 409
+    assert client.get("/api/app/learning/export",params={**params,"digest":report.json()["event_digest"]}).status_code == 200
     assert data["manifest"]["event_digest"] == learning.stable_digest(data["events"])
     assert data["manifest"]["dataset_digest"] == learning.stable_digest(data["examples"])
     assert {e["listing_id"] for e in data["events"] if "listing_id" in e} == {own_id}
@@ -148,3 +161,40 @@ def test_learning_api_isolation_and_export(monkeypatch):
     assert client.get("/api/app/learning/report",params={"as_of":"2025-01-01"}).status_code == 422
     monkeypatch.setattr(learning,"MAX_EVENTS",1)
     assert client.get("/api/app/learning/report",params=params).status_code == 422
+
+def test_journal_preserves_revisions_and_rollback(monkeypatch):
+    monkeypatch.setattr("app.product_api.rate_limiter.check", lambda *args, **kwargs: None)
+    _, workspace = register("learning-journal@example.test")
+    with db.session_scope() as session:
+        sale = models.Sale(workspace_id=workspace,channel="vinted",direction="sell",
+                           external_order_id="test",status="paid",total_cents=2000,currency="EUR",
+                           title="private title",counterparty="private counterparty")
+        session.add(sale)
+        session.flush()
+        sale_id = sale.id
+    def records(session):
+        return list(session.scalars(select(LearningObservation).where(
+            LearningObservation.workspace_id==workspace,
+            LearningObservation.source_id==sale_id).order_by(LearningObservation.observed_at)))
+    with db.session_scope() as session:
+        assert len(records(session)) == 1
+        sale = session.get(models.Sale,sale_id)
+        sale.status="completed"
+        sale.is_closed=True
+    with db.session_scope() as session:
+        history=records(session)
+        assert [r.payload["status"] for r in history] == ["paid","completed"]
+        assert "title" not in history[0].payload and "counterparty" not in history[0].payload
+        session.get(models.Sale,sale_id).last_seen_at=datetime.now(timezone.utc)
+    with pytest.raises(RuntimeError):
+        with db.session_scope() as session:
+            assert len(records(session)) == 2, "Unchanged repeat sync must not grow the journal"
+            session.get(models.Sale,sale_id).status="refunded"
+            session.flush()
+            assert len(records(session)) == 3
+            raise RuntimeError("Rollback")
+    with db.session_scope() as session:
+        assert len(records(session)) == 2
+        session.delete(session.get(models.Sale,sale_id))
+    with db.session_scope() as session:
+        assert not records(session), "Explicit deletion must clear derived evidence"
