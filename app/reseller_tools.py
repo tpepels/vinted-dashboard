@@ -19,7 +19,8 @@ from pydantic import BaseModel, Field, StrictInt, model_validator
 from sqlalchemy import select, update
 from PIL import Image, ImageOps
 
-from app import db, models, photo_library, cross_listing_priority
+from app import db, models, photo_library, cross_listing_priority, model_registry, selling_experiments
+from app.learning_models import SellingExperiment
 from app.auth import RequestContext, require_context, require_write_context
 from app.book_costs import effective_item_cost
 from app import book_bundles, inventory_ageing, learning_data, purchasing_intelligence as purchasing, survival, publication_planning as publication
@@ -1213,6 +1214,112 @@ def cancel_publication_plan(item_id:uuid.UUID,payload:PublicationCancel,context:
         data={**row.data,"status":"cancelled","finished_at":now.isoformat()}
         _archive_publication(session,ws,row,data,now)
         return {"plan":data}
+
+
+class TrainingPolicyInput(BaseModel):
+    enabled: bool = False
+    days: Annotated[StrictInt, Field(ge=90,le=730)] = 365
+    interval_days: Annotated[StrictInt, Field(ge=1,le=30)] = 7
+
+class ModelActivation(BaseModel):
+    version_id: uuid.UUID | None = None
+    confirm: bool = False
+
+class ExperimentInput(BaseModel):
+    kind: Literal["price","cover","description","relist","timing","bundle"]
+    title: Annotated[str, Field(min_length=1,max_length=150)]
+    item_ids: list[uuid.UUID] = Field(min_length=2,max_length=200)
+    horizon_days: Literal[7,30,90] = 30
+    timezone: Annotated[str, Field(max_length=100)] = "UTC"
+    confirm: bool = False
+
+class ExperimentConfirmation(BaseModel):
+    listing_ids: list[uuid.UUID] = Field(min_length=1,max_length=2)
+    confirm: bool = False
+
+@router.get("/learning/models")
+def model_status(context:RequestContext=Depends(require_context)):
+    with db.session_scope() as session:return model_registry.status(session,context.workspace.id)
+
+@router.put("/learning/policy")
+def model_policy(payload:TrainingPolicyInput,context:RequestContext=Depends(require_write_context)):
+    with db.session_scope() as session:
+        ws=context.workspace.id;_lock(session,ws)
+        previous=model_registry.policy(session,ws) or {}
+        model_registry.save_policy(session,ws,{**previous,**payload.model_dump(),
+            "next_at":learning_data.iso(_now()) if payload.enabled else None})
+    return {"saved":True}
+
+@router.post("/learning/train")
+def train_model(payload:TrainingPolicyInput,context:RequestContext=Depends(require_write_context)):
+    with db.session_scope() as session:
+        ws=context.workspace.id;_lock(session,ws)
+        job=model_registry.queue_locked(session,ws,{"days":payload.days,"scheduled":False},_now())
+        return {"job_id":str(job.id),"status":job.status}
+
+@router.post("/learning/activate")
+def activate_model(payload:ModelActivation,context:RequestContext=Depends(require_write_context)):
+    if not payload.confirm:raise HTTPException(422,"Confirm model activation or rollback")
+    try:
+        with db.session_scope() as session:
+            ws=context.workspace.id;_lock(session,ws);model_registry.activate(session,ws,payload.version_id)
+    except ValueError as exc:raise HTTPException(422,str(exc)) from exc
+    return {"saved":True}
+
+@router.get("/experiments")
+def experiment_list(context:RequestContext=Depends(require_context)):
+    with db.session_scope() as session:
+        return {"protocols":selling_experiments.PROTOCOLS,"rows":[{"id":str(row.id),"title":row.data["title"],
+            "kind":row.data["kind"],"status":row.data["status"],"deadline":row.data["deadline"],
+            "assigned":len(row.data["assignments"])} for row in selling_experiments.experiments(session,context.workspace.id)]}
+
+@router.get("/experiments/candidates")
+def experiment_candidates(kind:Literal["price","cover","description","relist","timing","bundle"],
+                          context:RequestContext=Depends(require_context)):
+    with db.session_scope() as session:
+        return {"rows":selling_experiments.candidates(session,context.workspace.id,kind,_now())}
+
+@router.post("/experiments")
+def create_experiment(payload:ExperimentInput,context:RequestContext=Depends(require_write_context)):
+    if not payload.confirm:raise HTTPException(422,"Confirm the randomized experiment protocol")
+    try:
+        with db.session_scope() as session:
+            ws=context.workspace.id;_lock(session,ws)
+            row=selling_experiments.create(session,ws,payload.kind,payload.title,[str(i) for i in payload.item_ids],
+                payload.horizon_days,payload.timezone,_now())
+            return {"id":str(row.id)}
+    except (ValueError,KeyError) as exc:raise HTTPException(422,str(exc)) from exc
+
+def _experiment(session,ws,ident):
+    row=session.get(SellingExperiment,ident)
+    if row is None or row.workspace_id!=ws:raise HTTPException(404,"Experiment not found")
+    return row
+
+@router.get("/experiments/{experiment_id}")
+def experiment_details(experiment_id:uuid.UUID,context:RequestContext=Depends(require_context)):
+    with db.session_scope() as session:
+        ws=context.workspace.id
+        try:return selling_experiments.details(session,ws,_experiment(session,ws,experiment_id),_now())
+        except ValueError as exc:raise HTTPException(422,str(exc)) from exc
+
+@router.post("/experiments/{experiment_id}/assignments/{assignment_id}/confirm")
+def confirm_experiment(experiment_id:uuid.UUID,assignment_id:uuid.UUID,payload:ExperimentConfirmation,
+                       context:RequestContext=Depends(require_write_context)):
+    try:
+        with db.session_scope() as session:
+            ws=context.workspace.id;_lock(session,ws);row=_experiment(session,ws,experiment_id)
+            selling_experiments.confirm(session,ws,row,str(assignment_id),[str(i) for i in payload.listing_ids],_now(),payload.confirm)
+    except ValueError as exc:raise HTTPException(422,str(exc)) from exc
+    return {"saved":True}
+
+@router.post("/experiments/{experiment_id}/finish")
+def finish_experiment(experiment_id:uuid.UUID,context:RequestContext=Depends(require_write_context)):
+    with db.session_scope() as session:
+        ws=context.workspace.id;_lock(session,ws);row=_experiment(session,ws,experiment_id)
+        if row.data["status"]=="running":
+            row.data={**row.data,"status":"finished" if _now()>=datetime.fromisoformat(row.data["deadline"]) else "stopped_early",
+                      "finished_at":learning_data.iso(_now())}
+    return {"saved":True}
 
 
 @router.get("/cross-list/priorities")

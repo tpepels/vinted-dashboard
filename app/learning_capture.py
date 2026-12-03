@@ -12,7 +12,7 @@ from app.db import WorkspaceSession
 
 from app.models import Sale, Workspace
 from app.reseller_models import ExpenseRecord, SaleFinancialReview
-from app.learning_models import LearningObservation
+from app.learning_models import LearningObservation, LearningModelVersion, SellingExperiment
 from app.stock_policy import sale_counts_as_sold
 
 SOURCES = {
@@ -62,6 +62,8 @@ def capture_learning_observations(session, _flush_context):
     deleted_workspaces = {row.id for row in session.deleted if isinstance(row, Workspace)}
     if deleted_workspaces:
         session.execute(delete(table).where(table.c.workspace_id.in_(deleted_workspaces)))
+        for model in (LearningModelVersion,SellingExperiment):
+            session.execute(delete(model).where(model.workspace_id.in_(deleted_workspaces)))
     deleted = {}
     for row in session.deleted:
         source = SOURCES.get(type(row))
