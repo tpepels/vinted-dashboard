@@ -6,9 +6,13 @@ globalThis.ResellerTools = (() => {
   const prefix="/api/app/reseller";
   let token=0, financeSeq=0, sourceSeq=0, modelSeq=0, financeData=null, reportLoaded=false, context=null;
   const dirty=new Set();
-  let pendingAction=null;
+  let pendingAction=null, financeLoadedQuery=null;
+  function dialogBusy(busy){body.inert=busy;dialog.toggleAttribute("aria-busy",busy);const closeButton=dialog.querySelector('[data-reseller-action="close"]');if(closeButton)closeButton.disabled=busy;}
   function resetSession(){
     token++; financeSeq++; sourceSeq++; modelSeq++; dirty.clear(); pendingAction=null; financeData=null; catalogData=null; reportLoaded=false; context=null;
+    financeLoadedQuery=null; dialogBusy(false);
+    document.getElementById("finance-period-status").textContent="";
+    const exportLink=document.getElementById("finance-export");exportLink.removeAttribute("href");exportLink.setAttribute("aria-disabled","true");
     clearTimeout(calcTimer); calculationSeq++;
     body.replaceChildren(); error.textContent="";
     document.getElementById("finance-report").replaceChildren();
@@ -37,10 +41,10 @@ globalThis.ResellerTools = (() => {
   const get=(values,key)=>String(values.get(key)||"").trim();
   const checked=(values,key)=>values.has(key);
   const currency=values=>get(values,"currency").toUpperCase()||"EUR";
-  const numeric=(value,html)=>({sort:value,html});
-  const table=(headers,rows)=>rows.length?'<div class="table-wrap"><table data-responsive-table="cards"><thead><tr>'+headers.map(t=>'<th>'+esc(t||"Actions")+'</th>').join("")+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(c=>typeof c==="object"&&c!==null?'<td'+sortableValueAttribute(c.sort)+'>'+c.html+'</td>':'<td>'+c+'</td>').join("")+'</tr>').join("")+'</tbody></table></div>':'<p class="muted">No records.</p>';
+  const numeric=(value,html,currency=null)=>({sort:value,html,currency});
+  const table=(headers,rows)=>rows.length?'<div class="table-wrap"><table data-responsive-table="cards"><thead><tr>'+headers.map(t=>'<th>'+esc(t||"Actions")+'</th>').join("")+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(c=>typeof c==="object"&&c!==null?'<td'+sortableValueAttribute(c.sort,c.currency)+'>'+c.html+'</td>':'<td>'+c+'</td>').join("")+'</tr>').join("")+'</tbody></table></div>':'<p class="muted">No records.</p>';
   const showMoney=(n,c)=>n==null?"—":money(n,c);
-  const moneyCell=(n,c,extra="")=>numeric(n,esc(showMoney(n,c))+extra);
+  const moneyCell=(n,c,extra="")=>numeric(n,esc(showMoney(n,c))+extra,c||"EUR");
   const summary=(pairs)=>'<div class="reseller-summary">'+pairs.map(([label,value])=>'<div><span>'+esc(label)+'</span><strong>'+esc(value)+'</strong></div>').join("")+'</div>';
   const title=(text)=>'<h3>'+esc(text)+'</h3>';
   const form=(kind,html)=>'<form class="reseller-form form" data-reseller-form="'+kind+'">'+html+'</form>';
@@ -212,7 +216,7 @@ globalThis.ResellerTools = (() => {
     const seq=++modelSeq,epoch=resellerSessionEpoch,host=document.getElementById("sourcing-models-content");
     return refreshPanel(host,prefix+"/catalog",()=>seq===modelSeq&&epoch===resellerSessionEpoch,data=>{
     catalogData=data;
-    host.innerHTML=actions(btn("New model","new-catalog","",true))+table(["Brand / model","Wishlist","Buy ceiling","Resale range","Own stock / sold",""],[...data.catalog.map(r=>[esc(r.brand+" · "+r.model),r.wishlist?"Yes":"—",moneyCell(r.max_buy_cents,r.currency),numeric(r.resale_low_cents,esc(showMoney(r.resale_low_cents,r.currency)+" – "+showMoney(r.resale_high_cents,r.currency))),esc((r.observed.stock||0)+" / "+(r.observed.sold||0)),btn("Edit","catalog-entry",r.id)]),...data.observed.map((r,i)=>[esc(r.brand+" · "+r.model),"—","—","—",esc(r.stock+" / "+r.sold),btn("Add details","catalog-observed",String(i))])]);
+    host.innerHTML=actions(btn("New model","new-catalog","",true))+table(["Brand / model","Wishlist","Buy ceiling","Resale range","Own stock / sold",""],[...data.catalog.map(r=>[esc(r.brand+" · "+r.model),r.wishlist?"Yes":"—",moneyCell(r.max_buy_cents,r.currency),numeric(r.resale_low_cents,esc(showMoney(r.resale_low_cents,r.currency)+" – "+showMoney(r.resale_high_cents,r.currency)),r.currency||"EUR"),esc((r.observed.stock||0)+" / "+(r.observed.sold||0)),btn("Edit","catalog-entry",r.id)]),...data.observed.map((r,i)=>[esc(r.brand+" · "+r.model),"—","—","—",esc(r.stock+" / "+r.sold),btn("Add details","catalog-observed",String(i))])]);
     });
   }
   function catalogForm(entry={}){
@@ -333,18 +337,34 @@ globalThis.ResellerTools = (() => {
     if(!start.value){const d=new Date();d.setDate(d.getDate()-89);start.value=d.toISOString().slice(0,10);}
     return "?start="+encodeURIComponent(start.value)+"&end="+encodeURIComponent(end.value);
   }
+  function financePeriodLabel(query){const p=new URLSearchParams(query);return p.get("start")+" to "+p.get("end");}
+  function showFinancePeriod(message){document.getElementById("finance-period-status").textContent=message;}
+  function financeDatesChanged(){
+    const query=financeParams();
+    if(financeLoadedQuery && query!==financeLoadedQuery)showFinancePeriod("Showing "+financePeriodLabel(financeLoadedQuery)+". Refresh to load "+financePeriodLabel(query)+". CSV exports the displayed period.");
+    else if(financeLoadedQuery)showFinancePeriod("Showing "+financePeriodLabel(financeLoadedQuery)+".");
+  }
+  for(const id of ["finance-start","finance-end"])document.getElementById(id).addEventListener("change",financeDatesChanged);
   async function loadFinance(){
     const request=++financeSeq,epoch=resellerSessionEpoch,query=financeParams(),host=document.getElementById("finance-report");
     const group=host.querySelector("#finance-group")?.value||"category";
     const openSections = new Set([...host.querySelectorAll("details[open] > summary")].map(s=>s.textContent));
     host.setAttribute("aria-busy","true");
-    if(!financeData)host.textContent="Loading…";
+    const exportLink=document.getElementById("finance-export");
+    if(!financeData){host.textContent="Loading…";exportLink.removeAttribute("href");exportLink.setAttribute("aria-disabled","true");}
+    showFinancePeriod("Loading "+financePeriodLabel(query)+(financeLoadedQuery?" · displaying "+financePeriodLabel(financeLoadedQuery)+" until refreshed":"")+"…");
     try{
       const data=await api(prefix+"/finance"+query);if(request!==financeSeq||epoch!==resellerSessionEpoch)return;
-      financeData=data;
-      document.getElementById("finance-export").href=prefix+"/finance.csv"+query;
+      financeData=data; financeLoadedQuery=query;
+      exportLink.href=prefix+"/finance.csv"+query;exportLink.removeAttribute("aria-disabled");
       renderFinance(group);
+      if(financeParams()!==query)financeDatesChanged();else showFinancePeriod("Showing "+financePeriodLabel(query)+".");
       host.querySelectorAll("details > summary").forEach(s=>{if(openSections.has(s.textContent))s.parentElement.open=true;});
+    }catch(err){
+      if(request!==financeSeq||epoch!==resellerSessionEpoch)return;
+      showFinancePeriod("Could not load "+financePeriodLabel(query)+". "+(financeLoadedQuery?"Showing previous report "+financePeriodLabel(financeLoadedQuery)+". CSV exports that report.":"No report is available. Refresh to retry."));
+      if(!financeData)host.textContent="Report unavailable.";
+      flash(err.message,true);
     }finally{if(request===financeSeq)host.removeAttribute("aria-busy");}
   }
   function renderFinance(group="category"){
@@ -412,7 +432,7 @@ globalThis.ResellerTools = (() => {
   document.addEventListener("submit",async e=>{
     const node=e.target,kind=node.dataset.resellerForm;if(!kind)return;
     e.preventDefault();if(pendingAction)return;const ctx=context;const otherDirty=[...dirty].filter(other=>other!==node);const preserveItemDrafts=ctx?.kind==="item"&&["restoration","photo"].includes(kind);if(otherDirty.length&&!preserveItemDrafts&&!window.confirm("Saving this form will reload the dialog. Discard the other unsaved changes?"))return;const v=new FormData(node),button=node.querySelector('button[type="submit"]');button.disabled=true;error.textContent="";
-    const action={};pendingAction=action;
+    const action={};pendingAction=action;dialogBusy(true);
     try{
       if(kind==="source"){
         const payload={favourite_id:ctx.favouriteId,title:get(v,"title"),category:get(v,"category"),brand:get(v,"brand"),model:get(v,"model"),isbn:get(v,"category_isbn"),condition:get(v,"condition"),item_fields:Object.fromEntries([...node.querySelectorAll("[data-source-field]")].map(e=>[e.dataset.sourceField,e.value.trim()])),seller:get(v,"seller"),url:get(v,"url"),status:get(v,"status"),difficulty:get(v,"difficulty"),authenticity:get(v,"authenticity"),expected_days:get(v,"expected_days")===""?null:Number(v.get("expected_days")),note:get(v,"note"),deal:readDeal(v),comparables:comparisonRows(node)};
@@ -442,7 +462,7 @@ globalThis.ResellerTools = (() => {
       }else if(kind==="bundle")await calcBundle(node);
       else if(kind==="budget"){await post("/budgets",{month:get(v,"month"),currency:currency(v),amount_cents:cents(v,"amount_cents")});close();await loadFinance();}
       if(kind!=="bundle")flash("Saved.");
-    }catch(err){if(pendingAction===action)setError(err);}finally{if(pendingAction===action)pendingAction=null;button.disabled=false;}
+    }catch(err){if(pendingAction===action)setError(err);}finally{if(pendingAction===action){pendingAction=null;dialogBusy(false);}button.disabled=false;}
   });
   return {resetSession,loadFinance,openSource,openDuplicates,loadSourcing:tab=>tab==="models"?catalog():sourceList(),analyticsLoaded:()=>reportLoaded,markAnalyticsLoaded:()=>{reportLoaded=true;}};
 })();
