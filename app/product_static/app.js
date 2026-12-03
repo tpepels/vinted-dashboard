@@ -4799,6 +4799,16 @@ function matchesListingFilters(row, interest, minCents, maxCents) {
   if (maxCents !== null && (price === null || price > maxCents)) return false;
   return true;
 }
+function listingThumbnail(row) {
+  const url = favouriteHttpUrl(row.image_url);
+  return '<span class="listing-thumbnail" aria-hidden="true">'
+    + (url ? '<img loading="lazy" decoding="async" referrerpolicy="no-referrer" width="40" height="40" alt="" src="' + esc(url) + '">' : "")
+    + '</span>';
+}
+// Broken remote images retain their reserved space without a broken-image icon.
+$("#listings-table").addEventListener("error", event => {
+  if (event.target.matches?.(".listing-thumbnail img")) event.target.hidden = true;
+}, true);
 function renderListings() {
   const category = globalThis.CategoryTables?.category("listing", state.me, renderListings) || "";
   updateOptionalFilterSummaries();
@@ -4856,9 +4866,9 @@ function renderListings() {
           ? '<a href="' + esc(row.url) + '" target="_blank" rel="noreferrer">' + esc(row.title) + "</a>"
           : esc(row.title);
         return '<tr class="' + (duplicateCount ? "duplicate-row" : "") + '">'
-          + '<td><div class="title">' + title
+          + '<td><div class="listing-title-cell">' + listingThumbnail(row) + '<div class="listing-title-text"><div class="title">' + title
           + (duplicateCount ? '<span class="duplicate-pill">' + duplicateCount + " copies</span>" : "")
-          + '</div><div class="sub">' + esc(row.external_sku || row.external_id || "") + "</div>"
+          + '</div><div class="sub">' + esc(row.external_sku || row.external_id || "") + "</div></div></div>"
           + "</td>"
           + "<td>" + marketplaceListingBadge(row) + "</td>"
           + "<td>" + esc(row.status) + "</td>"
