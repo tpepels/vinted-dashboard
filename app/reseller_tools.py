@@ -28,7 +28,7 @@ from app.vinted_favourites import serialize_favourite
 from app.product_models import SellerWorkflowState
 from app.reseller_models import RestorationPhoto, SourcingAssessment, ExpenseRecord, SaleFinancialReview
 from app.photo_api import list_photo_summaries
-from app.reseller_repository import MODELS, records as domain_records, get_record, find_key, write_payload
+from app.reseller_repository import MODELS, records as domain_records, get_record, find_key, write_payload, lock_workspace as _lock
 from app.reseller_economics import calculate_deal, bundle_totals, cost_allocation, group_finance, sale_financial_inputs, review_matches, stock_economics, effective_ask
 from app.seller_workflows import states_for, preparation_stage, validate_preparation_stage
 from app.sale_costs import sale_acquisition_cost, sale_book_quantity
@@ -182,11 +182,6 @@ class PurchaseInput(BaseModel):
 
 def _now():
     return datetime.now(timezone.utc)
-
-
-def _lock(session, workspace_id):
-    session.execute(update(models.Workspace).where(models.Workspace.id == workspace_id)
-                    .values(updated_at=models.Workspace.updated_at))
 
 
 def _owned(session, model, identity, workspace_id):
