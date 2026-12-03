@@ -17,6 +17,7 @@ def test_worker_dispatch_table_has_one_handler_per_supported_job():
         "depop_sync",
         "cross_channel_close",
         "store_stock_audit",
+        "photo_reindex",
         "noop",
     }
 
