@@ -4988,7 +4988,7 @@ function favouriteFields(row) {
 
 function favouritesInDisplayOrder() {
   const byId = new Map((state.favouriteRowsShown || []).map(row => [String(row.id), row]));
-  return $("#favourites-table tbody tr[data-favourite-id]").map(node => byId.get(node.dataset.favouriteId)).filter(Boolean);
+  return Array.from(document.querySelectorAll("#favourites-table tbody tr[data-favourite-id]"), node => byId.get(node.dataset.favouriteId)).filter(Boolean);
 }
 function favouriteTsvCell(value) {
   return String(value == null ? "" : value).replace(/[\t\r\n]+/g, " ").trim();
