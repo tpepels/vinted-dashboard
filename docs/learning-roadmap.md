@@ -9,8 +9,8 @@ Use local models where practical, honest uncertainty and time-separated evaluati
 | --- | --- | --- |
 | 0 | Existing corrections, CI, deployment verification, shared UI consolidation | Main CI green (3426); local deployment and architectural consolidation open |
 | 1 | Historical event store, training datasets, model evaluation infrastructure | CI #3445 passed on learning-data-foundation (draft PR #127); not merged |
-| 2 | Photo management, image embeddings, OCR, automatic categorisation | Implemented on photo-intelligence; acceptance verification pending |
-| 3 | Bulk book management and intelligent bundle discovery | Planned |
+| 2 | Photo management, image embeddings, OCR, automatic categorisation | CI #3495 passed; actual deployment and pretrained-model verification open |
+| 3 | Bulk book management and intelligent bundle discovery | Implementation in progress; CI and workflow acceptance outstanding |
 | 4 | Inventory ageing, survival analysis and sale probability | Planned |
 | 5 | Purchasing assistant, resale valuation and purchasing budget optimization | Planned |
 | 6 | Intelligent listing generation, publication planning and relisting | Planned |
@@ -162,3 +162,16 @@ Model provisioning and real pretrained-model accuracy on the user's inventory
 require local validation. CI tests real ONNX execution using a small
 deterministic graph and actual local OCR; it does not download the pretrained
 weights.
+
+## Phase 3 development
+
+Inventory → Book bundles proposes alternatives from confirmed, available physical
+book stock, using validated edition ISBNs, author, genre, series, language,
+known Vinted listing age and explicit price/profit constraints. Unknown costs
+are excluded; estimated acquisition costs require opt-in. Candidate generation
+is a bounded deterministic heuristic, not a trained conversion model. Review
+quantities and financial assumptions in the existing bundle calculator, then
+copy the editable manual draft. No marketplace publication or stock reservation
+is performed. Alternatives may overlap. The existing bulk editor supports a
+confirmed count of remaining physical book copies through the canonical stock
+baseline function; ISBN groups never merge inventory records automatically.

@@ -433,12 +433,47 @@ globalThis.ResellerTools = (() => {
     if(parent?.kind==="sale")return saleTools(parent.id);
     close();if(state.view==="finance"&&workspaceTabState.finance==="overview")await loadFinance();
   }
-  async function bundleForm(){
-    const ids=selectedInventoryIds(),rows=state.inventoryItems.filter(i=>ids.includes(i.id));
+  async function bookDiscovery(values={}){
+    const t=open("Book bundles and editions");
+    show(t,form("book-discovery",grid(cashInput("Maximum price per book","max_unit_cents",values.max_unit_cents??1000,true)
+      +count("Minimum known listing age (days)","min_age_days",values.min_age_days??0,3650)
+      +field("Maximum books per bundle","size",values.size??4,"number",'min="2" max="10" step="1" required')
+      +pct("Bundle discount (%)","discount_bps",values.discount_bps??1000)
+      +pct("Selling fee (%)","fee_bps",values.fee_bps??0)
+      +cashInput("Packaging, shipping and fixed fees","fixed_cents",values.fixed_cents??0)
+      +cashInput("Minimum profit","target_profit_cents",values.target_profit_cents??0))
+      +checkbox("Include estimated acquisition costs","allow_estimates",values.allow_estimates)
+      +actions(submit("Find bundles"))+'<div data-book-discovery-result></div>'),{kind:"book-discovery"});
+    await findBookBundles(body.querySelector("form"));
+  }
+  async function findBookBundles(node){
+    if(!node.reportValidity())return;
+    const v=new FormData(node),values={max_unit_cents:cents(v,"max_unit_cents"),min_age_days:Number(v.get("min_age_days")||0),
+      size:Number(v.get("size")),discount_bps:cents(v,"discount_bps"),fee_bps:cents(v,"fee_bps"),
+      fixed_cents:cents(v,"fixed_cents"),target_profit_cents:cents(v,"target_profit_cents"),allow_estimates:checked(v,"allow_estimates")};
+    const requestToken=token, data=await post("/books/discover",values);
+    if(requestToken!==token||!node.isConnected)return;
+    context={kind:"book-discovery",values,data};
+    node.querySelector("[data-book-discovery-result]").innerHTML=
+      summary([["Confirmed book records",data.physical_books],["Unconfirmed stock records",data.unconfirmed_stock],
+        ["Missing ISBN",data.missing_isbn],["Unknown listing age",data.missing_age],["Unknown cost",data.missing_cost]])
+      +title("Suggested bundles ("+data.candidate_count+")")
+      +'<p class="muted">Alternatives may contain the same stock. Review available copies and pricing before publishing. A minimum age of zero includes books without a known publication date.</p>'
+      +(data.candidate_count>data.candidates.length?'<p>Showing the first 100 suggestions. Narrow the criteria for a smaller set.</p>':"")
+      +table(["Books","Reason","Oldest known age","Offer","Profit","Review"],data.candidates.map((b,i)=>[
+        b.items.map(r=>esc(r.title)).join("<br>"),b.reasons.map(r=>esc(r.field+": "+r.value)).join("<br>"),
+        esc(b.oldest_age_days==null?"Unknown":b.oldest_age_days+" days"),moneyCell(b.offer_cents,b.currency),
+        moneyCell(b.profit_cents,b.currency),btn("Review bundle","book-review",i)]))
+      +disclosure("ISBN editions and copies ("+data.edition_groups.length+")",
+        table(["ISBN","Available copies","Stock records"],data.edition_groups.map(g=>[
+          esc(g.isbn),numeric(g.copies,esc(g.copies)),g.items.map(r=>esc(r.sku+" · "+r.title+" ("+r.available+")")).join("<br>")])));
+  }
+  async function bundleForm(proposal=null,values={}){
+    const ids=selectedInventoryIds(),rows=proposal?proposal.items.map(i=>({...i,quantity:i.available,effective_ask_cents:i.ask_cents})):state.inventoryItems.filter(i=>ids.includes(i.id));
     if(!rows.length)throw Error("Select at least one item");
     const t=open("Bundle / offer calculator");
     show(t,form("bundle",table(["Item","Available","Quantity","Ask / unit"],rows.map(i=>[esc(i.title),esc(i.quantity),'<input name="qty" data-item="'+attr(i.id)+'" type="number" min="1" max="'+attr(i.quantity)+'" value="1" required>',esc(showMoney(i.effective_ask_cents,i.currency))]))
-      +grid(pct("Bundle discount (%)","discount_bps",Number(state.me?.workspace?.settings?.bundle_discount_bps??0))+cashInput("Offer amount (optional)","offer_cents")+pct("Selling fee (%)","fee_bps",0)+cashInput("Packaging, shipping and fixed fees","fixed_cents",0)+cashInput("Target profit","target_profit_cents",0))+actions(submit("Calculate"))+'<div data-bundle-result></div>'),{kind:"bundle"});
+      +grid(pct("Bundle discount (%)","discount_bps",(values.discount_bps??Number(state.me?.workspace?.settings?.bundle_discount_bps??0)))+cashInput("Offer amount (optional)","offer_cents")+pct("Selling fee (%)","fee_bps",values.fee_bps??0)+cashInput("Packaging, shipping and fixed fees","fixed_cents",values.fixed_cents??0)+cashInput("Target profit","target_profit_cents",values.target_profit_cents??0))+actions(submit("Calculate")+(proposal?btn("Back to suggestions","book-discovery"):""))+'<div data-bundle-result></div>'),{kind:"bundle",values});
     await calcBundle(body.querySelector("form"));
   }
   async function calcBundle(node){
@@ -447,7 +482,13 @@ globalThis.ResellerTools = (() => {
     const data=await post("/bundle",{items,discount_bps:cents(v,"discount_bps"),offer_cents:cents(v,"offer_cents",true),fee_bps:cents(v,"fee_bps"),fixed_cents:cents(v,"fixed_cents"),target_profit_cents:cents(v,"target_profit_cents")});
     if(!node.isConnected)return;
     const c=data.currency;node.querySelector("[data-bundle-result]").innerHTML=summary([["Total asking price",showMoney(data.asking_cents,c)],["Stock costs",showMoney(data.cost_cents,c)],["Offer",showMoney(data.offer_cents,c)],["Estimated profit",showMoney(data.profit_cents,c)],["Break-even",showMoney(data.break_even_cents,c)],["Minimum acceptable offer",showMoney(data.minimum_offer_cents,c)]])
-      +(data.items.some(i=>String(i.cost_source||"").startsWith("default"))?'<p class="muted">Some acquisition costs are estimates.</p>':"");
+      +(data.items.some(i=>/^(default|estimated|average)/.test(String(i.cost_source||"")))?'<p class="muted">Some acquisition costs are estimates.</p>':"")
+      +title("Manual listing preparation")
+      +'<p class="muted">Check the books, conditions, photos and price. Copy the reviewed text into a manual marketplace draft. Stock and existing listings are unchanged.</p>'
+      +field("Bundle title","bundle_title",data.items.map(i=>i.title).join(" / ").slice(0,100))
+      +area("Description","bundle_description",data.items.map(i=>i.quantity+" × "+i.title).join("\n"))
+      +actions(btn("Copy title and description","book-copy"));
+    context={...context,quote:data};
   }
   async function openDuplicates(){
     await selectView("inventory");activateWorkspaceTab("inventory","checks");
@@ -543,6 +584,9 @@ globalThis.ResellerTools = (() => {
       else if(a==="photo-batch")await photoBatch();
       else if(a==="sale")await saleTools(id);
       else if(a==="bundle")await bundleForm();
+      else if(a==="book-discovery")await bookDiscovery(ctx?.values||{});
+      else if(a==="book-review"){const proposal=ctx?.data?.candidates[Number(id)];if(!proposal)throw Error("Suggestion expired");await bundleForm(proposal,ctx.values);}
+      else if(a==="book-copy"){const node=button.closest("form");if(!ctx?.quote||!node)throw Error("Calculate the current bundle first");const v=new FormData(node);await copyTextCompat(get(v,"bundle_title")+"\n\n"+get(v,"bundle_description")+"\n\nOffer: "+showMoney(ctx.quote.offer_cents,ctx.quote.currency));flash("Bundle text copied.");}
       else if(a==="finance")await loadFinance();
       else if(a==="budget")budgetForm();
       else if(a==="duplicates")await scanDuplicates();
@@ -560,7 +604,7 @@ globalThis.ResellerTools = (() => {
       }
     }catch(err){setError(err);}finally{button.disabled=false;}
   });
-  document.addEventListener("input",e=>{const node=e.target.closest("[data-reseller-form]");if(node&&!["bundle","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);if(node?.dataset.resellerForm==="source")scheduleDeal(node);});
+  document.addEventListener("input",e=>{const node=e.target.closest("[data-reseller-form]");if(node?.dataset.resellerForm==="bundle"&&!["bundle_title","bundle_description"].includes(e.target.name)){node.querySelector("[data-bundle-result]")?.replaceChildren();if(context?.kind==="bundle")context.quote=null;}if(node&&!["bundle","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);if(node?.dataset.resellerForm==="source")scheduleDeal(node);});
   document.addEventListener("change",e=>{const node=e.target.closest("[data-reseller-form]");if(node&&!["bundle","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);});
   document.addEventListener("submit",async e=>{
     const node=e.target,kind=node.dataset.resellerForm;if(!kind)return;
@@ -624,8 +668,9 @@ globalThis.ResellerTools = (() => {
       }else if(kind==="sale-review"){
         await post("/sales/"+ctx.id+"/review",{complete:checked(v,"complete"),revenue_cents:cents(v,"revenue_cents",true),settlement_date:get(v,"settlement_date")||null},"PUT");await saleTools(ctx.id);if(state.view==="finance"&&workspaceTabState.finance==="overview")await loadFinance();
       }else if(kind==="bundle")await calcBundle(node);
+      else if(kind==="book-discovery")await findBookBundles(node);
       else if(kind==="budget"){await post("/budgets",{month:get(v,"month"),currency:currency(v),amount_cents:cents(v,"amount_cents")});close();await loadFinance();}
-      if(kind!=="bundle")flash("Saved.");
+      if(!["bundle","book-discovery"].includes(kind))flash("Saved.");
     }catch(err){if(pendingAction===action)setError(err);}finally{if(pendingAction===action){pendingAction=null;dialogBusy(false);}button.disabled=false;}
   });
   return {resetSession,loadFinance,openSource,openDuplicates,loadSourcing:tab=>tab==="models"?catalog():sourceList(),analyticsLoaded:()=>reportLoaded,markAnalyticsLoaded:()=>{reportLoaded=true;}};

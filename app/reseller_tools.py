@@ -22,6 +22,7 @@ from PIL import Image, ImageOps
 from app import db, models, photo_library
 from app.auth import RequestContext, require_context, require_write_context
 from app.book_costs import effective_item_cost
+from app import book_bundles
 from app.constants import KNOWN_ITEM_CATEGORIES
 from app.category_fields import CATEGORY_FIELDS, validate_custom_name, rename_custom_attribute, rename_custom_preferences
 from app.vinted_favourites import serialize_favourite
@@ -168,6 +169,17 @@ class BundleInput(BaseModel):
     fee_bps: Percent = 0
     fixed_cents: Money = 0
     target_profit_cents: Money = 0
+
+
+class BookDiscoveryInput(BaseModel):
+    max_unit_cents: Money = 1000
+    min_age_days: Annotated[StrictInt, Field(ge=0, le=3650)] = 0
+    size: Annotated[StrictInt, Field(ge=2, le=10)] = 4
+    discount_bps: Annotated[StrictInt, Field(ge=0, le=10000)] = 1000
+    fee_bps: Percent = 0
+    fixed_cents: Money = 0
+    target_profit_cents: Money = 0
+    allow_estimates: bool = False
 
 
 class PurchaseInput(BaseModel):
@@ -817,6 +829,49 @@ def delete_record(record_id:uuid.UUID,context:RequestContext=Depends(require_wri
 
 def _ask(item,listings):
     return effective_ask(item,listings)[0]
+
+
+@router.post("/books/discover")
+def discover_books(payload:BookDiscoveryInput,context:RequestContext=Depends(require_context)):
+    with db.session_scope() as session:
+        ws=context.workspace.id
+        items=session.execute(select(models.InventoryItem).where(
+            models.InventoryItem.workspace_id==ws,models.InventoryItem.category=="book",
+            models.InventoryItem.status=="active",models.InventoryItem.quantity>0)).scalars().all()
+        listings=defaultdict(list)
+        for listing in session.execute(select(models.ChannelListing).where(
+            models.ChannelListing.workspace_id==ws,models.ChannelListing.status=="active")).scalars():
+            if not (listing.extra or {}).get("dashboard_removed"):
+                listings[listing.inventory_item_id].append(listing)
+        expenses,_=_expense_map(domain_records(session,ws,["expense"]))
+        rows=[]
+        now=_now()
+        for item in items:
+            if not is_physical(item):
+                continue
+            attrs=item.attributes or {}
+            custom=attrs.get("custom_fields") or {}
+            custom={str(k).casefold():v for k,v in custom.items()} if isinstance(custom,dict) else {}
+            starts=[listing_started_at(l) for l in listings[item.id] if l.channel=="vinted"]
+            starts=[d for d in starts if d is not None and d<=now]
+            economics=stock_economics(item,expenses[item.id])
+            rows.append({"id":str(item.id),"title":item.title,"sku":item.sku,
+                         "isbn":book_bundles.edition_isbn(attrs.get("isbn")),
+                         "author":attrs.get("author"),"language":attrs.get("language"),
+                         "genre":attrs.get("genre") or custom.get("genre"),
+                         "series":attrs.get("series") or custom.get("series"),
+                         "currency":item.currency or "EUR","available":item.quantity,"quantity":1,
+                         "age_days":(now-min(starts)).days if starts else None,
+                         "ask_cents":_ask(item,listings[item.id]),
+                         "cost_cents":economics["actual_investment_cents"],
+                         "cost_source":economics["cost_source"],"estimated":economics["estimated"]})
+        candidates=book_bundles.discover(rows,**payload.model_dump())
+        return {"physical_books":len(rows),"unconfirmed_stock":len(items)-len(rows),
+                "missing_isbn":sum(r["isbn"] is None for r in rows),
+                "missing_age":sum(r["age_days"] is None for r in rows),
+                "missing_cost":sum(r["cost_cents"] is None for r in rows),
+                "edition_groups":book_bundles.edition_groups(rows),
+                "candidate_count":len(candidates),"candidates":candidates[:100]}
 
 
 @router.post("/bundle")

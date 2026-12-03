@@ -3028,6 +3028,10 @@ $("#bulk-form").onsubmit = async (event) => {
   if (raw.status) payload.status = raw.status;
   if (raw.cost !== "") payload.cost_cents = Math.round(Number(raw.cost) * 100);
   if (raw.price !== "") payload.default_price_cents = Math.round(Number(raw.price) * 100);
+  if (raw.quantity != null && raw.quantity !== "") {
+    if (!window.confirm("Set the remaining physical copy count to "+raw.quantity+" for each selected book?")) return;
+    payload.quantity = Number(raw.quantity);
+  }
   if (raw.attribute_field) {
     if (!raw.attribute_clear && !String(raw.attribute_value || "").trim()) return flash("Enter a field value or choose Clear.",true);
     payload.attribute_fields = {[raw.attribute_field]:raw.attribute_clear ? null : raw.attribute_value};

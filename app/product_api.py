@@ -240,6 +240,7 @@ class ContentFieldsRequest(BaseModel):
 
 class InventoryBulkRequest(BaseModel):
     item_ids: list[uuid.UUID]
+    quantity: StrictInt | None = Field(default=None, ge=0, le=100000)
     attribute_fields: dict[str, str | None] | None = None
     category: str | None = None
     condition: str | None = None
@@ -1351,6 +1352,8 @@ def bulk_update_inventory(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not values and not attribute_updates:
         raise HTTPException(status_code=400, detail="Choose at least one field to update")
+    if "quantity" in values and (values["quantity"] is None or "status" in values or "category" in values):
+        raise HTTPException(status_code=422, detail="Set counted quantity separately from status or category")
     if "category" in values:
         if values["category"] not in KNOWN_ITEM_CATEGORIES:
             raise HTTPException(status_code=400, detail="Unknown item category")
@@ -1379,10 +1382,22 @@ def bulk_update_inventory(
         ).scalars().all()
         if len(items) != len(item_ids):
             raise HTTPException(status_code=404, detail="One or more inventory items were not found")
+        if "quantity" in values and any(not is_physical(item) or item.category != "book" for item in items):
+            raise HTTPException(status_code=422, detail="Counted copies require confirmed physical book stock")
         for item in items:
             for field in ("category", "condition", "cost_cents", "currency", "location", "status"):
                 if field in values:
                     setattr(item, field, values[field])
+            if "quantity" in values:
+                record_physical_quantity(session, item, values["quantity"])
+            if "cost_cents" in values:
+                attributes = dict(item.attributes or {})
+                if values["cost_cents"] is not None:
+                    attributes["cost_source"] = "manual_item"
+                    attributes.pop("cost_source_adjusted", None)
+                elif attributes.get("cost_source") in {"manual_item", "default_book", "default_listing"}:
+                    attributes.pop("cost_source", None)
+                item.attributes = attributes
             if "default_price_cents" in values or "category" in values:
                 attributes = dict(item.attributes or {})
                 if "default_price_cents" in values:
