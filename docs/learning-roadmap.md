@@ -12,9 +12,9 @@ Use local models where practical, honest uncertainty and time-separated evaluati
 | 2 | Photo management, image embeddings, OCR, automatic categorisation | CI #3495 passed; actual deployment and pretrained-model verification open |
 | 3 | Bulk book management and intelligent bundle discovery | CI #3501 passed; real inventory acceptance outstanding |
 | 4 | Inventory ageing, survival analysis and sale probability | CI #3509 passed after UI identifier correction; real inventory acceptance outstanding |
-| 5 | Purchasing assistant, resale valuation and purchasing budget optimization | Implementation in progress; CI and real data acceptance pending |
+| 5 | Purchasing assistant, resale valuation and purchasing budget optimization | CI #3515 passed; real data acceptance pending |
 | 6 | Intelligent listing generation, publication planning and relisting | Implementation in progress; CI and actual-data acceptance outstanding |
-| 7 | Vestiaire workflow and cross-listing recommendations | Planned |
+| 7 | Vestiaire workflow and cross-listing recommendations | Integrated; CI and real-data acceptance pending |
 | 8 | Controlled selling experiments, automated retraining and outcome evaluation | Planned |
 
 ## Phase 0 acceptance
@@ -245,3 +245,7 @@ chronological group-deduplicated validation, and an explicitly observational
 recommendation gate. Low visibility is compared against earlier observations
 in the same recorded marketplace category. No extra marketplace calls or
 automatic edits. Actual-data model coverage and acceptance remain open.
+
+## Phase 7 development
+
+Listings → Listing review → Cross-list priorities ranks confirmed physical stock by preparation readiness and estimated profit using user-entered fees and costs. Fashion/category suitability is conservative; actual destination eligibility, fees and demand require seller review. Existing destination references and pending Vestiaire submissions are surfaced. Vestiaire order confirmation reserves shared stock, with separate settlement and cancellation; transitions and submission timestamps persist. Pending submissions appear in Today after seven days or when stock is no longer available. No remote Vestiaire writes or automatic publication. Existing local photo export is retained.

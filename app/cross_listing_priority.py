@@ -45,7 +45,7 @@ def report(session, ws, channel, currency, fee_bps, fixed_cents, minimum_profit)
                 reasons.append("Review existing destination reference before creating another")
             if not photos[item.id]:
                 reasons.append("No local listing photos")
-            if not attrs.get("condition") and not restores.get(item.id,{}).get("condition"):
+            if not item.condition and not attrs.get("condition") and not restores.get(item.id,{}).get("condition"):
                 reasons.append("Condition needs review")
             if channel=="vestiaire":
                 if not attrs.get("brand"):
