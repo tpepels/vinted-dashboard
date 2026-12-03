@@ -505,6 +505,7 @@ def _listing_item(
                 views=_int(row.get("views")),
                 favourites=_int(row.get("favourites")),
                 raw={
+                    "currency": row.get("currency"),
                     "listed_at": incoming_listed_at,
                     "listed_at_source": listed_at_source,
                     "listed_age_seconds": incoming_age_seconds,
