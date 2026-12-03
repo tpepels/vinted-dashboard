@@ -673,8 +673,8 @@
           <button class="dashboard-tab" type="button" role="tab" aria-selected="false" aria-controls="sales-costs-panel" data-workspace-tab="costs">Acquisition costs</button>
         </div>
         <div id="analytics-finance-panel" class="dashboard-tab-panel analytics-dashboard" role="tabpanel" data-workspace-panel="finance:overview">
-          <div class="toolbar standard-toolbar"><label>From <input type="date" id="finance-start"></label><label>To <input type="date" id="finance-end"></label><button class="btn" type="button" data-reseller-action="finance">Refresh</button><a class="btn" id="finance-export" href="/api/app/reseller/finance.csv">CSV</a><button type="button" class="btn primary" data-reseller-action="expense">Record expense</button><button type="button" class="btn" data-reseller-action="budget">Set budget</button></div>
-          <div id="finance-report"></div>
+          <div class="toolbar standard-toolbar"><label>From <input type="date" id="finance-start"></label><label>To <input type="date" id="finance-end"></label><button class="btn" type="button" data-reseller-action="finance">Refresh</button><a class="btn" id="finance-export" aria-disabled="true">CSV</a><button type="button" class="btn primary" data-reseller-action="expense">Record expense</button><button type="button" class="btn" data-reseller-action="budget">Set budget</button></div>
+          <p id="finance-period-status" class="muted table-status" role="status"></p><p class="muted table-status">Monetary columns sort by currency, then amount.</p><div id="finance-report"></div>
         </div>
         <div id="sales-costs-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="finance:costs">
         <div class="card">
