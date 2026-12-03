@@ -5938,6 +5938,41 @@ async function loadListingReview(){
   const data=await api("/api/app/analytics/vinted?period=90");
   renderListingRecommendations(data.recommendations||[]);
 }
+let learningReportSequence = 0;
+async function loadLearningReport() {
+  const request = ++learningReportSequence, epoch = resellerSessionEpoch;
+  const panel = $("#learning-data-panel"), host = $("#learning-report"), exportLink = $("#learning-export");
+  const days = $("#learning-days").value, horizon = $("#learning-horizon").value;
+  const query = "?days=" + encodeURIComponent(days) + "&horizon=" + encodeURIComponent(horizon);
+  const current = () => request === learningReportSequence && epoch === resellerSessionEpoch;
+  host.setAttribute("aria-busy","true");host.textContent="Evaluating local observations…";
+  exportLink.removeAttribute("href");exportLink.setAttribute("aria-disabled","true");
+  try {
+    const data = await api("/api/app/learning/report" + query);
+    if (!current()) return;
+    const evaluation = data.evaluation;
+    const eventCounts = Object.values(data.event_counts).reduce((a,b)=>a+b,0);
+    host.innerHTML = '<div class="metrics">' +
+      metric("Historical events",eventCounts) + metric("Training examples",data.examples) +
+      metric("Known outcomes",data.labelled) + metric("Censored / unknown",data.censored) + '</div>' +
+      '<p class="muted">Observation window: '+esc(dateOnly(data.since))+' – '+esc(dateOnly(data.as_of))+
+      '. Prediction target: observed sold status within '+esc(data.horizon_days)+' days of the first active observation.</p>' +
+      '<p>Training: '+esc(evaluation.train)+' · validation: '+esc(evaluation.validation)+
+      ' · held out for leakage prevention: '+esc(evaluation.excluded_labelled)+'</p>' +
+      (evaluation.status==="evaluated" ?
+        '<div class="table-wrap"><table data-responsive-table="cards"><thead><tr><th>Model</th><th>Brier score ↓</th><th>Log loss ↓</th><th>Predicted rate</th><th>Observed rate</th></tr></thead><tbody>'+
+        evaluation.models.map(m=>'<tr><td>'+esc(m.name)+'</td><td>'+esc(m.brier)+'</td><td>'+esc(m.log_loss)+'</td><td>'+esc((m.mean_prediction*100).toFixed(1))+'%</td><td>'+esc((m.observed_rate*100).toFixed(1))+'%</td></tr>').join("")+'</tbody></table></div>' :
+        '<p class="muted">Insufficient data for reliable validation. Collect more observations; no predictions are issued.</p>') +
+      '<p class="muted">Missing fields: '+Object.entries(data.missing_features).map(([k,v])=>esc(k.replaceAll("_"," "))+': '+esc(v)).join(' · ')+'</p>';
+    exportLink.href="/api/app/learning/export"+query+"&as_of="+encodeURIComponent(data.as_of);
+    exportLink.removeAttribute("aria-disabled");
+  } catch (error) {
+    if (current()) host.textContent="Learning report unavailable: "+error.message;
+  } finally { if(current())host.removeAttribute("aria-busy"); }
+}
+$("#learning-data-panel")?.addEventListener("toggle",()=>{if($("#learning-data-panel").open)loadLearningReport();});
+$("#learning-refresh")?.addEventListener("click",loadLearningReport);
+for(const id of ["learning-days","learning-horizon"])$("#"+id)?.addEventListener("change",loadLearningReport);
 async function analytics() {
    const period=$("#analytics-days").value || "90";
   const requestId=++analyticsLoadSequence;
