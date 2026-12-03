@@ -37,8 +37,10 @@ globalThis.ResellerTools = (() => {
   const get=(values,key)=>String(values.get(key)||"").trim();
   const checked=(values,key)=>values.has(key);
   const currency=values=>get(values,"currency").toUpperCase()||"EUR";
-  const table=(headers,rows)=>rows.length?'<div class="table-wrap"><table><thead><tr>'+headers.map(t=>'<th>'+esc(t)+'</th>').join("")+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(c=>'<td>'+c+'</td>').join("")+'</tr>').join("")+'</tbody></table></div>':'<p class="muted">No records.</p>';
+  const numeric=(value,html)=>({sort:value,html});
+  const table=(headers,rows)=>rows.length?'<div class="table-wrap"><table data-responsive-table="cards"><thead><tr>'+headers.map(t=>'<th>'+esc(t||"Actions")+'</th>').join("")+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(c=>typeof c==="object"&&c!==null?'<td'+sortableValueAttribute(c.sort)+'>'+c.html+'</td>':'<td>'+c+'</td>').join("")+'</tr>').join("")+'</tbody></table></div>':'<p class="muted">No records.</p>';
   const showMoney=(n,c)=>n==null?"—":money(n,c);
+  const moneyCell=(n,c,extra="")=>numeric(n,esc(showMoney(n,c))+extra);
   const summary=(pairs)=>'<div class="reseller-summary">'+pairs.map(([label,value])=>'<div><span>'+esc(label)+'</span><strong>'+esc(value)+'</strong></div>').join("")+'</div>';
   const title=(text)=>'<h3>'+esc(text)+'</h3>';
   const form=(kind,html)=>'<form class="reseller-form form" data-reseller-form="'+kind+'">'+html+'</form>';
@@ -87,18 +89,31 @@ globalThis.ResellerTools = (() => {
     const values=readDeal(new FormData(formNode));
     formNode.querySelector("[data-deal-result]").innerHTML=resultHtml(previewDeal(values),values.currency);
   }
+  async function refreshPanel(host, url, current, render) {
+    host.setAttribute("aria-busy","true");
+    if (!host.firstElementChild) host.textContent="Loading…";
+    try {
+      const data=await api(url);
+      if (current()) render(data);
+    } catch (error) {
+      if (current()) {
+        if (!host.firstElementChild) host.textContent="Could not load this section. Reopen to retry.";
+        flash(error.message,true);
+      }
+    } finally { if(current())host.removeAttribute("aria-busy"); }
+  }
   async function sourceList(){
     const t=++sourceSeq,epoch=resellerSessionEpoch;
-    const host=document.getElementById("sourcing-shortlist-content");host.textContent="Loading…";
-    const data=await api(prefix+"/sourcing");
+    const host=document.getElementById("sourcing-shortlist-content");
+    return refreshPanel(host,prefix+"/sourcing",()=>t===sourceSeq&&epoch===resellerSessionEpoch,data=>{
     const rows=data.sources||[];
-    if(t!==sourceSeq||epoch!==resellerSessionEpoch)return;
     host.innerHTML=actions(btn("New candidate","new-source","",true))
       +table(["Candidate","Status","Asking / expected sale","Estimated profit","Maximum purchase","Restoration",""],rows.map(r=>{
         const c=r.deal.currency;return [esc(r.title)+'<div class="sub">'+esc([r.brand,r.model].filter(Boolean).join(" · "))+'</div>',esc(r.status),
-          esc(showMoney(r.favourite?.price_cents??r.deal.purchase_cents,r.favourite?.currency||c)+" / "+showMoney(r.deal.sale_cents,c)),esc(showMoney((r.current_calculation||r.calculation).profit_cents,c)),esc(showMoney(r.calculation.max_purchase_cents,c)),esc(r.category==="bag"?(r.difficulty||"Unknown"):"—"),
+          esc(showMoney(r.favourite?.price_cents??r.deal.purchase_cents,r.favourite?.currency||c)+" / "+showMoney(r.deal.sale_cents,c)),moneyCell((r.current_calculation||r.calculation).profit_cents,c),moneyCell(r.calculation.max_purchase_cents,c),esc(r.category==="bag"?(r.difficulty||"Unknown"):"—"),
           btn("Open","source",r.id)];
       }));
+    });
   }
   function comparableRow(c={}){
     return '<div class="comparable-row">'+grid(select("Evidence","comp_kind",[["sold","Sold price"],["asking","Asking price"]],c.kind||"asking")+cashInput("Price","comp_price",c.price_cents,true)+field("Currency","comp_currency",c.currency||"EUR","text",'maxlength="3" required')+field("Date","comp_date",c.date||"","date")+field("Source URL","comp_url",c.url||"","url",'maxlength="1000"')+field("Notes","comp_note",c.note||""))
@@ -194,9 +209,11 @@ globalThis.ResellerTools = (() => {
   }
   let catalogData=null;
   async function catalog(){
-    const seq=++modelSeq,epoch=resellerSessionEpoch,host=document.getElementById("sourcing-models-content");host.textContent="Loading…";
-    const data=await api(prefix+"/catalog");if(seq!==modelSeq||epoch!==resellerSessionEpoch)return;catalogData=data;
-    host.innerHTML=actions(btn("New model","new-catalog","",true))+table(["Brand / model","Wishlist","Buy ceiling","Resale range","Own stock / sold",""],[...data.catalog.map(r=>[esc(r.brand+" · "+r.model),r.wishlist?"Yes":"—",esc(showMoney(r.max_buy_cents,r.currency)),esc(showMoney(r.resale_low_cents,r.currency)+" – "+showMoney(r.resale_high_cents,r.currency)),esc((r.observed.stock||0)+" / "+(r.observed.sold||0)),btn("Edit","catalog-entry",r.id)]),...data.observed.map((r,i)=>[esc(r.brand+" · "+r.model),"—","—","—",esc(r.stock+" / "+r.sold),btn("Add details","catalog-observed",String(i))])]);
+    const seq=++modelSeq,epoch=resellerSessionEpoch,host=document.getElementById("sourcing-models-content");
+    return refreshPanel(host,prefix+"/catalog",()=>seq===modelSeq&&epoch===resellerSessionEpoch,data=>{
+    catalogData=data;
+    host.innerHTML=actions(btn("New model","new-catalog","",true))+table(["Brand / model","Wishlist","Buy ceiling","Resale range","Own stock / sold",""],[...data.catalog.map(r=>[esc(r.brand+" · "+r.model),r.wishlist?"Yes":"—",moneyCell(r.max_buy_cents,r.currency),numeric(r.resale_low_cents,esc(showMoney(r.resale_low_cents,r.currency)+" – "+showMoney(r.resale_high_cents,r.currency))),esc((r.observed.stock||0)+" / "+(r.observed.sold||0)),btn("Edit","catalog-entry",r.id)]),...data.observed.map((r,i)=>[esc(r.brand+" · "+r.model),"—","—","—",esc(r.stock+" / "+r.sold),btn("Add details","catalog-observed",String(i))])]);
+    });
   }
   function catalogForm(entry={}){
     const t=open("Model details");
@@ -206,7 +223,7 @@ globalThis.ResellerTools = (() => {
     return '<div class="repair-task" data-task-id="'+attr(t.id||globalThis.crypto?.randomUUID?.()||"00000000-0000-4000-8000-"+Array.from({length:12},()=>Math.floor(Math.random()*16).toString(16)).join(""))+'">'+grid(field("Defect / repair","task_defect",t.defect||"","text",'required maxlength="200"')+field("Technique","task_technique",t.technique||"")+field("Products / materials","task_products",t.products||"")+field("Outcome","task_result",t.result||""))+checkbox("Completed","task_done",t.done)+actions(btn("Remove","remove-task"))+'</div>';
   }
   function repairTasks(formNode){return [...formNode.querySelectorAll(".repair-task")].map(r=>{const v=n=>r.querySelector('[name="'+n+'"]').value;return {id:r.dataset.taskId,defect:v("task_defect"),technique:v("task_technique"),products:v("task_products"),result:v("task_result"),done:r.querySelector('[name="task_done"]').checked};});}
-  const expenseTable=(rows,c)=>table(["Date","Expense","Cost","Minutes",""],rows.map(e=>[esc(e.date),esc(e.category)+(e.note?'<div class="sub">'+esc(e.note)+'</div>':""),esc(showMoney(e.amount_cents,e.currency||c)),esc(e.minutes||"—"),e.scope==="acquisition"?"":btn("Edit","edit-expense",e.id)+btn("Delete","delete-expense",e.id)]));
+  const expenseTable=(rows,c)=>table(["Date","Expense","Cost","Minutes",""],rows.map(e=>[esc(e.date),esc(e.category)+(e.note?'<div class="sub">'+esc(e.note)+'</div>':""),moneyCell(e.amount_cents,e.currency||c),numeric(e.minutes,esc(e.minutes??"—")),e.scope==="acquisition"?"":btn("Edit","edit-expense",e.id)+btn("Delete","delete-expense",e.id)]));
   function restorationPhotoGroups(photos,tasks){
     const groups = new Map([["", {label:"General", photos:[]}]]);
     for(const task of tasks)groups.set(String(task.id),{label:task.defect||"Repair task",photos:[]});
@@ -225,11 +242,12 @@ globalThis.ResellerTools = (() => {
     const t=open("Stock details"),data=await api(prefix+"/items/"+encodeURIComponent(id)),i=data.item,r=data.restoration||{},c=i.currency;
     if(t!==token||!dialog.open)return;
     document.getElementById("reseller-dialog-title").textContent=i.title;
-    const restoration=i.category==="bag"?form("restoration",grid(select("Stage","stage",stageOptions,r.stage||"inspect")+select("Authentication","authenticity",authentication,r.authenticity||"unknown")+cashInput("Target selling price","target_price_cents",r.target_price_cents??i.attributes?.default_price_cents)+cashInput("Planned repair budget","planned_cost_cents",r.planned_cost_cents))
-      +area("Inspection / defects","inspection",r.inspection)+area("Authentication evidence","authentication_notes",r.authentication_notes)
-      +disclosure("Repair checklist",'<div id="repair-tasks">'+(r.tasks||[]).map(taskRow).join("")+'</div>'+actions(btn("Add repair","add-task")),true)+actions(submit("Save restoration"))):"";
+    const restoration=i.category==="bag"?form("restoration",disclosure("Inspection & authentication",grid(select("Stage","stage",stageOptions,r.stage||"inspect")+select("Authentication","authenticity",authentication,r.authenticity||"unknown"))
+      +area("Inspection / defects","inspection",r.inspection)+area("Authentication evidence","authentication_notes",r.authentication_notes),true)
+      +disclosure("Repair checklist",'<div id="repair-tasks">'+(r.tasks||[]).map(taskRow).join("")+'</div>'+actions(btn("Add repair","add-task")),Boolean((r.tasks||[]).length))
+      +disclosure("Target price & repair budget",grid(cashInput("Target selling price","target_price_cents",r.target_price_cents??i.attributes?.default_price_cents)+cashInput("Planned repair budget","planned_cost_cents",r.planned_cost_cents)))+actions(submit("Save restoration"))):"";
     const photos=i.category==="bag"?disclosure("Defect photos ("+data.photos.length+")",restorationPhotoGroups(data.photos,r.tasks||[])+form("photo",label("Add defect photo",'<input type="file" name="photo" accept="image/*" required>')+grid(select("Phase","phase",[["before","Before"],["during","During"],["after","After"]],"before")+field("Caption","label","", "text",'maxlength="200"')+select("Repair task","task_id",[["","General"],...(r.tasks||[]).filter(t=>t.id).map(t=>[t.id,t.defect])],""))+actions(submit("Upload photo"))),Boolean(data.photos.length)):"";
-    show(t,'<p class="muted">'+esc(i.sku+" · "+i.category+" · Qty "+i.quantity)+'</p>'+summary([["Acquisition / unit",showMoney(i.cost_cents,c)],["Additional cost / unit",showMoney(data.extra_unit_cents,c)],["Working minutes / unit",data.minutes_per_unit??"—"]])+restoration+photos+title("Expenses and time")+actions(btn("Record expense","expense-item",id,true))+expenseTable(data.expenses,c),{kind:"item",id,data});
+    show(t,'<p class="muted">'+esc(i.sku+" · "+i.category+" · Qty "+i.quantity)+'</p>'+summary([["Acquisition / unit",showMoney(i.cost_cents,c)],["Additional cost / unit",showMoney(data.extra_unit_cents,c)],["Working minutes / unit",data.minutes_per_unit??"—"]])+restoration+photos+disclosure("Expenses and time ("+data.expenses.length+")",actions(btn("Record expense","expense-item",id,true))+expenseTable(data.expenses,c),i.category!=="bag"),{kind:"item",id,data});
   }
   async function saleTools(id){
     const t=open("Order costs"),data=await api(prefix+"/sales/"+encodeURIComponent(id)),s=data.sale;
@@ -311,19 +329,19 @@ globalThis.ResellerTools = (() => {
   }
   function renderFinance(group="category"){
     const d=financeData;if(!d)return;const host=document.getElementById("finance-report");
-    host.innerHTML=d.totals.map(t=>'<div class="card reseller-finance-card">'+title(t.currency)+summary([["Completed orders",t.orders],["Reviewed / actual",t.complete+" / "+t.orders],["Revenue",showMoney(t.revenue_cents,t.currency)],["Net profit (reviewed)",showMoney(t.profit_cents,t.currency)],["After overhead",showMoney(t.net_after_overhead_cents,t.currency)],["Profit / item",showMoney(t.profit_per_item_cents,t.currency)],["Profit / hour",showMoney(t.profit_per_hour_cents,t.currency)],["Median days to sell",t.median_days_to_sale??"—"]])+'</div>').join("")
-      +'<div class="card reseller-finance-card">'+title("Capital in unsold stock")+table(["Currency","Recorded investment","Estimated investment","Items without cost"],d.capital.map(r=>[esc(r.currency),esc(showMoney(r.known_cents,r.currency)),esc(showMoney(r.estimated_cents,r.currency)),esc(r.unknown_items)]))+'</div>'
+    host.innerHTML=d.totals.map(t=>'<div class="card reseller-finance-card">'+title(t.currency)+'<div class="finance-primary">'+summary([["Revenue",showMoney(t.revenue_cents,t.currency)],["Net profit (reviewed)",showMoney(t.profit_cents,t.currency)],["After overhead",showMoney(t.net_after_overhead_cents,t.currency)],["Orders needing cost review",Math.max(0,t.orders-t.complete)]])+'</div>'+disclosure("Order coverage & productivity",summary([["Completed orders",t.orders],["Reviewed / actual",t.complete+" / "+t.orders],["Profit / item",showMoney(t.profit_per_item_cents,t.currency)],["Profit / hour",showMoney(t.profit_per_hour_cents,t.currency)],["Median days to sell",t.median_days_to_sale??"—"]]))+'</div>').join("")
+      +'<div class="card reseller-finance-card">'+title("Capital in unsold stock")+table(["Currency","Recorded investment","Estimated investment","Items without cost"],d.capital.map(r=>[esc(r.currency),moneyCell(r.known_cents,r.currency),moneyCell(r.estimated_cents,r.currency),numeric(r.unknown_items,esc(r.unknown_items))]))+'</div>'
       +'<div class="card reseller-finance-card">'+title("Profit breakdown")+select("Group by","finance_group",[["category","Category"],["brand","Brand"],["author","Author"],["publisher","Publisher"],["marketplace","Marketplace"]],group).replace('<select name="finance_group"','<select id="finance-group" name="finance_group"')+'<div id="finance-group-report"></div></div>'
-      +'<div class="card reseller-finance-card">'+title("Cash movements & sourcing budgets")+table(["Month","Currency","In","Out","Net","Purchases","Budget"],d.months.map(r=>[esc(r.month),esc(r.currency),esc(showMoney(r.in_cents,r.currency)),esc(showMoney(r.out_cents,r.currency)),esc(showMoney(r.net_cents,r.currency)),esc(showMoney(r.sourcing_cents,r.currency)),esc(showMoney(r.budget_cents,r.currency))]))+'<p class="muted">Recorded order amounts and expense dates; payout timing may differ. '+esc(d.unknown_date_orders)+' closed orders lack an order date.</p></div>'
-      +disclosure("Order-level profit and cost review",table(["Order","Date","Revenue","Acquisition","Other costs","Recorded margin","Actual profit",""],d.sales.map(r=>[esc(r.title),esc(r.date),esc(showMoney(r.revenue_cents,r.currency)),esc(showMoney(r.acquisition_cents,r.currency))+(r.estimated?'<div class="sub">Estimated</div>':""),esc(showMoney(r.additional_cents,r.currency)),esc(showMoney(r.known_margin_cents,r.currency)),esc(showMoney(r.profit_cents,r.currency)),btn("Review","sale",r.id)])))
+      +'<div class="card reseller-finance-card">'+title("Cash movements & sourcing budgets")+table(["Month","Currency","In","Out","Net","Purchases","Budget"],d.months.map(r=>[esc(r.month),esc(r.currency),moneyCell(r.in_cents,r.currency),moneyCell(r.out_cents,r.currency),moneyCell(r.net_cents,r.currency),moneyCell(r.sourcing_cents,r.currency),moneyCell(r.budget_cents,r.currency)]))+'<p class="muted">Recorded order amounts and expense dates; payout timing may differ. '+esc(d.unknown_date_orders)+' closed orders lack an order date.</p></div>'
+      +disclosure("Order-level profit and cost review",table(["Order","Date","Revenue","Acquisition","Other costs","Recorded margin","Actual profit",""],d.sales.map(r=>[esc(r.title),esc(r.date),moneyCell(r.revenue_cents,r.currency),moneyCell(r.acquisition_cents,r.currency,r.estimated?'<div class="sub">Estimated</div>':""),moneyCell(r.additional_cents,r.currency),moneyCell(r.known_margin_cents,r.currency),moneyCell(r.profit_cents,r.currency),btn("Review","sale",r.id)])))
       +((d.overlapping_acquisitions||[]).length?'<p class="muted">'+esc(d.overlapping_acquisitions.length)+' matched acquisition records were counted once in cash movements.</p>':"")
-      +((d.unresolved_acquisitions||[]).length?'<p class="error">'+esc(d.unresolved_acquisitions.length)+' acquisition records need reconciliation. Cash totals may include duplicate payments.</p>':"")+disclosure("Recorded expenses",expenseTable(d.expenses,"EUR"))+disclosure("Cash movement detail",table(["Date","Type","Reference","Amount"],d.cash.map(r=>[esc(r.date),esc(r.kind),esc(r.title)+(r.date_source?'<div class="sub">'+esc(r.date_source)+'</div>':""),esc(showMoney(r.amount_cents,r.currency))])));
+      +((d.unresolved_acquisitions||[]).length?'<p class="error">'+esc(d.unresolved_acquisitions.length)+' acquisition records need reconciliation. Cash totals may include duplicate payments.</p>':"")+disclosure("Recorded expenses",expenseTable(d.expenses,"EUR"))+disclosure("Cash movement detail",table(["Date","Type","Reference","Amount"],d.cash.map(r=>[esc(r.date),esc(r.kind),esc(r.title)+(r.date_source?'<div class="sub">'+esc(r.date_source)+'</div>':""),moneyCell(r.amount_cents,r.currency)])));
     renderFinanceGroup(group);
     host.querySelector("#finance-group").onchange=e=>renderFinanceGroup(e.target.value);
   }
   function renderFinanceGroup(group){
     const rows=financeData?.groups[group]||[];
-    document.getElementById("finance-group-report").innerHTML=table(["Group","Currency","Orders","Cost reviewed","Profit","Per item","Per hour","Days to sell"],rows.map(r=>[esc(r.label),esc(r.currency),esc(r.orders),esc(r.complete+"/"+r.orders),esc(showMoney(r.profit_cents,r.currency)),esc(showMoney(r.profit_per_item_cents,r.currency)),esc(showMoney(r.profit_per_hour_cents,r.currency)),esc(r.median_days_to_sale??"—")]));
+    document.getElementById("finance-group-report").innerHTML=table(["Group","Currency","Orders","Cost reviewed","Profit","Per item","Per hour","Days to sell"],rows.map(r=>[esc(r.label),esc(r.currency),numeric(r.orders,esc(r.orders)),numeric(r.complete,esc(r.complete+"/"+r.orders)),moneyCell(r.profit_cents,r.currency),moneyCell(r.profit_per_item_cents,r.currency),moneyCell(r.profit_per_hour_cents,r.currency),numeric(r.median_days_to_sale,esc(r.median_days_to_sale??"—"))]));
   }
   function budgetForm(){
     const t=open("Sourcing budget");show(t,form("budget",grid(field("Month","month",todayDate().slice(0,7),"month","required")+field("Currency","currency","EUR","text",'maxlength="3" required')+cashInput("Monthly sourcing budget","amount_cents",null,true))+actions(submit("Save budget"))),{kind:"budget"});
