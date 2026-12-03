@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from sqlalchemy import delete, event, inspect, insert
-from sqlalchemy.orm import Session
+from app.db import WorkspaceSession
 
 from app.models import Sale, Workspace
 from app.reseller_models import ExpenseRecord, SaleFinancialReview
@@ -50,7 +50,7 @@ def payload_for(row):
             "revenue_cents": row.revenue_cents, "settlement_date": iso(row.settlement_date)}
 
 
-@event.listens_for(Session, "after_flush")
+@event.listens_for(WorkspaceSession, "after_flush")
 def capture_learning_observations(session, _flush_context):
     """Atomically append changes; rollback also rolls back learning evidence.
 
