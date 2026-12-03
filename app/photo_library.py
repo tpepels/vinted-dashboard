@@ -14,6 +14,7 @@ import shutil
 import subprocess
 from datetime import datetime
 from PIL import Image, ImageOps
+from app import photo_embeddings
 
 MAX_UPLOAD = 8 * 1024 * 1024
 MAX_PIXELS = 30_000_000
@@ -76,8 +77,8 @@ def appearance_embedding(image):
     return [round(v / norm, 7) for v in vector] if norm else vector
 
 
-def similarity(left, right):
-    if not isinstance(left, list) or not isinstance(right, list) or len(left) != 104 or len(right) != 104:
+def similarity(left, right, dimensions=104):
+    if not isinstance(left, list) or not isinstance(right, list) or len(left) != dimensions or len(right) != dimensions:
         return None
     if not all(type(v) in (int, float) and math.isfinite(v) for v in left + right):
         return None
@@ -99,6 +100,7 @@ def analyze(blob, captured_at=None):
         return {"sha256": digest(blob), "width": image.width, "height": image.height,
                 "capture_time_local": captured_at, "embedding_version": EMBEDDING_VERSION,
                 "embedding": appearance_embedding(image),
+                "semantic": photo_embeddings.embedding(image),
                 "quality": {"dark_fraction": round(dark,3), "bright_fraction": round(bright,3),
                             "edge_strength": round(sum(edges)/len(edges),2)}}
 
@@ -160,14 +162,15 @@ def read_text(blob):
     return {"status":"complete","text":text,"isbn":codes}
 
 
-def suggest_category(ocr, matches):
+def suggest_category(ocr, matches, method=EMBEDDING_VERSION):
     if ocr.get("isbn"):
         return {"category":"book","evidence":"Valid ISBN checksum in photo","method":"isbn","isbn":ocr["isbn"]}
     # Similarity alone is weak evidence. Require agreement across distinct
     # already user-classified items and never label the source automatically.
-    strong = [m for m in matches if m["score"] >= .985 and m["confirmed"]]
+    threshold = .94 if method.startswith("resnet18-imagenet-v1:") else .985
+    strong = [m for m in matches if m["score"] >= threshold and m["confirmed"]]
     if len(strong) >= 2 and len({m["category"] for m in strong}) == 1 and strong[0]["category"] != "general":
-        return {"category":strong[0]["category"],"evidence":"Visually similar photos from two or more confirmed stock items","method":"appearance"}
+        return {"category":strong[0]["category"],"evidence":"Visually similar photos from two or more confirmed stock items","method":method}
     return None
 
 
