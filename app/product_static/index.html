@@ -838,6 +838,17 @@
           <details class="analytics-report-details">
             <summary>Recently sold listings and time online</summary><div id="vinted-sold-stock" class="table-wrap"></div>
           </details>
+          <details id="learning-data-panel" class="analytics-report-details">
+            <summary>Learning data &amp; model validation</summary>
+            <div class="toolbar standard-toolbar">
+              <label>History <select id="learning-days"><option value="90">90 days</option><option value="180">180 days</option><option value="365" selected>365 days</option><option value="730">730 days</option></select></label>
+              <label>Outcome horizon <select id="learning-horizon"><option value="7">7 days</option><option value="30" selected>30 days</option><option value="90">90 days</option></select></label>
+              <button id="learning-refresh" class="btn" type="button">Evaluate</button>
+              <a id="learning-export" class="btn" aria-disabled="true">Export dataset (JSON)</a>
+            </div>
+            <p class="muted">Uses local listing observations. A sold status is evidence of an observed marketplace state, not a confirmed completed payment. No additional marketplace requests.</p>
+            <div id="learning-report" role="status">Open to measure training-data coverage.</div>
+          </details>
         </div>
       </section>
 
