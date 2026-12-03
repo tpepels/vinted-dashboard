@@ -108,6 +108,11 @@ def _store_stock_audit(payload: dict, workspace_id: uuid.UUID | None) -> dict:
     return run(resolved_workspace, job_id)
 
 
+def _photo_reindex(payload: dict, workspace_id: uuid.UUID | None) -> dict:
+    from app.photo_index import rebuild
+    return rebuild(_require_workspace("photo_reindex",workspace_id),bool(payload.get("ocr")))
+
+
 def _noop(_payload: dict, _workspace_id: uuid.UUID | None) -> None:
     return
 
@@ -123,6 +128,7 @@ _JOB_HANDLERS = {
     "depop_sync": _sync_depop,
     "cross_channel_close": _cross_channel_close,
     "store_stock_audit": _store_stock_audit,
+    "photo_reindex": _photo_reindex,
     "noop": _noop,
 }
 
