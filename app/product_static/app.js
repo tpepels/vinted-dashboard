@@ -668,7 +668,7 @@ function activateMobileCardTable(table) {
   if (!scope || !table.tHead?.rows?.length || !table.tBodies?.[0]) return;
   const headerRow = table.tHead.rows[0];
   const headers = Array.from(headerRow.cells);
-  if (!headers.length || headers.some(cell => cell.colSpan !== 1) || table.querySelector('tbody input:not([type="checkbox"]), tbody select, tbody textarea')) return;
+  if (!headers.length || headers.some(cell => cell.colSpan !== 1) || (table.dataset?.responsiveTable === "cards" && table.querySelector('tbody input:not([type="checkbox"]), tbody select, tbody textarea'))) return;
   mobileCardSeen.add(table);
   const labels = headers.map(cell => cell.textContent.replace(/\s+/g, " ").trim());
   const kind = scope.id === "inventory-table" ? "inventory"
