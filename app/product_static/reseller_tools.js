@@ -242,6 +242,82 @@ globalThis.ResellerTools = (() => {
       ["before","during","after"].map(phase=>'<div class="repair-photo-phase"><h5>'+esc(phase[0].toUpperCase()+phase.slice(1))+'</h5><div class="reseller-photo-grid">'+
       (g.photos.filter(p=>p.phase===phase).map(renderPhoto).join("")||'<p class="muted">No photos</p>')+'</div></div>').join("")+'</div></section>').join("");
   }
+  function listingPhotoLibrary(photos,itemId){
+    const base=prefix+"/items/"+encodeURIComponent(itemId)+"/listing-photos";
+    const cards=photos.map((p,index)=>'<figure class="listing-photo-card"><a href="'+attr(p.url)+'" target="_blank" rel="noreferrer"><img loading="lazy" decoding="async" src="'+attr(p.url)+'" alt="'+attr(p.label||"Listing photo")+'"></a>'+
+      '<figcaption><strong>'+esc(index===0?"Cover photo":"Photo "+(index+1))+'</strong><span class="muted">'+esc(p.label||"")+' · '+esc((p.width||"—")+" × "+(p.height||"—"))+'</span>'+
+      '<div class="photo-card-actions">'+(index?btn("Earlier","library-earlier",p.id):"")+(index+1<photos.length?btn("Later","library-later",p.id):"")+
+      btn("Analyse","library-analyze",p.id)+btn("Delete","library-delete",p.id)+'</div>'+
+      (p.ocr?'<span class="muted">OCR: '+esc(p.ocr.status)+(p.ocr.isbn?.length?" · ISBN "+esc(p.ocr.isbn.join(", ")):"")+'</span>':"")+'</figcaption></figure>').join("");
+    const editor=photos.length?disclosure("Edit photo",form("library-edit",grid(
+      select("Photo","photo_id",photos.map((p,index)=>[p.id,(index+1)+". "+(p.label||"Photo")]),photos[0].id)+
+      select("Rotation","rotation",[[0,"No rotation"],[90,"90° clockwise"],[180,"180°"],[270,"90° counterclockwise"]],0))+
+      checkbox("Crop after rotation (percent of image)","crop_enabled",false)+
+      grid(field("Left (%)","crop_x",0,"number",'min="0" max="99" step="1"')+field("Top (%)","crop_y",0,"number",'min="0" max="99" step="1"')+
+      field("Width (%)","crop_w",100,"number",'min="1" max="100" step="1"')+field("Height (%)","crop_h",100,"number",'min="1" max="100" step="1"'))+
+      actions(submit("Apply edit")+btn("Restore original","library-reset")))):"";
+    return disclosure("Listing photos ("+photos.length+")",
+      '<p class="muted">Upload photos for this stock item. The first is the cover in the exported ZIP. Images are stored locally; edits can be reset.</p>'+
+      '<div class="reseller-photo-grid listing-photo-library">'+cards+'</div>'+
+      (photos.length?'<div class="actions"><a class="btn" href="'+attr(base+".zip")+'">Download ordered photos (ZIP)</a></div>':"")+
+      editor+'<div id="listing-photo-analysis" role="status"></div>'+
+      form("library-upload",label("Add listing photos",'<input type="file" name="photos" accept="image/*" multiple required>')+
+      '<p class="muted">Up to 30 photos per item, 8 MB each. Identical images are skipped.</p>'+actions(submit("Upload photos"))),Boolean(photos.length));
+  }
+  function showPhotoAnalysis(photo,result){
+    const host=body.querySelector("#listing-photo-analysis");
+    if(!host)return;
+    const ocr=photo.ocr||{},suggestion=result.suggestion;
+    const quality=photo.quality||{};
+    host.innerHTML='<section class="photo-analysis-result"><h4>Photo analysis</h4><p class="muted">'+esc(photo.label||"Photo")+' · '+esc(result.method)+' · '+esc(result.indexed_photos)+' other photos indexed</p>'+
+      '<p>Dark pixels: '+esc(Math.round((quality.dark_fraction||0)*100))+'% · Bright pixels: '+esc(Math.round((quality.bright_fraction||0)*100))+'% · Edge strength: '+esc(quality.edge_strength??"—")+'</p>'+
+      '<p>OCR: '+esc(ocr.status||"not run")+(ocr.isbn?.length?' · ISBN '+esc(ocr.isbn.join(", ")):"")+'</p>'+
+      (ocr.text?'<details><summary>Recognised text</summary><pre class="photo-ocr-text">'+esc(ocr.text)+'</pre></details>':"")+
+      (suggestion?'<p><strong>Suggested category: '+esc(suggestion.category)+'</strong> · '+esc(suggestion.evidence)+'</p>'+btn("Apply suggested category","library-category",suggestion.category):'<p class="muted">No reliable category suggestion.</p>')+
+      (result.matches?.length?table(["Similar stock","Category","Appearance score"],result.matches.map(m=>[esc(m.title),esc(m.category),esc((m.score*100).toFixed(1))+"%"])):'<p class="muted">No other indexed stock photos.</p>')+
+      '<p class="muted">Appearance scores measure colour and texture resemblance, not proof of product identity.</p></section>';
+  }
+  async function libraryAction(action,id,ctx){
+    if(ctx?.kind!=="item")return;
+    const rows=ctx.data.listing_photos||[],base="/items/"+encodeURIComponent(ctx.id)+"/listing-photos";
+    const drafts=[...dirty],operation={};
+    pendingAction=operation;dialogBusy(true);
+    try{
+      if(action==="library-earlier"||action==="library-later"){
+        const ids=rows.map(p=>p.id),index=ids.indexOf(id),next=index+(action==="library-earlier"?-1:1);
+        if(index<0||next<0||next>=ids.length)return;
+        [ids[index],ids[next]]=[ids[next],ids[index]];
+        await post(base+"/order",{ids},"PUT");
+      }else if(action==="library-delete"){
+        if(!window.confirm("Delete this listing photo?"))return;
+        await del(id);
+        const editDraft=drafts.find(node=>node.dataset.resellerForm==="library-edit"&&node.elements.photo_id.value===id);
+        if(editDraft){drafts.splice(drafts.indexOf(editDraft),1);dirty.delete(editDraft);}
+      }else if(action==="library-reset"){
+        const node=body.querySelector('[data-reseller-form="library-edit"]');
+        const photo=rows.find(p=>p.id===node?.elements.photo_id.value);
+        if(!photo||!window.confirm("Restore the original prepared photo and discard edits?"))return;
+        await post(base+"/"+photo.id+"/edit",{reset:true,sha256:photo.sha256},"PUT");
+        const index=drafts.indexOf(node);if(index>=0)drafts.splice(index,1);
+        dirty.delete(node);
+      }else if(action==="library-analyze"){
+        const photo=await post(base+"/"+id+"/analyze",{});
+        const result=await api(prefix+base+"/"+id+"/similar");
+        if(pendingAction!==operation||context!==ctx)return;
+        const index=rows.findIndex(p=>p.id===photo.id);if(index>=0)rows[index]=photo;
+        await itemTools(ctx.id,{preserveDrafts:drafts});
+        if(pendingAction===operation)showPhotoAnalysis(photo,result);
+        return;
+      }else if(action==="library-category"){
+        if(!window.confirm("Change this stock item's category to "+id+"?"))return;
+        await api("/api/app/inventory/"+encodeURIComponent(ctx.id),{method:"PATCH",body:JSON.stringify({category:id})});
+      }else return;
+      if(pendingAction!==operation)return;
+      await itemTools(ctx.id,{preserveDrafts:drafts});
+      if(action==="library-category"&&state.view==="inventory")await inventory();
+    }catch(err){if(pendingAction===operation)setError(err);}
+    finally{if(pendingAction===operation){pendingAction=null;dialogBusy(false);}}
+  }
   async function itemTools(id,{preserveDrafts=null}={}){
     const t=preserveDrafts===null?open("Stock details"):token;
     const data=await api(prefix+"/items/"+encodeURIComponent(id)),i=data.item,r=data.restoration||{},c=i.currency;
@@ -252,7 +328,7 @@ globalThis.ResellerTools = (() => {
       +disclosure("Repair checklist",'<div id="repair-tasks">'+(r.tasks||[]).map(taskRow).join("")+'</div>'+actions(btn("Add repair","add-task")),Boolean((r.tasks||[]).length))
       +disclosure("Target price & repair budget",grid(cashInput("Target selling price","target_price_cents",r.target_price_cents??i.attributes?.default_price_cents)+cashInput("Planned repair budget","planned_cost_cents",r.planned_cost_cents)))+actions(submit("Save restoration"))):"";
     const photos=i.category==="bag"?disclosure("Defect photos ("+data.photos.length+")",restorationPhotoGroups(data.photos,r.tasks||[])+form("photo",label("Add defect photo",'<input type="file" name="photo" accept="image/*" required>')+grid(select("Phase","phase",[["before","Before"],["during","During"],["after","After"]],"before")+field("Caption","label","", "text",'maxlength="200"')+select("Repair task","task_id",[["","General"],...(r.tasks||[]).filter(t=>t.id).map(t=>[t.id,t.defect])],""))+actions(submit("Upload photo"))),Boolean(data.photos.length)):"";
-    show(t,'<p class="muted">'+esc(i.sku+" · "+i.category+" · Qty "+i.quantity)+'</p>'+summary([["Acquisition / unit",showMoney(i.cost_cents,c)],["Additional cost / unit",showMoney(data.extra_unit_cents,c)],["Working minutes / unit",data.minutes_per_unit??"—"]])+restoration+photos+disclosure("Expenses and time ("+data.expenses.length+")",actions(btn("Record expense","expense-item",id,true))+expenseTable(data.expenses,c),i.category!=="bag"),{kind:"item",id,data});
+    show(t,'<p class="muted">'+esc(i.sku+" · "+i.category+" · Qty "+i.quantity)+'</p>'+summary([["Acquisition / unit",showMoney(i.cost_cents,c)],["Additional cost / unit",showMoney(data.extra_unit_cents,c)],["Working minutes / unit",data.minutes_per_unit??"—"]])+listingPhotoLibrary(data.listing_photos||[],id)+restoration+photos+disclosure("Expenses and time ("+data.expenses.length+")",actions(btn("Record expense","expense-item",id,true))+expenseTable(data.expenses,c),i.category!=="bag"),{kind:"item",id,data});
     if (preserveDrafts!==null) {
       dirty.clear();
       for (const draft of preserveDrafts) {
@@ -265,6 +341,12 @@ globalThis.ResellerTools = (() => {
           field.replaceChildren(...Array.from(replacement.elements.task_id.options,o=>o.cloneNode(true)));
           if(Array.from(field.options).some(o=>o.value===selected))field.value=selected;
           else {field.value="";flash("The selected repair was removed. Choose a task for the pending photo.",true);}
+        }
+        if(draft.dataset.resellerForm==="library-edit"){
+          const field=draft.elements.photo_id, selected=field.value;
+          field.replaceChildren(...Array.from(replacement.elements.photo_id.options,o=>o.cloneNode(true)));
+          if(!Array.from(field.options).some(o=>o.value===selected))continue;
+          field.value=selected;
         }
         replacement.replaceWith(draft);
         const disclosure=draft.closest("details");
@@ -391,6 +473,7 @@ globalThis.ResellerTools = (() => {
     const a=button.dataset.resellerAction,id=button.dataset.id,ctx=context;
     e.preventDefault();
     if(pendingAction)return;
+    if(a.startsWith("library-")){await libraryAction(a,id,ctx);return;}
     const inPlace=["add-comparable","remove-comparable","add-task","remove-task"].includes(a);
     if(inPlace){const owner=button.closest("form");if(owner)dirty.add(owner);}
     else if(dialog.open&&dirty.size&&!window.confirm("Discard unsaved changes?"))return;
@@ -431,7 +514,7 @@ globalThis.ResellerTools = (() => {
   document.addEventListener("change",e=>{const node=e.target.closest("[data-reseller-form]");if(node&&!["bundle","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);});
   document.addEventListener("submit",async e=>{
     const node=e.target,kind=node.dataset.resellerForm;if(!kind)return;
-    e.preventDefault();if(pendingAction)return;const ctx=context;const otherDirty=[...dirty].filter(other=>other!==node);const preserveItemDrafts=ctx?.kind==="item"&&["restoration","photo"].includes(kind);if(otherDirty.length&&!preserveItemDrafts&&!window.confirm("Saving this form will reload the dialog. Discard the other unsaved changes?"))return;const v=new FormData(node),button=node.querySelector('button[type="submit"]');button.disabled=true;error.textContent="";
+    e.preventDefault();if(pendingAction)return;const ctx=context;const otherDirty=[...dirty].filter(other=>other!==node);const preserveItemDrafts=ctx?.kind==="item"&&["restoration","photo","library-upload","library-edit"].includes(kind);if(otherDirty.length&&!preserveItemDrafts&&!window.confirm("Saving this form will reload the dialog. Discard the other unsaved changes?"))return;const v=new FormData(node),button=node.querySelector('button[type="submit"]');button.disabled=true;error.textContent="";
     const action={};pendingAction=action;dialogBusy(true);
     try{
       if(kind==="source"){
@@ -454,6 +537,16 @@ globalThis.ResellerTools = (() => {
         await post("/items/"+ctx.id+"/restoration",{stage:get(v,"stage"),authenticity:get(v,"authenticity"),inspection:get(v,"inspection"),authentication_notes:get(v,"authentication_notes"),target_price_cents:cents(v,"target_price_cents",true),planned_cost_cents:cents(v,"planned_cost_cents",true),tasks:repairTasks(node)},"PUT");dirty.delete(node);await itemTools(ctx.id,{preserveDrafts:otherDirty});if(state.view==="inventory")await inventory();
       }else if(kind==="photo"){
         await api(prefix+"/items/"+ctx.id+"/photos",{method:"POST",body:v});dirty.delete(node);node.reset();await itemTools(ctx.id,{preserveDrafts:otherDirty});
+      }else if(kind==="library-upload"){
+        const result=await api(prefix+"/items/"+ctx.id+"/listing-photos",{method:"POST",body:v});
+        dirty.delete(node);node.reset();await itemTools(ctx.id,{preserveDrafts:otherDirty});
+        flash(result.added+" photos added · "+result.duplicates+" duplicates skipped");
+      }else if(kind==="library-edit"){
+        const photo=(ctx.data.listing_photos||[]).find(p=>p.id===get(v,"photo_id"));
+        if(!photo)throw Error("Select a photo");
+        const crop=checked(v,"crop_enabled")?["crop_x","crop_y","crop_w","crop_h"].map(key=>Number(v.get(key))):null;
+        await post("/items/"+ctx.id+"/listing-photos/"+photo.id+"/edit",{rotation:Number(v.get("rotation")),crop,sha256:photo.sha256},"PUT");
+        dirty.delete(node);await itemTools(ctx.id,{preserveDrafts:otherDirty});
       }else if(kind==="expense"){
         const scope=get(v,"scope"),payload={scope,subject_id:scope==="overhead"?null:get(v,"subject_id")||null,category:scope==="acquisition"?"acquisition":get(v,"category"),amount_cents:cents(v,"amount_cents"),currency:currency(v),date:get(v,"date"),units:scope==="item"?Number(v.get("units")||1):1,minutes:Number(v.get("minutes")||0),note:get(v,"note")};
         await post("/expenses"+(ctx.entry?"/"+ctx.entry.id:""),payload,ctx.entry?"PUT":"POST");await returnParent(ctx.parent);
