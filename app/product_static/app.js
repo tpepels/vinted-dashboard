@@ -1085,6 +1085,8 @@ function activateWorkspaceTab(group, tab, {load: shouldLoad=true, history=true}=
   if(group==="sales"&&tab==="costs"){group="finance";tab="costs";}
   if(group==="analytics"&&tab==="finance"){group="finance";tab="overview";}
   if(group==="listings"&&tab==="favourites"){group="sourcing";tab="favourites";}
+  if(group==="inventory"&&tab==="match"){tab="checks";$("#reconcile-disclosure").open=true;}
+  if(group==="listings"&&tab==="insights"){tab="browse";$("#listings-insights-panel").open=true;}
   const bar = $('[data-workspace-tabs="' + group + '"]');
   if (!bar) return false;
   const selected = bar.querySelector('[data-workspace-tab="' + tab + '"]');
@@ -1270,6 +1272,8 @@ async function selectView(view, {historyMode = "push", tab = null} = {}) {
   const alias=legacyWorkspaceRoutes[tab?view+"/"+tab:view];
   if(alias){[view,tab]=alias;}
   else if(view.includes("/")){[view,tab]=view.split("/");}
+  if(view==="inventory"&&tab==="match"){tab="checks";$("#reconcile-disclosure").open=true;}
+  if(view==="listings"&&tab==="insights"){tab="browse";$("#listings-insights-panel").open=true;}
   if (!commonPageViews.has(view) && !connectorPageViews.has(view)) view = "today";
   const channel = currentConnectorPage(view);
   if (state.connectorChannel && state.connectorChannel !== channel) {
@@ -1325,8 +1329,9 @@ async function load(view) {
   try {
     if (view === "today") await today();
     else if (view === "inventory") {
-      if(workspaceTabState.inventory==="match")await reconcile();
-      else if(workspaceTabState.inventory==="prep")await loadSellerWorkflows();
+      if(workspaceTabState.inventory==="checks"){
+        if($("#reconcile-disclosure").open) await loadReconciliationPanel();
+      } else if(workspaceTabState.inventory==="prep")await loadSellerWorkflows();
       else await inventory();
     } else if (view === "sourcing") {
       if(workspaceTabState.sourcing==="favourites")await loadFavouriteFeed();
@@ -2226,9 +2231,10 @@ $("#close-item-marketplaces").onclick = () => {
 function inventoryCrossListAction(item) {
   if (!item?.id) return "";
   return '<button class="btn item-marketplaces" data-item-id="' + esc(item.id)
-    + '" type="button">Marketplaces</button>'
-    + '<button class="btn cross-list" data-item-id="' + esc(item.id)
-    + '" type="button">Publish</button>';
+    + '" type="button">Listings</button>'
+    + '<details class="row-action-menu" data-native-summary><summary>More actions</summary><div class="row-action-menu-items">'
+    + '<button class="btn cross-list" data-item-id="' + esc(item.id) + '" type="button">Publish</button>'
+    + '<button class="btn" type="button" data-reseller-action="item" data-id="'+esc(item.id)+'">'+(item.category==="bag"?"Restoration":"Costs")+'</button></div></details>';
 }
 
 function listingCrossListAction(row) {
@@ -2830,10 +2836,7 @@ async function inventory() {
         ).join(" ") || "—")
         + "</td><td>" + esc(item.status) + '</td><td class="row-actions">'
         + '<button class="btn edit-item" data-id="' + esc(item.id) + '">Edit</button>'
-        + '<button class="btn item-marketplaces" data-item-id="' + esc(item.id) + '" type="button">Listings</button>'
-        + '<details class="row-action-menu" data-native-summary><summary>More actions</summary><div class="row-action-menu-items">'
-        + '<button class="btn cross-list" data-item-id="' + esc(item.id) + '" type="button">Publish</button>'
-        + '<button class="btn" type="button" data-reseller-action="item" data-id="'+esc(item.id)+'">'+(item.category==="bag"?"Restoration":"Costs")+'</button></div></details></td></tr>'
+        + inventoryCrossListAction(item) + '</td></tr>'
       ).join("")
       + "</tbody></table>"
     : '<div class="empty">No inventory yet. Add an item or import a file.</div>';
@@ -4280,6 +4283,19 @@ function renderReconciliation(data, crossData) {
   bindCrossChannelButtons(reconcile);
 }
 
+let reconciliationPanelFlight = null;
+function loadReconciliationPanel() {
+  if (reconciliationPanelFlight) return reconciliationPanelFlight;
+  const flight = reconcile().finally(() => {
+    if (reconciliationPanelFlight === flight) reconciliationPanelFlight = null;
+  });
+  reconciliationPanelFlight = flight;
+  return flight;
+}
+$("#reconcile-disclosure").addEventListener("toggle", () => {
+  if ($("#reconcile-disclosure").open && state.view==="inventory" && workspaceTabState.inventory==="checks")
+    loadReconciliationPanel().catch(error=>flash(error.message,true));
+});
 async function reconcile() {
   const [data, inventoryData, listingData, crossData] = await Promise.all([
     api("/api/app/reconciliation"),
@@ -5129,8 +5145,8 @@ $("#listing-stat-oldest").onclick = () => {
 
 
 ["#listing-stat-youngest", "#listing-stat-oldest", "#listing-stat-duplicates"].forEach(selector => {
-  // Insights can change filters, but the resulting listings are in Browse.
-  $(selector).addEventListener("click", () => activateWorkspaceTab("listings", "browse"));
+  // Close the statistics disclosure once the selected filter is applied.
+  $(selector).addEventListener("click", () => { $("#listings-insights-panel").open = false; });
 });
 
 $("#listings-refresh").onclick = async () => {
@@ -7411,7 +7427,7 @@ function renderSellerWorkflows() {
   const expandedIds = new Set(Array.from(ships.querySelectorAll("details[open] [data-workflow-kind=shipping]"), form=>form.dataset.id));
   ships.innerHTML=rows.length?rows.map(r=>{
     const stage=r.remote_sent?"dispatched":r.stage;
-    return '<article class="shipping-row"><div class="shipping-row-summary">'+(!r.closed&&!r.remote_sent&&stage!=="dispatched"?'<input type="checkbox" class="shipping-select" value="'+esc(r.id)+'" aria-label="Select '+esc(r.title)+'"'+(selectedIds.has(r.id)?' checked':'')+'>':'<span class="shipping-select-placeholder" aria-hidden="true"></span>')+'<div class="shipping-title"><strong>'+esc(r.title)+'</strong><span class="sub">'+esc([r.channel,r.order_id,r.sku,r.quantity!=null?"Qty "+r.quantity+(["manual","marketplace"].includes(r.quantity_source)?"":" (estimated)"):"Quantity unknown"].filter(Boolean).join(" · "))+'</span></div><span>'+esc(r.location||"—")+'</span><span>'+esc(r.deadline||"No deadline")+'</span><span class="pill">'+esc(r.closed?"Closed":stage==="packed"?"Packed":stage==="dispatched"?"Dispatched":"Pending")+'</span>'+(!r.closed&&stage!=="dispatched"?'<button type="button" class="btn primary" data-quick-workflow="shipping" data-id="'+esc(r.id)+'" data-stage="'+(stage==="packed"?"dispatched":"packed")+'">'+(stage==="packed"?"Dispatch":r.ready?"Pack":"Verify & pack")+'</button>':"")+'</div><details'+(expandedIds.has(r.id)?' open':'')+'><summary>Order details</summary><form class="workflow-card" data-workflow-kind="shipping" data-id="'+esc(r.id)+'"><p><strong>Marketplace:</strong> '+esc(r.lifecycle_status||r.status||"Unknown")+'</p>'
+    return '<article class="shipping-row"><div class="shipping-row-summary">'+(!r.closed&&!r.remote_sent&&stage!=="dispatched"?'<input type="checkbox" class="shipping-select" value="'+esc(r.id)+'" aria-label="Select '+esc(r.title)+'"'+(selectedIds.has(r.id)?' checked':'')+'>':'<span class="shipping-select-placeholder" aria-hidden="true"></span>')+'<div class="shipping-title"><strong>'+esc(r.title)+'</strong><span class="sub">'+esc([r.channel,r.order_id,r.sku,r.quantity!=null?"Qty "+r.quantity+(["manual","marketplace"].includes(r.quantity_source)?"":" (estimated)"):"Quantity unknown"].filter(Boolean).join(" · "))+'</span></div><span class="shipping-location"><small>Location</small>'+esc(r.location||"Unknown")+'</span><span class="shipping-deadline"><small>Ship by</small>'+esc(r.deadline||"Not set")+'</span><span class="pill">'+esc(r.closed?"Closed":stage==="packed"?"Packed":stage==="dispatched"?"Dispatched":"Pending")+'</span>'+(!r.closed&&stage!=="dispatched"?'<button type="button" class="btn primary" data-quick-workflow="shipping" data-id="'+esc(r.id)+'" data-stage="'+(stage==="packed"?"dispatched":"packed")+'">'+(stage==="packed"?"Dispatch":r.ready?"Pack":"Verify & pack")+'</button>':"")+'</div><details'+(expandedIds.has(r.id)?' open':'')+'><summary>Order details</summary><form class="workflow-card" data-workflow-kind="shipping" data-id="'+esc(r.id)+'"><p><strong>Marketplace:</strong> '+esc(r.lifecycle_status||r.status||"Unknown")+'</p>'
       +shippingContents(r)+(!r.ready&&!r.remote_sent&&stage==="pending"?'<p class="muted">Verify payment and shipping requirements before packing.</p>':'')
       +'<div class="form-grid"><label>Local stage<select name="stage">'+opt("pending","Pending",stage)+opt("packed","Packed",stage)+opt("dispatched","Dispatched",stage)+'</select></label><label>Ship by<input name="deadline" type="date" value="'+esc(r.deadline||"")+'"></label><label>Carrier<input name="carrier" maxlength="100" value="'+esc(r.carrier||"")+'"></label><label>Tracking<input name="tracking" maxlength="200" value="'+esc(r.tracking||"")+'"></label></div><label>Notes<input name="note" maxlength="1000" value="'+esc(r.note||"")+'"></label><div class="actions"><button type="submit" class="btn primary">Save shipping record</button><button class="btn" type="button" data-reseller-action="sale" data-id="'+esc(r.id)+'">Order costs</button></div></form></details></article>';
   }).join(""):'<p class="muted">No matching orders.</p>';
