@@ -153,83 +153,6 @@
           <div class="actions"><button id="inventory-average-cost-preview-btn" class="btn" type="button">Preview changes</button><button id="inventory-average-cost-apply" class="btn primary" type="submit" disabled>Apply average cost</button></div>
         </form>
         <div id="inventory-table" class="card table-wrap"></div>
-        </div>
-        <div id="inventory-checks-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="inventory:checks">
-        <details id="reconcile-disclosure" class="dashboard-task-disclosure"><summary>Match stock and orders</summary>
-      <section id="reconcile" aria-label="Stock matching">
-        <p class="dashboard-page-intro">Match listings and orders to physical stock.</p>
-        <div class="dashboard-tabbar" role="tablist" aria-label="Stock reconciliation tasks" data-workspace-tabs="reconcile">
-          <button class="dashboard-tab active" type="button" role="tab" aria-selected="true" aria-controls="reconcile-suggestions-panel" data-workspace-tab="suggestions">Possible matches</button>
-          <button class="dashboard-tab" type="button" role="tab" aria-selected="false" aria-controls="reconcile-manual-panel" data-workspace-tab="manual">Match a listing</button>
-          <button class="dashboard-tab" type="button" role="tab" aria-selected="false" aria-controls="reconcile-sales-panel" data-workspace-tab="sales">Match a sale</button>
-          <button class="dashboard-tab" type="button" role="tab" aria-selected="false" aria-controls="reconcile-history-panel" data-workspace-tab="history">Past changes</button>
-        </div>
-        <div id="reconcile-suggestions-panel" class="dashboard-tab-panel" role="tabpanel" data-workspace-panel="reconcile:suggestions">
-        <div class="card form">
-          <div class="card-head inline-head">
-            <div><p class="eyebrow">PHYSICAL STOCK</p><h2>Check possible stock matches</h2></div>
-            <span id="reconcile-summary" class="muted"></span>
-          </div>
-          <p class="muted">Two copies can share a title or ISBN. Check each suggestion before merging stock.</p>
-          <div class="actions reconcile-actions">
-            <button id="reconcile-refresh" class="btn" type="button">Refresh matches</button>
-            <button id="reconcile-select-high" class="btn" type="button">Select likely matches</button>
-            <button id="reconcile-apply" class="btn primary" type="button">Merge selected stock</button>
-          </div>
-        </div>
-        <div id="reconcile-suggestions" class="card table-wrap"></div>
-        </div>
-        <div id="reconcile-manual-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="reconcile:manual">
-        <div class="card form">
-          <div class="card-head inline-head"><div><p class="eyebrow">MANUAL</p><h2>Match a listing to stock</h2></div></div>
-          <p class="muted">Choose a listing and the stock item it belongs to. Confirm before combining separate stock records.</p>
-          <div class="form-grid">
-            <label>Marketplace listing<select id="reconcile-listing"></select></label>
-            <label>Master inventory item<select id="reconcile-item"></select></label>
-          </div>
-          <div class="actions"><button id="reconcile-manual" class="btn primary" type="button">Link to master item</button></div>
-        </div>
-        </div>
-        <div id="reconcile-sales-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="reconcile:sales">
-        <div class="card form">
-          <div class="card-head inline-head"><div><p class="eyebrow">SOLD STOCK</p><h2>Match sales to stock</h2></div><span id="unlinked-sale-count" class="muted"></span></div>
-          <p class="muted">Exact marketplace-item matches and unique exact-title matches are linked automatically. Only duplicate-title ambiguity requires a choice here. Historical sales with no retained stock record are counted for reference but need no action.</p>
-          <div class="form-grid">
-            <label>Sold order<select id="reconcile-sale"></select></label>
-            <label>Master inventory item<select id="reconcile-sale-item"></select></label>
-          </div>
-          <div class="actions"><button id="reconcile-sale-link" class="btn primary" type="button">Link sale and reconcile channels</button></div>
-        </div>
-        </div>
-        <div id="reconcile-history-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="reconcile:history">
-        <div class="card table-wrap">
-          <div class="card-head"><h2>Cross-channel action log</h2></div>
-          <div id="cross-channel-log"></div>
-        </div>
-        </div>
-      </section>
-        </details>
-        <details class="dashboard-task-disclosure" id="inventory-relationship-tools">
-          <summary>Check stock links and possible duplicates</summary>
-          <div class="inventory-relation-audit">
-          <button id="inventory-check-relations" class="btn" type="button">Check marketplace relationships</button>
-          <span class="muted">Review provisional stock, same-SKU candidates, and listings requiring reconciliation. Nothing is merged automatically.</span>
-          <div id="inventory-relation-report" class="hidden" role="status"></div>
-          </div>
-        </details>
-        <details class="dashboard-task-disclosure" id="reseller-duplicates"><summary>Repeated books, bags and photos</summary><div class="form"><div class="actions"><button type="button" class="btn" data-reseller-action="duplicates">Scan stock and shortlist</button><button type="button" class="btn" data-reseller-action="match-stock">Match stock</button></div><div id="reseller-duplicate-results" class="table-wrap"></div></div></details>
-        <details id="store-stock-audit-panel" class="card store-stock-audit">
-          <summary><strong>Store stock check</strong><span class="muted">WooCommerce, Shopify and Wix · read-only</span></summary>
-          <div class="store-stock-audit-body">
-            <p class="muted">Compare confirmed physical stock with each linked store. This check cannot change a marketplace listing or your stock.</p>
-            <div class="actions">
-              <button id="store-stock-audit-start" class="btn primary" type="button">Check linked store stock</button>
-              <span id="store-stock-audit-progress" class="muted" role="status" aria-live="polite"></span>
-            </div>
-            <div id="store-stock-audit-results" role="region" aria-label="Store stock check results"></div>
-          </div>
-        </details>
-        </div>
         <div id="stock-intake-panel" class="card form stock-intake hidden">
           <div class="card-head inline-head">
             <div><p class="eyebrow">ADD STOCK</p><h2>How is this stock available?</h2></div>
@@ -485,6 +408,84 @@
           <label>Notes<textarea name="notes" rows="3"></textarea></label>
           <div class="actions"><button id="save-item" class="btn primary">Save</button><button class="btn" type="button" id="cancel-item">Cancel</button></div>
         </form>
+        </div>
+        <div id="inventory-checks-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="inventory:checks">
+        <details id="reconcile-disclosure" class="dashboard-task-disclosure"><summary>Match stock and orders</summary>
+      <section id="reconcile" aria-label="Stock matching">
+        <p class="dashboard-page-intro">Match listings and orders to physical stock.</p>
+        <div class="dashboard-tabbar" role="tablist" aria-label="Stock reconciliation tasks" data-workspace-tabs="reconcile">
+          <button class="dashboard-tab active" type="button" role="tab" aria-selected="true" aria-controls="reconcile-suggestions-panel" data-workspace-tab="suggestions">Possible matches</button>
+          <button class="dashboard-tab" type="button" role="tab" aria-selected="false" aria-controls="reconcile-manual-panel" data-workspace-tab="manual">Match a listing</button>
+          <button class="dashboard-tab" type="button" role="tab" aria-selected="false" aria-controls="reconcile-sales-panel" data-workspace-tab="sales">Match a sale</button>
+          <button class="dashboard-tab" type="button" role="tab" aria-selected="false" aria-controls="reconcile-history-panel" data-workspace-tab="history">Past changes</button>
+        </div>
+        <div id="reconcile-suggestions-panel" class="dashboard-tab-panel" role="tabpanel" data-workspace-panel="reconcile:suggestions">
+        <div class="card form">
+          <div class="card-head inline-head">
+            <div><p class="eyebrow">PHYSICAL STOCK</p><h2>Check possible stock matches</h2></div>
+            <span id="reconcile-summary" class="muted"></span>
+          </div>
+          <p class="muted">Two copies can share a title or ISBN. Check each suggestion before merging stock.</p>
+          <div class="actions reconcile-actions">
+            <button id="reconcile-refresh" class="btn" type="button">Refresh matches</button>
+            <button id="reconcile-select-high" class="btn" type="button">Select likely matches</button>
+            <button id="reconcile-apply" class="btn primary" type="button">Merge selected stock</button>
+          </div>
+        </div>
+        <div id="reconcile-suggestions" class="card table-wrap"></div>
+        </div>
+        <div id="reconcile-manual-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="reconcile:manual">
+        <div class="card form">
+          <div class="card-head inline-head"><div><p class="eyebrow">MANUAL</p><h2>Match a listing to stock</h2></div></div>
+          <p class="muted">Choose a listing and the stock item it belongs to. Confirm before combining separate stock records.</p>
+          <div class="form-grid">
+            <label>Marketplace listing<select id="reconcile-listing"></select></label>
+            <label>Master inventory item<select id="reconcile-item"></select></label>
+          </div>
+          <div class="actions"><button id="reconcile-manual" class="btn primary" type="button">Link to master item</button></div>
+        </div>
+        </div>
+        <div id="reconcile-sales-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="reconcile:sales">
+        <div class="card form">
+          <div class="card-head inline-head"><div><p class="eyebrow">SOLD STOCK</p><h2>Match sales to stock</h2></div><span id="unlinked-sale-count" class="muted"></span></div>
+          <p class="muted">Exact marketplace-item matches and unique exact-title matches are linked automatically. Only duplicate-title ambiguity requires a choice here. Historical sales with no retained stock record are counted for reference but need no action.</p>
+          <div class="form-grid">
+            <label>Sold order<select id="reconcile-sale"></select></label>
+            <label>Master inventory item<select id="reconcile-sale-item"></select></label>
+          </div>
+          <div class="actions"><button id="reconcile-sale-link" class="btn primary" type="button">Link sale and reconcile channels</button></div>
+        </div>
+        </div>
+        <div id="reconcile-history-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="reconcile:history">
+        <div class="card table-wrap">
+          <div class="card-head"><h2>Cross-channel action log</h2></div>
+          <div id="cross-channel-log"></div>
+        </div>
+        </div>
+      </section>
+        </details>
+        <details class="dashboard-task-disclosure" id="inventory-relationship-tools">
+          <summary>Check stock links and possible duplicates</summary>
+          <div class="inventory-relation-audit">
+          <button id="inventory-check-relations" class="btn" type="button">Check marketplace relationships</button>
+          <span class="muted">Review provisional stock, same-SKU candidates, and listings requiring reconciliation. Nothing is merged automatically.</span>
+          <div id="inventory-relation-report" class="hidden" role="status"></div>
+          </div>
+        </details>
+        <details class="dashboard-task-disclosure" id="reseller-duplicates"><summary>Repeated books, bags and photos</summary><div class="form"><div class="actions"><button type="button" class="btn" data-reseller-action="duplicates">Scan stock and shortlist</button><button type="button" class="btn" data-reseller-action="match-stock">Match stock</button></div><div id="reseller-duplicate-results" class="table-wrap"></div></div></details>
+        <details id="store-stock-audit-panel" class="card store-stock-audit">
+          <summary><strong>Store stock check</strong><span class="muted">WooCommerce, Shopify and Wix · read-only</span></summary>
+          <div class="store-stock-audit-body">
+            <p class="muted">Compare confirmed physical stock with each linked store. This check cannot change a marketplace listing or your stock.</p>
+            <div class="actions">
+              <button id="store-stock-audit-start" class="btn primary" type="button">Check linked store stock</button>
+              <span id="store-stock-audit-progress" class="muted" role="status" aria-live="polite"></span>
+            </div>
+            <div id="store-stock-audit-results" role="region" aria-label="Store stock check results"></div>
+          </div>
+        </details>
+        </div>
+
 
 
 
@@ -678,7 +679,7 @@
         <div id="sales-costs-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="finance:costs">
         <div class="card">
           <h2>Automatic purchase cost</h2>
-          <p id="sales-default-listing-cost" class="muted">No default purchase cost configured. Set your own amount in Settings → Account.</p>
+          <p id="sales-default-listing-cost" class="muted">No default purchase cost configured. Set your own amount in Settings → Preferences.</p>
           <p class="muted">For exceptions, edit the listing's acquisition cost in Inventory or enter the total cost for a specific sale below. Existing manual values are preserved.</p>
         </div>
         <div class="card analytics-sale-data-quality">
