@@ -113,7 +113,7 @@ def test_lifetime_revenue_is_visible_without_opening_an_analytics_disclosure():
     assert 'api("/api/app/analytics/history?period=" + encodeURIComponent(period))' in APP_JS
     assert 'api("/api/app/analytics/vinted?period=" + encodeURIComponent(period))' in APP_JS
     assert 'Promise.allSettled([' in APP_JS
-    assert 'api("/api/app/analytics")' in APP_JS
+    assert 'section("/api/app/analytics", analyticsData =>' in APP_JS
 
 
 def test_analytics_dashboards_group_topics_instead_of_rendering_an_audit_wall():
