@@ -13,11 +13,11 @@ from hashlib import sha256
 import json
 import math
 
-from sqlalchemy import select
+from sqlalchemy import and_, select
 from app import models
 from app.product_models import ListingIntervention
 from app.reseller_models import ExpenseRecord, SaleFinancialReview
-from app.stock_policy import sale_counts_as_sold
+from app.learning_models import LearningObservation
 
 SCHEMA_VERSION = 1
 MAX_EVENTS = 200_000
@@ -45,8 +45,8 @@ def read_events(session, workspace_id, since, as_of):
     """Canonical event projection, scoped by owning listing/workspace.
 
     Current item linkage is included solely as a split grouping key, not as a
-    historical predictor. Order lifecycle values are mutable; the order event
-    represents the latest known observation, not historical lifecycle transitions.
+    historical predictor. The learning journal preserves mutable order and
+    expense revisions; legacy seeds represent only the latest known state.
     """
     snapshot = models.ListingSnapshot
     listing = models.ChannelListing
@@ -111,44 +111,21 @@ def read_events(session, workspace_id, since, as_of):
                 "listing_id": str(row.listing_id), "group_id": str(item_id or row.listing_id),
                 "channel": channel, "kind": row.kind, "price_cents": number(row.price_cents)})
 
-    # Order state is the latest observation. A prior as-of export must not
-    # incorporate a lifecycle update recorded after that cutoff.
-    sale = models.Sale
-    stmt = (select(sale).where(sale.workspace_id == workspace_id,
-                              sale.last_seen_at >= since, sale.last_seen_at <= as_of)
-            .order_by(sale.last_seen_at, sale.id).limit(MAX_EVENTS + 1))
-    for row in session.scalars(stmt):
-        append({"event_id": f"order:{row.id}", "type": "order_observation",
-                "at": iso(row.last_seen_at), "recorded_at": iso(row.last_seen_at),
-                "first_observed_at": iso(row.first_seen_at), "reported_order_at": iso(row.occurred_at),
-                "group_id": str(row.inventory_item_id) if row.inventory_item_id else None,
-                "channel": row.channel, "direction": row.direction, "status": row.status,
-                "lifecycle_status": row.lifecycle_status, "closed": bool(row.is_closed),
-                "counts_as_sold": sale_counts_as_sold(row), "total_cents": number(row.total_cents),
-                "currency": row.currency})
-    # Expense and review rows are mutable; use the last saved revision, never
-    # backdate it to the incurred or settlement date. Do not double-count cash
-    # movements: these are observations of different source records.
-    for model, event_type in ((ExpenseRecord, "expense_observation"),
-                              (SaleFinancialReview, "financial_review_observation")):
-        stmt = (select(model).where(model.workspace_id == workspace_id,
-                                    model.updated_at >= since, model.updated_at <= as_of)
-                .order_by(model.updated_at, model.id).limit(MAX_EVENTS + 1))
+    # The migration seeds the latest known revision of pre-existing mutable
+    # records. Subsequent ORM changes are captured transactionally. Scope the
+    # journal AND its source to the workspace; deleted sources are excluded.
+    journal = LearningObservation
+    for model, kind in ((models.Sale, "order_observation"),
+                        (ExpenseRecord, "expense_observation"),
+                        (SaleFinancialReview, "financial_review_observation")):
+        stmt = (select(journal).join(model, and_(model.id == journal.source_id,
+                                                model.workspace_id == journal.workspace_id))
+                .where(journal.workspace_id == workspace_id, journal.source_kind == kind,
+                       journal.observed_at >= since, journal.observed_at <= as_of)
+                .order_by(journal.observed_at, journal.id).limit(MAX_EVENTS + 1))
         for row in session.scalars(stmt):
-            event = {"event_id": f"{event_type}:{row.id}", "type": event_type,
-                     "at": iso(row.updated_at), "recorded_at": iso(row.updated_at)}
-            if model is ExpenseRecord:
-                event.update({"group_id": str(row.item_id) if row.item_id else None,
-                              "sale_id": str(row.sale_id) if row.sale_id else None,
-                              "scope": row.scope, "category": row.category,
-                              "amount_cents": row.amount_cents, "currency": row.currency,
-                              "units": row.units, "minutes": row.minutes,
-                              "incurred_on": row.incurred_on.isoformat()})
-            else:
-                event.update({"sale_id": str(row.sale_id), "complete": row.complete,
-                              "revenue_cents": row.revenue_cents,
-                              "settlement_date": row.settlement_date.isoformat() if row.settlement_date else None})
-            append(event)
+            append({**row.payload, "event_id": f"journal:{row.id}", "source_id": str(row.source_id),
+                    "type": kind, "at": iso(row.observed_at), "recorded_at": iso(row.observed_at)})
     return sorted(events, key=lambda e: (e["at"], e["event_id"]))
 
 
