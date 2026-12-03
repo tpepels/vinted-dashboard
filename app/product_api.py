@@ -16,7 +16,7 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import RedirectResponse
@@ -813,6 +813,22 @@ def _listing_age_fields(listing, extra, now):
     }
 
 
+def _listing_thumbnail_url(extra: dict[str, Any]) -> str | None:
+    """Return one stored listing photo, without fetching remote content."""
+    photos = extra.get("image_urls")
+    candidates = (photos if isinstance(photos, list) else []) + [extra.get("image_url")]
+    for value in candidates:
+        if not isinstance(value, str) or not value.strip() or len(value) > 4096:
+            continue
+        try:
+            url = urlsplit(value.strip())
+            if url.scheme == "https" and url.hostname and not url.username and not url.password:
+                return value.strip()
+        except ValueError:
+            continue
+    return None
+
+
 @router.get("/api/app/listings")
 def listings(
     channel: str = "",
@@ -913,6 +929,7 @@ def listings(
                 "currency": listing.currency,
                 "quantity": listing.quantity,
                 "url": listing.url,
+                "image_url": _listing_thumbnail_url(extra),
                 **_listing_age_fields(listing, extra, now),
                 "first_seen_at": (
                     listing.first_seen_at.isoformat() if listing.first_seen_at else None
