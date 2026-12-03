@@ -103,7 +103,7 @@ def early_observations(points,zone):
         start=next(iter(starts))
         if start>group[-1]["at"]:continue
         # The exact date must have been observed before the outcome cutoff.
-        first_known=min(p["at"] for p in group if p["published"]==start)
+        first_known=min(max(p["at"],p.get("recorded",p["at"])) for p in group if p["published"]==start)
         # Exclude changed/reused IDs and interrupted active histories.
         for horizon,tolerance in ((24,6),(72,12)):
             deadline=start+timedelta(hours=horizon)
@@ -113,11 +113,12 @@ def early_observations(points,zone):
                       and abs((p["at"]-deadline).total_seconds())<=tolerance*3600]
             if not eligible:continue
             p=min(eligible,key=lambda v:(abs((v["at"]-deadline).total_seconds()),v["at"]))
+            if first_known>max(p["at"],p.get("recorded",p["at"])):continue
             if any(q["status"] not in {"active",None} and start<=q["at"]<=p["at"] for q in group):continue
             # Current category is not substituted for historical metadata.
-            category=next((x["category"] for x in group if x["at"]<=p["at"] and x["category"]),None)
+            category=next((x["category"] for x in group if x["at"]<=p["at"] and x.get("recorded",x["at"])<=p.get("recorded",p["at"]) and x["category"]),None)
             rows.append({"listing_id":p["listing_id"],"group_id":p["group_id"],"category":category,
-                         "published":start,"observed":p["at"],"slot":SLOTS[start.astimezone(zone).hour//6],
+                         "published":start,"observed":p["at"],"available":max(p["at"],p.get("recorded",p["at"]),first_known),"slot":SLOTS[start.astimezone(zone).hour//6],
                          "horizon":horizon,"views":p["views"],"favourites":p["favourites"]})
     return rows
 
@@ -133,8 +134,8 @@ def timing_summary(rows, since, end, category=None):
             distinct.setdefault(r["group_id"],r)
         selected=list(distinct.values())
         split=since+(end-since)*.7
-        train=[r for r in selected if r["published"]<split and r["observed"]<split]
-        val=[r for r in selected if r["published"]>=split and r["observed"]<=end]
+        train=[r for r in selected if r["published"]<split and r.get("available",r["observed"])<split]
+        val=[r for r in selected if r["published"]>=split and r.get("available",r["observed"])<=end and r.get("available",r["observed"])<=r["observed"]+timedelta(days=1)]
         def stat(data):
             fav=[r["favourites"] for r in data if type(r["favourites"]) is int and r["favourites"]>=0]
             return {"count":len(data),"median_views":round(median(r["views"] for r in data),1) if data else None,
@@ -171,15 +172,19 @@ def timing_report(session,ws,since,end,zone_name,category=None):
         published=parse_timestamp(evidence.get("listed_at")) if evidence.get("listed_at") else None
         metadata=raw.get("metadata") if isinstance(raw.get("metadata"),dict) else {}
         cat=metadata.get("category") if isinstance(metadata.get("category"),str) else None
-        points[str(lid)].append({"at":p.captured_at,"published":published,"status":p.status,"views":p.views,"favourites":p.favourites,
+        points[str(lid)].append({"at":p.captured_at,"recorded":p.created_at,"published":published,"status":p.status,"views":p.views,"favourites":p.favourites,
                                  "category":cat,"listing_id":str(lid),"group_id":str(iid or lid)})
     rows=early_observations(points,zone)
     reports=timing_summary(rows,since,end,category)
     anomalies=[]
     for row in rows:
         if row["published"]<end-timedelta(days=7) or not row["category"]:continue
-        prior=[r["views"] for r in rows if r["horizon"]==row["horizon"] and r["category"]==row["category"]
-               and r["observed"]<row["published"] and r["group_id"]!=row["group_id"]]
+        prior_groups={}
+        for r in sorted(rows,key=lambda x:(x["observed"],x["listing_id"])):
+            if (r["horizon"]==row["horizon"] and r["category"]==row["category"]
+                and r.get("available",r["observed"])<row["published"] and r["group_id"]!=row["group_id"]):
+                prior_groups[r["group_id"]]=r["views"]
+        prior=list(prior_groups.values())
         if len(prior)<20:continue
         threshold=sorted(prior)[(len(prior)-1)//10]
         if row["views"]<threshold:

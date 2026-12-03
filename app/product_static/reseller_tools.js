@@ -617,9 +617,9 @@ globalThis.ResellerTools = (() => {
       +'<p>'+esc(data.item.title+" · "+data.item.sku+" · "+mode)+'</p>'
       +(mode==="relist"?'<p class="muted">Original listing: '+esc(existing?.title||data.listings.find(l=>l.id===original)?.title||"Unknown")+
         '. Relisting can lose engagement. Review marketplace rules and alternatives. Remove the original yourself, publish the replacement, then sync and link the exact replacement to this stock.</p>':"")
-      +form("publication-draft",field("Title","title",d.title||"","text",'required maxlength="100"')
-        +label("Description",'<textarea name="description" rows="5" maxlength="5000" required>'+esc(d.description||"")+'</textarea>')
-        +grid(cashInput("Asking price ("+c+")","price_cents",d.price_cents,true)
+      +form("publication-draft",field("Title","title",d.title||"","text",'maxlength="100"')
+        +label("Description",'<textarea name="description" rows="5" maxlength="5000">'+esc(d.description||"")+'</textarea>')
+        +grid(cashInput("Asking price ("+c+")","price_cents",d.price_cents)
         +field("Scheduled manual publication (local time)","scheduled_at",dateTime(d.scheduled_at),"datetime-local"))
         +'<p class="muted">Review condition, measurements, defects and photo order before marking ready.</p>'
         +checkbox("I reviewed the draft and photo set","reviewed",Boolean(p?.reviewed))
@@ -850,7 +850,7 @@ globalThis.ResellerTools = (() => {
       }
     }catch(err){setError(err);}finally{button.disabled=false;}
   });
-  document.addEventListener("input",e=>{const node=e.target.closest("[data-reseller-form]");if(node?.dataset.resellerForm==="stock-ageing"){renderAgeing(node);return;}if(node?.dataset.resellerForm==="purchase-plan"){node.querySelector("[data-purchase-plan]")?.replaceChildren();return;}if(node?.dataset.resellerForm==="book-discovery"){node.querySelector("[data-book-discovery-result]")?.replaceChildren();if(context?.kind==="book-discovery")context.data=null;}if(node?.dataset.resellerForm==="bundle"&&!["bundle_title","bundle_description"].includes(e.target.name)){node.querySelector("[data-bundle-result]")?.replaceChildren();if(context?.kind==="bundle")context.quote=null;}if(node&&!["bundle","book-discovery","stock-ageing","purchase-plan","publication-timing","publication-complete","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);if(node?.dataset.resellerForm==="source"){node.querySelector("[data-purchase-estimate]")?.replaceChildren();scheduleDeal(node);}});
+  document.addEventListener("input",e=>{const node=e.target.closest("[data-reseller-form]");if(node?.dataset.resellerForm==="stock-ageing"){renderAgeing(node);return;}if(node?.dataset.resellerForm==="purchase-plan"){node.querySelector("[data-purchase-plan]")?.replaceChildren();return;}if(node?.dataset.resellerForm==="publication-draft"&&e.target.name!=="reviewed"){node.elements.reviewed.checked=false;}if(node?.dataset.resellerForm==="book-discovery"){node.querySelector("[data-book-discovery-result]")?.replaceChildren();if(context?.kind==="book-discovery")context.data=null;}if(node?.dataset.resellerForm==="bundle"&&!["bundle_title","bundle_description"].includes(e.target.name)){node.querySelector("[data-bundle-result]")?.replaceChildren();if(context?.kind==="bundle")context.quote=null;}if(node&&!["bundle","book-discovery","stock-ageing","purchase-plan","publication-timing","publication-complete","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);if(node?.dataset.resellerForm==="source"){node.querySelector("[data-purchase-estimate]")?.replaceChildren();scheduleDeal(node);}});
   document.addEventListener("change",e=>{const node=e.target.closest("[data-reseller-form]");if(node?.dataset.resellerForm==="stock-ageing"){renderAgeing(node);return;}if(node&&!["bundle","book-discovery","stock-ageing","purchase-plan","publication-timing","publication-complete","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);});
   document.addEventListener("submit",async e=>{
     const node=e.target,kind=node.dataset.resellerForm;if(!kind)return;
@@ -918,7 +918,7 @@ globalThis.ResellerTools = (() => {
       else if(kind==="stock-ageing")await loadAgeing(node);
       else if(kind==="purchase-plan")await runPurchasePlan(node);
       else if(kind==="publication-draft"){await savePublication(node,ctx);return;}
-      else if(kind==="publication-complete"){if(!get(v,"listing_id")||!checked(v,"confirm"))throw Error("Select and confirm the synced replacement listing");await post("/publication/items/"+ctx.id+"/complete",{listing_id:get(v,"listing_id"),revision:ctx.data.revision,confirm:true});await publicationPlans();}
+      else if(kind==="publication-complete"){if(dirty.has(body.querySelector('[data-reseller-form="publication-draft"]')))throw Error("Save or discard the edited draft before recording publication");if(!get(v,"listing_id")||!checked(v,"confirm"))throw Error("Select and confirm the synced replacement listing");await post("/publication/items/"+ctx.id+"/complete",{listing_id:get(v,"listing_id"),revision:ctx.data.revision,confirm:true});await publicationPlans();}
       else if(kind==="publication-timing")await loadPublicationTiming(node);
       else if(kind==="budget"){await post("/budgets",{month:get(v,"month"),currency:currency(v),amount_cents:cents(v,"amount_cents")});close();await loadFinance();}
       if(!["bundle","book-discovery","stock-ageing","purchase-plan","publication-timing"].includes(kind))flash("Saved.");

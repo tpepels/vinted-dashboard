@@ -11,7 +11,7 @@ Use local models where practical, honest uncertainty and time-separated evaluati
 | 1 | Historical event store, training datasets, model evaluation infrastructure | CI #3445 passed on learning-data-foundation (draft PR #127); not merged |
 | 2 | Photo management, image embeddings, OCR, automatic categorisation | CI #3495 passed; actual deployment and pretrained-model verification open |
 | 3 | Bulk book management and intelligent bundle discovery | CI #3501 passed; real inventory acceptance outstanding |
-| 4 | Inventory ageing, survival analysis and sale probability | CI #3507: 617 passed, 2 skipped, one UI identifier regression; corrected, rerun pending |
+| 4 | Inventory ageing, survival analysis and sale probability | CI #3509 passed after UI identifier correction; real inventory acceptance outstanding |
 | 5 | Purchasing assistant, resale valuation and purchasing budget optimization | Implementation in progress; CI and real data acceptance pending |
 | 6 | Intelligent listing generation, publication planning and relisting | Implementation in progress; CI and actual-data acceptance outstanding |
 | 7 | Vestiaire workflow and cross-listing recommendations | Planned |
