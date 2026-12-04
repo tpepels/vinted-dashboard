@@ -175,6 +175,7 @@ before sharing, since listing titles and marketplace identifiers may appear.
 
 - [Deployment and configuration](docs/deployment.md)
 - [Architecture](docs/architecture.md)
+- [Learning and automation roadmap](docs/learning-roadmap.md)
 - [Backup and restore](docs/backup-restore.md)
 - [Media-stack integration](docs/media-stack.md)
 - [Security and privacy](docs/security.md)

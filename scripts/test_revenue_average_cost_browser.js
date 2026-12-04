@@ -29,6 +29,9 @@ const bootstrap=String.raw`
     return {release,arrived};
   };
   const bag={id:"stock-bag",sku:"BAG-1",title:"Vintage leather bag",category:"bag",quantity:1,location:"Shelf B",cost_cents:1000,recorded_cost_cents:1000,effective_ask_cents:9000,potential_margin_cents:8000,currency:"EUR",stock_authority:"physical",status:"active",attributes:{brand:"Example",model:"Tote",default_price_cents:9000},listings:[]};
+  const thumb="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+  const photoRows=[{id:"photo-one",label:"Front",position:0,width:100,height:80,sha256:"a".repeat(64),url:thumb},{id:"photo-two",label:"Back",position:1,width:100,height:80,sha256:"b".repeat(64),url:thumb}];
+  let indexedJob=null;
   const listingRows=[
     {id:"listing-high",title:"Vintage bag",channel:"vinted",external_id:"10",inventory_category:"bag",inventory_item_id:"stock-bag",status:"active",currency:"EUR",price_cents:9000,favourites:4,views:20,image_url:"https://example.invalid/first.jpg",listed_at:"2026-09-01T00:00:00Z"},
     {id:"listing-low",title:"Vintage bag",channel:"vinted",external_id:"11",inventory_category:"bag",status:"active",currency:"EUR",price_cents:1000,favourites:0,views:3,listed_at:"2026-10-01T00:00:00Z"},
@@ -77,13 +80,93 @@ const bootstrap=String.raw`
     if(url.includes("/api/app/listings"))return {listings:window.fixture.empty?[]:listingRows,age_history_pending:false};
     if(url.includes("/api/app/vinted-favourites"))return window.fixture.failFavourites?null:{favourites:window.fixture.empty?[]:favourites,sync:{state:"complete",received:favourites.length}};
     if(url.includes("/api/app/today"))return {work_queue:[{id:"task-1",kind:"shipping",title:"Pack the pending order",detail:"Shelf B",view:"sales",priority:"urgent"}]};
+    if(url.includes("/api/app/reseller/learning/models"))return {policy:window.fixture.modelPolicy||{enabled:false,days:365,interval_days:7},versions:[],jobs:window.fixture.modelQueued?[{id:"job-1",status:"queued",created_at:"2026-12-01T00:00:00Z"}]:[]};
+    if(url.includes("/api/app/reseller/learning/policy")){window.fixture.modelPolicy=JSON.parse(options.body);return {saved:true};}
+    if(url.includes("/api/app/reseller/learning/train")){window.fixture.modelQueued=JSON.parse(options.body);return {job_id:"job-1",status:"queued"};}
+    if(url.includes("/api/app/reseller/experiments/candidates"))return {rows:[{id:"exp-stock-1",title:"Book A",sku:"B1",stratum:"book/EUR/3",ask_cents:1000,currency:"EUR"},{id:"exp-stock-2",title:"Book B",sku:"B2",stratum:"book/EUR/3",ask_cents:1000,currency:"EUR"}]};
+    if(url.endsWith("/api/app/reseller/experiments")&&options.method==="POST"){window.fixture.experiment=JSON.parse(options.body);return {id:"exp-1"};}
+    if(url.endsWith("/api/app/reseller/experiments"))return {rows:[]};
+    if(url.includes("/api/app/reseller/experiments/exp-1/assignments/")){window.fixture.experimentConfirmed=JSON.parse(options.body);return {saved:true};}
+    if(url.includes("/api/app/reseller/experiments/exp-1")){
+      const engagement=Object.fromEntries(["views_24h","views_72h","favourites_24h","favourites_72h"].map(k=>[k,{mean:null,n:0}]));
+      return {id:"exp-1",title:"Browser price trial",kind:"price",status:"running",deadline:"2099-12-01T00:00:00Z",matured:false,arms:["Keep price","Reduce price"],risk_difference_bounds:[-1,1],outcomes:["control","treatment"].map(arm=>({arm,assigned:1,confirmed:0,sold:0,known:0,rate_low:0,rate_high:1,engagement})),assignments:[{id:"assignment-1",arm:"control",items:[{id:"exp-stock-1",title:"Book A",currency:"EUR",baseline:{price_cents:1000}}],outcome:null,choices:[{id:"listing-exp",title:"Book A",external_id:"123"}],confirmation:window.fixture.experimentConfirmed?{at:"2026-12-01T00:00:00Z"}:null}]};
+    }
+    if(url.includes("/api/app/learning/report")){
+      if(window.fixture.failLearning)return null;
+      const horizon=Number(url.match(/horizon=(\d+)/)?.[1]||30);
+      return {schema_version:1,since:"2025-12-01T00:00:00Z",as_of:"2026-12-01T00:00:00Z",horizon_days:horizon,
+        event_counts:{listing_observation:100,seller_intervention:2},examples:30,labelled:12,censored:18,
+        missing_features:{price_cents:2,currency:8,views:4,favourites:5},event_digest:"test-digest",
+        evaluation:{train:8,validation:4,excluded_labelled:0,status:"insufficient_data",models:[]}};
+    }
     if(url.includes("/api/app/onboarding"))return {completed:true};
     if(url.includes("/api/app/connectors"))return {connectors:connectors.map(c=>c.channel==="vinted"&&window.fixture.failedSync?{...c,last_run:{status:"failed"}}:c)};
     if(url.includes("/api/app/extension/devices"))return {devices:[],latest_version:"3.4.27"};
     if(url.includes("/api/app/settings")){if(options.method==="PATCH")workspace.name=JSON.parse(options.body).name;return {workspace:{...workspace},billing:{enabled:false},security:{derived_encryption_key:false}};}
     if(url.includes("/api/app/diagnostics/status")||url.includes("/api/app/diagnostics/logs"))return {runtime:{environment:"test"},worker:{healthy:true},jobs:[],connector_runs:[],dev_console:window.fixture.devConsole};
+    if(url.includes("/api/app/reseller/subjects"))return {items:[bag,{...bag,id:"stock-other",title:"Other stock"}],sales:[]};
+    if(url.includes("/api/app/reseller/ageing")){
+      return {coverage:{stock_records:1,physical_records:1,purchase_dates:1,listing_records:2,publication_dates:1,predictions:1},
+        capital:[{currency:"EUR",known_cents:1000,estimated_cents:0,unknown_records:0}],
+        stocks:[{id:"stock-bag",sku:"BAG-1",title:"Vintage leather bag",category:"bag",quantity:1,purchase_source:"recorded_purchase_date",holding_age_days:120,capital_cents:1000,currency:"EUR",active_listings:1,action:"review_holding"}],
+        listings:[{id:"listing-high",item_id:"stock-bag",title:"Vintage bag",channel:"vinted",category:"bag",listing_age_days:40,prediction:{status:"estimated",observed_age_days:35,observed_at:"2026-12-01T10:00:00Z",probabilities:{"7":{probability:.15,low:.1,high:.25},"30":{probability:.4,low:.3,high:.5}},median_days:50,cohort:"category"},action:"review_listing"},
+          {id:"unknown-book",title:"Uncertain book",channel:"vinted",listing_age_days:null,prediction:{status:"insufficient_validation"},action:"match_stock"}],
+        model:{version:"landmark_km_v1",split_at:"2026-09-01T10:00:00Z",train:100,train_events:40,train_censored:60,validation:30,groups:[{channel:"vinted",landmark:30,train:100,validation:30,model:"global",validated_horizons:[30],metrics:{"30":{scored:25,censored:5,baseline:{brier:.2},global:{brier:.18,predicted:.4,observed:.42,calibration:[{predicted:.4,observed:.42,count:25}]}}}}]}};
+    }
+    if(url.includes("/api/app/reseller/books/discover")){
+      const params=JSON.parse(options.body),items=[1,2].map(n=>({id:"book-"+n,title:"Book "+n,sku:"B-"+n,available:3,
+        isbn:n===1?"9780306406157":"9780140328721",currency:"EUR",quantity:1,ask_cents:400,cost_cents:100,age_days:90}));
+      window.fixture.bookDiscoveryParams=params;
+      return {physical_books:2,unconfirmed_stock:0,missing_isbn:0,missing_age:0,missing_cost:0,other_currency:0,
+        edition_groups:items.map(r=>({isbn:r.isbn,copies:3,items:[r]})),candidate_count:1,
+        candidates:[{items,currency:"EUR",reasons:[{field:"author",value:"Writer"}],oldest_age_days:90,offer_cents:720,profit_cents:520}]};
+    }
+    if(url.endsWith("/api/app/reseller/bundle")){
+      const params=JSON.parse(options.body);window.fixture.bundleParams=params;
+      const items=params.items.map(r=>({...r,title:r.id==="book-1"?"Book 1":"Book 2",ask_cents:400,cost_cents:100,cost_source:"inventory"}));
+      const count=items.reduce((n,r)=>n+r.quantity,0),ask=count*400,offer=params.offer_cents??Math.round(ask*(1-params.discount_bps/10000));
+      return {currency:"EUR",items,asking_cents:ask,cost_cents:count*100,offer_cents:offer,profit_cents:offer-count*100,
+        break_even_cents:count*100,minimum_offer_cents:count*100};
+    }
+    if(url.includes("/api/app/reseller/photo-index/rebuild")){indexedJob={status:"queued"};return {job_id:"index-job",status:"queued"};}
+    if(url.includes("/api/app/reseller/photo-index"))return {total:photoRows.length,appearance_indexed:photoRows.length,semantic_indexed:0,ocr_indexed:1,model:{status:"not_configured"},ocr_available:true,job:indexedJob,over_limit:false};
+    if(url.includes("/api/app/reseller/photo-import/preview"))return {digest:"mock-digest",groups:[{indices:[0,1],reason:"Nearby capture time"}],files:[{index:0,label:"front.jpg",thumbnail:thumb},{index:1,label:"back.jpg",thumbnail:thumb}]};
+    if(url.includes("/api/app/reseller/photo-import/apply")){window.fixture.batchAssignment=JSON.parse(options.body.get("assignment"));return {added:2,duplicates:0,skipped:0,items:2};}
+    if(url.includes("/api/app/reseller/items/stock-bag/listing-photos")){
+      if(url.endsWith("/order")){const ids=JSON.parse(options.body).ids;photoRows.sort((a,b)=>ids.indexOf(a.id)-ids.indexOf(b.id));return {photos:photoRows};}
+      if(url.endsWith("/edit")){const id=url.split("/").at(-2),row=photoRows.find(p=>p.id===id);window.fixture.photoEdit=JSON.parse(options.body);row.width=80;row.height=100;return row;}
+      if(url.endsWith("/analyze")){const row=photoRows.find(p=>p.id===url.split("/").at(-2));row.ocr={status:"complete",text:"Recognised text",isbn:["9780306406157"]};row.quality={dark_fraction:.2,bright_fraction:.1,edge_strength:12};return row;}
+      if(url.endsWith("/similar"))return {method:"appearance-v1",indexed_photos:1,available_photos:1,matches:[{title:"Comparable book",category:"book",score:.99}],suggestion:{category:"book",evidence:"ISBN checksum"}};
+      if(options.method==="POST"){window.fixture.uploadedFiles=options.body.getAll("photos").map(f=>f.name);photoRows.push({id:"photo-three",label:"New photo",width:100,height:80,sha256:"c".repeat(64),url:thumb});return {added:1,duplicates:0,photos:photoRows};}
+      return {photos:photoRows};
+    }
     if(url.includes("/api/app/reseller/items/stock-bag/restoration"))return {ok:true};
-    if(url.includes("/api/app/reseller/items/stock-bag"))return {item:bag,restoration:{stage:"inspect",tasks:[]},photos:[],expenses:[],extra_unit_cents:0,minutes_per_unit:0};
+    if(url.includes("/api/app/reseller/items/stock-bag"))return {item:bag,restoration:{stage:"inspect",tasks:[]},photos:[],listing_photos:photoRows,expenses:[],extra_unit_cents:0,minutes_per_unit:0};
+    if(url.includes("/api/app/reseller/publication/plans"))return {plans:window.fixture.savedPublication?[{...window.fixture.savedPublication,stock_title:"Vintage leather bag",sku:"BAG-1",item_id:"stock-bag"}]:[],unlisted:[{id:"stock-bag",title:"Vintage leather bag",sku:"BAG-1",category:"bag"}],history:[]};
+    if(url.includes("/api/app/reseller/publication/items/stock-bag")){
+      if(options.method==="PUT"){
+        window.fixture.savedPublication={...JSON.parse(options.body),status:"ready",plan_id:"plan-1"};
+        return {plan:window.fixture.savedPublication,revision:"revision-1"};
+      }
+      return {item:bag,plan:window.fixture.savedPublication||null,revision:window.fixture.savedPublication?"revision-1":null,
+        draft:window.fixture.savedPublication||{title:"Vintage leather bag",description:"Recorded description",price_cents:9000,currency:"EUR"},
+        quality:{checks:[],isbn_evidence:[],suggested_cover_id:photoRows[0].id,photo_digest:"a".repeat(64)},photos:photoRows,
+        active_listings:[],listings:[]};
+    }
+    if(url.includes("/api/app/reseller/cross-list/priorities"))return {rows:[{item_id:"stock-1",title:"Designer bag",sku:"B1",status:"review",currency:"EUR",price_cents:5000,profit_cents:3000,photo_count:0,reasons:["No local listing photos"]}]};
+    if(url.includes("/api/app/reseller/publication/timing"))return {timezone:"UTC",category_values:["bag"],reports:[{horizon_hours:24,sample:10,train:7,validation:3,recommended_slot:null,groups:[]}],visibility_anomalies:[]};
+    if(url.includes("/api/app/reseller/purchase-intelligence/estimate")){
+      const payload=JSON.parse(options.body);window.fixture.purchaseEstimate=payload;
+      const d={count:5,median_cents:9000,low_cents:7000,high_cents:10000,other_condition_count:1},empty={count:0,documented_count:0};
+      return {valuation:{currency:"EUR",own_completed_sales:d,manual_sold:empty,manual_asking:empty,suggested_sale_cents:9000},
+        scenario:{status:"scenario",sale_cents:9000,investment_cents:1000,profit_if_sold_cents:8000,labour_cents:0,economic_profit_cents:8000,roi_pct:800,expected_days:45,profit_per_30_days_cents:5333,probability_90_bps:7500,expected_cash_90_cents:5750,expected_realized_profit_90_cents:6000,price_source:"manual",days_source:"manual",probability_source:"manual"}};
+    }
+    if(url.includes("/api/app/reseller/purchase-intelligence/plan")){
+      window.fixture.purchasePlan=JSON.parse(options.body);
+      return {currency:"EUR",budget_cents:10000,recorded_sourcing_cents:1000,unrecorded_cents:0,available_cents:9000,spent_cents:1000,remaining_cents:8000,objective_cents:6000,objective:"realized_profit",unknown_date_orders:0,unresolved_acquisitions:0,selected_ids:["candidate-1"],candidates:[{id:"candidate-1",title:"Candidate bag",investment_cents:1000,economic_profit_cents:8000,probability_90_bps:7500,expected_realized_profit_90_cents:6000}]};
+    }
+    if(url.includes("/api/app/reseller/purchase-intelligence/price-drops"))return {rows:[{id:"fav-1",source_id:"candidate-1",title:"Candidate bag",currency:"EUR",before_cents:3000,price_cents:1000,drop_bps:6667,max_purchase_cents:3000,within_ceiling:true}]};
+    if(url.endsWith("/api/app/reseller/sourcing/candidate-1"))return {id:"candidate-1",title:"Candidate bag",category:"bag",status:"watch",brand:"Example",model:"Tote",difficulty:"easy",deal:{currency:"EUR",purchase_cents:1000,sale_cents:9000},comparables:[]};
     if(url.includes("/api/app/reseller/sourcing"))return window.fixture.failShortlist?null:{sources:[{id:"candidate-1",title:"Candidate bag",category:"bag",status:"watch",brand:"Example",model:"Tote",difficulty:"easy",deal:{currency:"EUR",purchase_cents:1000,sale_cents:9000},calculation:{profit_cents:7000,max_purchase_cents:3000}}]};
     if(url.includes("/api/app/reseller/catalog"))return {catalog:[{id:"model-1",brand:"Example",model:"Tote",currency:"EUR",max_buy_cents:3000,resale_low_cents:7000,resale_high_cents:10000,observed:{stock:1,sold:0}}],observed:[]};
     if(url.includes("/api/app/reseller/finance"))return window.fixture.failFinance?null:{totals:[{currency:"EUR",orders:2,complete:1,revenue_cents:10000,profit_cents:7000,net_after_overhead_cents:6500,profit_per_item_cents:7000}],capital:[{currency:"EUR",known_cents:1000,estimated_cents:0,unknown_items:0}],groups:{category:[{label:"Bags",currency:"EUR",orders:2,complete:1,profit_cents:7000}]},months:[],sales:[],expenses:[],cash:[],unknown_date_orders:0};
@@ -316,7 +399,69 @@ const browserTest=String.raw`
     window.fixture.confirm=false;click('[data-reseller-action="close"]');await sleep(30);
     result.cancelPreservesDraft=q("#reseller-dialog").open&&preservedPhoto.elements.photo.files.length===1;
     window.fixture.confirm=true;click('[data-reseller-action="close"]');await sleep(60);
-    await tab("inventory","checks");q("#reconcile-disclosure").open=true;await sleep(180);measure("stock-checks");
+    click('#inventory-table [data-reseller-action="item"]');await sleep(180);
+    result.photoLibrary=q(".listing-photo-library").querySelectorAll("figure").length===2&&q(".listing-photo-library figure").textContent.includes("Cover photo");
+    click('[data-reseller-action="library-later"][data-id="photo-one"]');await sleep(180);
+    result.photoOrder=q(".listing-photo-library figure").textContent.includes("Back");
+    const edit=q('[data-reseller-form="library-edit"]');edit.closest("details").open=true;edit.elements.rotation.value="90";edit.requestSubmit();await sleep(180);
+    result.photoEdit=window.fixture.photoEdit?.rotation===90&&q(".listing-photo-library figure").textContent.includes("80 × 100");
+    click('[data-reseller-action="library-analyze"]');await sleep(180);
+    result.photoAnalysis=q("#listing-photo-analysis").textContent.includes("9780306406157")&&q("#listing-photo-analysis").textContent.includes("Suggested category");
+    const upload=q('[data-reseller-form="library-upload"]'),listingFiles=new DataTransfer();
+    listingFiles.items.add(new File(["listing"],"new.jpg",{type:"image/jpeg"}));upload.elements.photos.files=listingFiles.files;
+    upload.elements.photos.dispatchEvent(new Event("change",{bubbles:true}));upload.requestSubmit();await sleep(180);
+    result.photoUpload=window.fixture.uploadedFiles?.[0]==="new.jpg"&&q(".listing-photo-library").querySelectorAll("figure").length===3;
+    const libraryBox=q(".listing-photo-library");result.photoLibraryFits=libraryBox.scrollWidth<=libraryBox.clientWidth+3;
+    click('[data-reseller-action="close"]');await sleep(60);
+    click('[data-reseller-action="photo-batch"]');await sleep(180);
+    result.photoIndex=q("#photo-index-status").textContent.includes("Appearance indexed");
+    q("#photo-index-status").closest("details").open=true;click('[data-reseller-action="photo-index-rebuild"]');await sleep(180);
+    result.photoIndexQueued=q("#photo-index-status").textContent.includes("queued");
+    const batch=q('[data-reseller-form="photo-batch"]'),batchFiles=new DataTransfer();
+    for(const name of ["front.jpg","back.jpg"])batchFiles.items.add(new File(["photo"],name,{type:"image/jpeg"}));
+    batch.elements.photos.files=batchFiles.files;batch.elements.photos.dispatchEvent(new Event("change",{bubbles:true}));
+    batch.requestSubmit();await sleep(180);
+    result.photoBatchPreview=q("#photo-batch-preview").querySelectorAll(".photo-import-row").length===2&&batch.elements.photos.files.length===2;
+    q('[data-photo-group="0"]').value="stock-bag";q('[data-photo-file="1"]').value="stock-other";
+    batch.requestSubmit();await sleep(180);
+    result.photoBatchApplied=window.fixture.batchAssignment?.items.join(",")==="stock-bag,stock-other"&&!q("#reseller-dialog").open;
+    click('[data-reseller-action="book-discovery"]');await sleep(180);
+    const discovery=q('[data-reseller-form="book-discovery"]');
+    result.bookDiscovery=!!discovery&&discovery.textContent.includes("Book 1")&&discovery.textContent.includes("9780306406157")&&window.fixture.bookDiscoveryParams.currency==="EUR";
+    const bookBox=q("#reseller-dialog-body");result.bookDiscoveryFits=bookBox.scrollWidth<=bookBox.clientWidth+3;
+    click('[data-reseller-action="book-review"]');await sleep(180);
+    const quote=q('[data-reseller-form="bundle"]');
+    result.bookReview=!!quote&&quote.elements.bundle_description.value.includes("Book 1")&&window.fixture.bundleParams.discount_bps===1000;
+    quote.querySelector('[name="qty"]').value="2";quote.querySelector('[name="qty"]').dispatchEvent(new Event("input",{bubbles:true}));
+    result.bookQuoteInvalidated=!quote.querySelector('[data-reseller-action="book-copy"]');
+    quote.requestSubmit();await sleep(180);
+    result.bookRecalculated=window.fixture.bundleParams.items[0].quantity===2&&quote.elements.bundle_description.value.includes("2 × Book 1");
+    click('[data-reseller-action="book-discovery"]');await sleep(180);
+    result.bookReviewBack=!!q('[data-reseller-form="book-discovery"]')&&q('[data-reseller-form="book-discovery"]').elements.discount_bps.value==="10";
+    click('[data-reseller-action="close"]');await sleep(60);
+    click('#inventory-table [data-reseller-action="item"]');await sleep(180);
+    click('[data-reseller-action="publication-item"]');await sleep(180);
+    const draft=q('[data-reseller-form="publication-draft"]');
+    result.publicationDraft=!!draft&&draft.elements.title.value==="Vintage leather bag"&&draft.textContent.includes("Ordered listing photos");
+    draft.elements.title.value="Reviewed bag";draft.elements.reviewed.checked=true;draft.requestSubmit();await sleep(180);
+    result.publicationSaved=window.fixture.savedPublication?.title==="Reviewed bag"&&!!q('[data-reseller-form="publication-complete"]');
+    click('[data-reseller-action="publication-plans"]');await sleep(180);
+    result.publicationPlanner=q("#reseller-dialog-body").textContent.includes("Reviewed")&&q("#reseller-dialog-body").textContent.includes("Vintage leather bag");
+    click('[data-reseller-action="publication-timing"]');await sleep(180);
+    result.publicationTiming=q("#reseller-dialog-body").textContent.includes("No supported recommendation");
+    click('[data-reseller-action="close"]');click('[data-reseller-action="cross-priorities"]');await sleep(180);
+    result.crossPriorities=q("#reseller-dialog-body").textContent.includes("Scenario profit")&&q("#reseller-dialog-body").textContent.includes("No local listing photos");
+    click('[data-reseller-action="close"]');await sleep(60);
+    await tab("inventory","checks");
+    click('[data-reseller-action="stock-ageing"][data-id="ageing-stock"]');await sleep(180);
+    const age=q('[data-reseller-form="stock-ageing"]');
+    result.ageingHoldings=!!age&&age.textContent.includes("120 days")&&age.textContent.includes("BAG-1");
+    input('[data-reseller-form="stock-ageing"] [name="ageing_view"]',"listings","change");
+    result.ageingForecast=age.textContent.includes("15%")&&age.textContent.includes("40 days")&&age.textContent.includes("35 days");
+    input('[data-reseller-form="stock-ageing"] [name="ageing_view"]',"validation","change");
+    result.ageingValidation=age.textContent.includes("landmark_km_v1")&&age.textContent.includes("0.18");
+    click('[data-reseller-action="close"]');await sleep(60);
+    q("#reconcile-disclosure").open=true;await sleep(180);measure("stock-checks");
     result.stockMatchingNested=q("#reconcile-disclosure").open&&q("#reconcile-summary").textContent.includes("No candidate matches");
     const reconGate=holdRequest("/api/app/reconciliation");const reconTask=reconcile();await reconGate.arrived;
     await tab("inventory","items");const visibleInventory=state.inventoryItems;reconGate.release();await reconTask;
@@ -342,6 +487,22 @@ const browserTest=String.raw`
     result.favouriteFailurePreserved=!!q("#favourites-table tbody tr");window.fixture.failFavourites=false;flash("");
     await tab("sourcing","shortlist");measure("shortlist");
     result.shortlistLoaded=q("#sourcing-shortlist-content").textContent.includes("Candidate bag");
+    click('#sourcing-shortlist-content [data-reseller-action="source"]');await sleep(180);
+    const purchaseForm=q('[data-reseller-form="source"]');
+    purchaseForm.elements.sale_probability_90.value="75";
+    purchaseForm.elements.expected_days.value="45";
+    click('[data-reseller-action="purchase-estimate"]');await sleep(180);
+    result.purchaseEstimate=window.fixture.purchaseEstimate.sale_probability_90_bps===7500&&purchaseForm.textContent.includes("Completed local single-item orders")&&purchaseForm.textContent.includes("90-day cash recovery");
+    click('[data-reseller-action="purchase-apply-price"]');await sleep(30);
+    result.purchaseApply=purchaseForm.elements.sale_cents.value==="90.00"&&!purchaseForm.querySelector('[data-reseller-action="purchase-apply-price"]');
+    click('[data-reseller-action="close"]');await sleep(60);
+    click('[data-reseller-action="purchase-plan"]');await sleep(80);
+    const plan=q('[data-reseller-form="purchase-plan"]');plan.elements.budget_cents.value="100";plan.elements.allow_manual_prices.checked=true;plan.requestSubmit();await sleep(180);
+    result.purchasePlan=window.fixture.purchasePlan.budget_cents===10000&&plan.textContent.includes("Selected")&&plan.textContent.includes("Recorded sourcing");
+    click('[data-reseller-action="close"]');await sleep(60);
+    click('[data-reseller-action="purchase-drops"]');await sleep(180);
+    result.purchaseDrops=q("#reseller-dialog-body").textContent.includes("Within ceiling");
+    click('[data-reseller-action="close"]');await sleep(60);
     window.fixture.failShortlist=true;await tab("sourcing","models");measure("models");await tab("sourcing","shortlist");await sleep(80);
     result.shortlistFailurePreserved=q("#sourcing-shortlist-content").textContent.includes("Candidate bag");
     window.fixture.failShortlist=false;flash("");
@@ -382,6 +543,26 @@ const browserTest=String.raw`
     window.fixture.failFinance=false;click('[data-reseller-action="finance"]');await sleep(180);
     result.financeRecovery=q("#finance-period-status").textContent.startsWith("Showing 2025-01-01")&&q("#finance-export").href.includes("start=2025-01-01");
     await nav("analytics");measure("analytics");
+    await tab("analytics","detail");q("#learning-data-panel").open=true;await sleep(180);measure("learning-data");
+    result.learningCoverage=q("#learning-report").textContent.includes("102")&&q("#learning-report").textContent.includes("Insufficient data")&&q("#learning-export").href.includes("digest=test-digest");
+    input("#learning-horizon","90","change");await sleep(180);result.learningHorizon=q("#learning-report").textContent.includes("within 90 days")&&q("#learning-export").href.includes("horizon=90");
+    window.fixture.failLearning=true;click("#learning-refresh");await sleep(180);result.learningFailure=q("#learning-report").textContent.includes("unavailable")&&!q("#learning-export").hasAttribute("href");
+    window.fixture.failLearning=false;click("#learning-refresh");await sleep(180);result.learningRecovery=q("#learning-export").hasAttribute("href");
+    click('[data-reseller-action="experiments-home"]');await sleep(180);
+    click('[data-reseller-action="experiment-new"]');await sleep(180);
+    const expForm=q('[data-reseller-form="experiment-new"]');
+    expForm.elements.title.value="Browser price trial";expForm.querySelectorAll('[name="item_ids"]').forEach(x=>x.checked=true);expForm.elements.confirm.checked=true;expForm.requestSubmit();await sleep(180);
+    result.experimentCreated=window.fixture.experiment?.item_ids.length===2&&q("#reseller-dialog-body").textContent.includes("Possible treatment minus control sale rate");
+    const assignment=q('[data-reseller-form="experiment-confirm"]');assignment.closest("details").open=true;
+    assignment.querySelector('[name="listing_ids"]').checked=true;assignment.elements.confirm.checked=true;assignment.requestSubmit();await sleep(180);
+    result.experimentConfirmed=window.fixture.experimentConfirmed?.listing_ids[0]==="listing-exp"&&q("#reseller-dialog-body").textContent.includes("Intervention confirmed");
+    click('[data-reseller-action="close"]');click('[data-reseller-action="model-registry"]');await sleep(180);
+    const policy=q('[data-reseller-form="model-policy"]');policy.elements.enabled.checked=true;policy.requestSubmit();await sleep(180);
+    result.modelPolicy=window.fixture.modelPolicy?.enabled===true&&q("#reseller-dialog-body").textContent.includes("Prospective model monitoring");
+    click('[data-reseller-action="model-train"]');await sleep(180);
+    result.modelTraining=window.fixture.modelQueued?.days===365&&q("#reseller-dialog-body").textContent.includes("queued");
+    click('[data-reseller-action="close"]');
+    resetLearningReport();result.learningReset=!q("#learning-data-panel").open&&!q("#learning-export").hasAttribute("href");
     await nav("connections");measure("connections");
     result.marketplaceCards=!!q(".marketplace-card")&&!!q(".marketplace-logo");
     await nav("settings");measure("settings");
@@ -438,6 +619,16 @@ assert(!resultHtml.includes('<script src="/app-static/'),"Uninlined dashboard sc
 // Dump-dom with virtual time can exit before real File reads, rendering work,
 // or the iframe's message completes. Wait for the actual result via CDP.
 async function browserReport(browser,url,width){
+  // Chrome can fail during process startup on shared CI runners. Retry only
+  // before the fixture is loaded, never assertion failures or stalled tests.
+  try{return await browserReportOnce(browser,url,width);}
+  catch(error){
+    if(!error.browserStartup)throw error;
+    console.warn("Retrying Chrome startup at "+width+"px: "+error.message);
+    return browserReportOnce(browser,url,width);
+  }
+}
+async function browserReportOnce(browser,url,width){
   const profile=fs.mkdtempSync(path.join(os.tmpdir(),"dashboard-chrome-"));
   const child=spawn(browser,[
     "--headless=new","--no-sandbox","--disable-gpu","--disable-dev-shm-usage",
@@ -445,7 +636,7 @@ async function browserReport(browser,url,width){
     "--window-size="+Math.max(500,width)+",1200","--remote-debugging-pipe",
     "--user-data-dir="+profile,"about:blank"
   ],{stdio:["ignore","ignore","pipe","pipe","pipe"]});
-  let id=0,buffer="",failure=null,stderr="";
+  let id=0,buffer="",failure=null,stderr="",startup=true;
   const pending=new Map();
   const fail=err=>{
     failure=err;
@@ -470,13 +661,16 @@ async function browserReport(browser,url,width){
   });
   const send=(method,params={},sessionId)=>new Promise((resolve,reject)=>{
     if(failure)return reject(failure);
-    const key=++id,timer=setTimeout(()=>{pending.delete(key);reject(Error("CDP timeout: "+method));},15000);
+    const key=++id,timer=setTimeout(()=>{pending.delete(key);reject(Error("CDP timeout: "+method));},startup?30000:15000);
     pending.set(key,{resolve,reject,timer});
     child.stdio[3].write(JSON.stringify({id:key,method,params,...(sessionId?{sessionId}:{})})+"\0");
   });
   try{
-    const {targetId}=await send("Target.createTarget",{url:"about:blank"});
+    const {targetInfos}=await send("Target.getTargets");
+    const page=targetInfos.find(t=>t.type==="page"&&t.url==="about:blank");
+    const targetId=page?.targetId||(await send("Target.createTarget",{url:"about:blank"})).targetId;
     const {sessionId}=await send("Target.attachToTarget",{targetId,flatten:true});
+    startup=false;
     const navigation=await send("Page.navigate",{url},sessionId);
     if(navigation.errorText)throw Error("Could not load browser fixture: "+navigation.errorText);
     const deadline=Date.now()+90000;let last="";
@@ -492,6 +686,9 @@ async function browserReport(browser,url,width){
       await new Promise(resolve=>setTimeout(resolve,100));
     }
     throw Error("Browser test did not finish at "+width+"px: "+last+"\n"+stderr);
+  }catch(error){
+    if(startup)error.browserStartup=true;
+    throw error;
   }finally{
     if(child.exitCode===null&&child.signalCode===null&&child.pid){
       const done=new Promise(resolve=>child.once("exit",resolve));
@@ -541,7 +738,7 @@ try {
       && result.monthlyOrdersYtd.includes("20"),
     "Monthly table must follow period and cumulative order totals");
   assert(result.salesRevenue.includes("37"),"Sales lifetime metrics must remain unchanged");
-  for(const key of ["todayIsolation","inventoryActions","restorationSections","photoDraftPreserved","stockMatchingNested","favouriteMenus","favouriteSort","favouriteToolbarSort","favouriteFailurePreserved","shortlistLoaded","shortlistFailurePreserved","listingInitial","listingStatsVisible","listingHeaderSort","listingToolbarSort","duplicateScope","zeroFavourites","emptyListings","bundleSearch","financePriority","marketplaceCards","settingsDraft","settingsTabAccessibility","concurrentNotices","noticeDismiss","dialogLocked","photoFilePreserved","cancelPreservesDraft","reconciliationIsolated","auditStops","auditResumes","cameraCancelled","largeInventory","approxDateSort","currencySort","rawCurrency","financeFailureLabel","financeRecovery","settingsSerialized","diagnosticsStops","diagnosticsResumes","healthConsistent","noticeDedup","noticeBound","listingThumbnails","thumbnailFallback"]){
+  for(const key of ["todayIsolation","inventoryActions","restorationSections","photoDraftPreserved","stockMatchingNested","favouriteMenus","favouriteSort","favouriteToolbarSort","favouriteFailurePreserved","shortlistLoaded","shortlistFailurePreserved","listingInitial","listingStatsVisible","listingHeaderSort","listingToolbarSort","duplicateScope","zeroFavourites","emptyListings","bundleSearch","financePriority","marketplaceCards","settingsDraft","settingsTabAccessibility","concurrentNotices","noticeDismiss","dialogLocked","photoFilePreserved","cancelPreservesDraft","reconciliationIsolated","auditStops","auditResumes","cameraCancelled","largeInventory","approxDateSort","currencySort","rawCurrency","financeFailureLabel","financeRecovery","settingsSerialized","diagnosticsStops","diagnosticsResumes","healthConsistent","noticeDedup","noticeBound","listingThumbnails","thumbnailFallback","learningCoverage","learningHorizon","learningFailure","learningRecovery","learningReset","photoLibrary","photoOrder","photoEdit","photoAnalysis","photoUpload","photoLibraryFits","photoIndex","photoIndexQueued","photoBatchPreview","photoBatchApplied","bookDiscovery","bookDiscoveryFits","bookReview","bookQuoteInvalidated","bookRecalculated","bookReviewBack","ageingHoldings","ageingForecast","ageingValidation","purchaseEstimate","purchaseApply","purchasePlan","purchaseDrops","publicationDraft","publicationSaved","publicationPlanner","publicationTiming","crossPriorities","experimentCreated","experimentConfirmed","modelPolicy","modelTraining"]){
     assert.equal(result[key],true,width+"px "+key+": "+JSON.stringify(result));
   }
   for(const [name,metrics] of Object.entries(result.pages)){

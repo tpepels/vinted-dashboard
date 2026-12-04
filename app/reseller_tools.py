@@ -19,15 +19,18 @@ from pydantic import BaseModel, Field, StrictInt, model_validator
 from sqlalchemy import select, update
 from PIL import Image, ImageOps
 
-from app import db, models
+from app import db, models, photo_library, cross_listing_priority, model_registry, selling_experiments, valuation_calibration
+from app.learning_models import SellingExperiment
 from app.auth import RequestContext, require_context, require_write_context
 from app.book_costs import effective_item_cost
+from app import book_bundles, inventory_ageing, learning_data, purchasing_intelligence as purchasing, survival, publication_planning as publication
 from app.constants import KNOWN_ITEM_CATEGORIES
 from app.category_fields import CATEGORY_FIELDS, validate_custom_name, rename_custom_attribute, rename_custom_preferences
 from app.vinted_favourites import serialize_favourite
-from app.product_models import SellerWorkflowState
+from app.product_models import SellerWorkflowState, ListingIntervention
 from app.reseller_models import RestorationPhoto, SourcingAssessment, ExpenseRecord, SaleFinancialReview
-from app.reseller_repository import MODELS, records as domain_records, get_record, find_key, write_payload
+from app.photo_api import list_photo_summaries
+from app.reseller_repository import MODELS, records as domain_records, get_record, find_key, write_payload, lock_workspace as _lock
 from app.reseller_economics import calculate_deal, bundle_totals, cost_allocation, group_finance, sale_financial_inputs, review_matches, stock_economics, effective_ask
 from app.seller_workflows import states_for, preparation_stage, validate_preparation_stage
 from app.sale_costs import sale_acquisition_cost, sale_book_quantity
@@ -85,9 +88,22 @@ class SourceInput(BaseModel):
     difficulty: Literal["unknown", "easy", "moderate", "difficult", "specialist"] = "unknown"
     authenticity: Literal["unknown", "review", "verified", "suspect"] = "unknown"
     expected_days: Annotated[StrictInt, Field(ge=0, le=3650)] | None = None
+    sale_probability_90_bps: Annotated[StrictInt, Field(ge=0, le=10000)] | None = None
+    labour_hour_cents: Money = 0
     note: Text = ""
     deal: Deal = Field(default_factory=Deal)
     comparables: list[Comparable] = Field(default_factory=list, max_length=30)
+
+
+class PurchasePlanInput(BaseModel):
+    month: Annotated[str, Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")]
+    currency: Currency = "EUR"
+    budget_cents: Money | None = None
+    unrecorded_cents: Money = 0
+    candidate_ids: list[uuid.UUID] | None = Field(default=None,max_length=100)
+    allow_manual_prices: bool = False
+    allow_manual_probability: bool = False
+    objective: Literal["realized_profit","cash_recovery"] = "realized_profit"
 
 
 class CatalogInput(BaseModel):
@@ -169,6 +185,41 @@ class BundleInput(BaseModel):
     target_profit_cents: Money = 0
 
 
+class PublicationPlanInput(BaseModel):
+    mode: Literal["publish","relist"] = "publish"
+    original_listing_id: uuid.UUID | None = None
+    title: Annotated[str, Field(max_length=100)]
+    description: Annotated[str, Field(max_length=5000)]
+    price_cents: Money | None = None
+    scheduled_at: datetime | None = None
+    photo_digest: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+    reviewed: bool = False
+    revision: str | None = None
+
+
+class PublicationCompletion(BaseModel):
+    listing_id: uuid.UUID
+    revision: str
+    confirm: bool = False
+
+
+class PublicationCancel(BaseModel):
+    revision: str
+    confirm: bool = False
+
+
+class BookDiscoveryInput(BaseModel):
+    currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")] = "EUR"
+    max_unit_cents: Money = 1000
+    min_age_days: Annotated[StrictInt, Field(ge=0, le=3650)] = 0
+    size: Annotated[StrictInt, Field(ge=2, le=10)] = 4
+    discount_bps: Annotated[StrictInt, Field(ge=0, le=10000)] = 1000
+    fee_bps: Percent = 0
+    fixed_cents: Money = 0
+    target_profit_cents: Money = 0
+    allow_estimates: bool = False
+
+
 class PurchaseInput(BaseModel):
     sku: Annotated[str, Field(min_length=1, max_length=100)]
     purchase_cents: Money
@@ -181,11 +232,6 @@ class PurchaseInput(BaseModel):
 
 def _now():
     return datetime.now(timezone.utc)
-
-
-def _lock(session, workspace_id):
-    session.execute(update(models.Workspace).where(models.Workspace.id == workspace_id)
-                    .values(updated_at=models.Workspace.updated_at))
 
 
 def _owned(session, model, identity, workspace_id):
@@ -382,6 +428,154 @@ def change_custom_field(payload: CustomFieldChange, context: RequestContext = De
 @router.post("/calculate")
 def deal_calculator(payload: Deal, context: RequestContext = Depends(require_context)):
     return calculate_deal(payload.model_dump())
+
+
+def _purchase_model(session, ws, now):
+    since=now-timedelta(days=365)
+    try:
+        from app.model_registry import inference
+        return inference(session,ws,learning_data.read_events(session,ws,since,now),since,now)
+    except learning_data.LearningDataLimit:
+        return None
+
+
+def _purchase_scenario(data, history, model, today, calibrated=None):
+    valuation=purchasing.valuation(data,history,today)
+    if calibrated is not None:valuation["calibration"]=valuation_calibration.predict(calibrated,data)
+    deal=data["deal"]
+    price=deal.get("sale_cents") or valuation.get("suggested_sale_cents")
+    features={"channel":"vinted","price_cents":price,"currency":deal["currency"],
+              "views":None,"favourites":None,"attributes":{"category":data["category"],
+              "brand":data.get("brand"),"model":data.get("model"),"condition":data.get("condition")}}
+    forecast=model.initial_observation_scenario(features) if model and price else None
+    return {"valuation":valuation,"scenario":purchasing.scenario(data,valuation,forecast)}
+
+
+@router.post("/purchase-intelligence/estimate")
+def purchase_estimate(payload: SourceInput,context: RequestContext=Depends(require_context)):
+    if payload.category not in KNOWN_ITEM_CATEGORIES:
+        raise HTTPException(422,"Unknown category")
+    now=_now();data=payload.model_dump(mode="json")
+    with db.session_scope() as session:
+        ws=context.workspace.id
+        if payload.favourite_id:
+            _owned(session,models.VintedFavourite,payload.favourite_id,ws)
+        try:
+            calibrated=valuation_calibration.calibrate(valuation_calibration.read_sales(session,ws,now),now-timedelta(days=730),now)
+        except ValueError as exc:
+            raise HTTPException(422,str(exc)) from exc
+        return _purchase_scenario(data,purchasing.completed_sales(session,ws,now),
+                                  _purchase_model(session,ws,now),now.date(),calibrated)
+
+
+@router.post("/purchase-intelligence/plan")
+def purchase_plan(payload:PurchasePlanInput,context:RequestContext=Depends(require_context)):
+    import calendar
+    now=_now()
+    start=Date.fromisoformat(payload.month+"-01")
+    end=start.replace(day=calendar.monthrange(start.year,start.month)[1])
+    with db.session_scope() as session:
+        ws=context.workspace.id
+        finance=_financial_report(session,ws,start,end)
+        month=next((m for m in finance["months"] if m["month"]==payload.month and m["currency"]==payload.currency),{})
+        saved_budget=month.get("budget_cents")
+        budget=payload.budget_cents if payload.budget_cents is not None else saved_budget
+        if budget is None:
+            raise HTTPException(422,"Set a monthly budget or enter a planning budget")
+        spent=month.get("sourcing_cents",0)
+        remaining=max(0,budget-spent-payload.unrecorded_cents)
+        sources=_records(session,ws,["source"])
+        if payload.candidate_ids is not None:
+            wanted=set(payload.candidate_ids)
+            if not wanted <= {r.id for r in sources}:raise HTTPException(404,"Candidate not found")
+            sources=[r for r in sources if r.id in wanted]
+        candidates=[];eligible=[];identities={}
+        history=purchasing.completed_sales(session,ws,now)
+        model=_purchase_model(session,ws,now)
+        for row in sorted(sources,key=lambda r:str(r.id)):
+            data=_serialize(row)
+            deal=dict(data["deal"])
+            if data.get("inventory_id") or data["status"] not in {"watch","review"} or deal["currency"]!=payload.currency:
+                continue
+            reason=None;identity=None
+            if row.subject_id:
+                fav=_owned(session,models.VintedFavourite,row.subject_id,ws)
+                identity=("vinted",fav.external_id)
+                if fav.removed_at or str(fav.status or "").casefold() not in {"active","available"}:
+                    reason="favourite_unavailable"
+                elif fav.currency!=payload.currency or fav.price_cents is None:
+                    reason="missing_current_price"
+                elif now-fav.last_seen_at>timedelta(days=3):
+                    reason="stale_favourite"
+                else:
+                    deal["purchase_cents"]=fav.price_cents
+            if identity is None and data.get("url"):
+                url=urlsplit(data["url"]);match=re.search(r"/items/(\d+)",url.path)
+                identity=("vinted",match.group(1)) if match and (url.hostname or "").startswith(("www.vinted.","vinted.")) else ("url",url.netloc.lower(),url.path.rstrip("/"))
+            result=_purchase_scenario({**data,"deal":deal},history,model,now.date())
+            s=result["scenario"]
+            value=s.get("expected_realized_profit_90_cents" if payload.objective=="realized_profit" else "expected_cash_90_cents")
+            cost=s.get("investment_cents")
+            if not reason:
+                if data["category"]=="bag" and data.get("authenticity")!="verified":reason="authentication_review"
+                elif s["status"]!="scenario":reason="missing_resale_price"
+                elif s["price_source"]=="manual" and not payload.allow_manual_prices:reason="manual_price_assumption"
+                elif s.get("probability_source")=="manual" and not payload.allow_manual_probability:reason="manual_probability_assumption"
+                elif value is None:reason="missing_probability"
+                elif value<=0:reason="nonpositive_objective"
+                elif cost is None or cost>remaining:reason="over_budget"
+            ident=str(row.id)
+            record={"id":ident,"title":data["title"],"reason":reason,**s}
+            candidates.append(record)
+            if reason is None:
+                if identity is not None:identities[ident]=identity
+                eligible.append({"id":ident,"cost_cents":cost,"value_cents":value,"group":identity})
+        try:
+            plan=purchasing.optimize(eligible,remaining)
+        except ValueError as exc:
+            raise HTTPException(422,str(exc)) from exc
+        selected=set(plan["selected_ids"])
+        selected_groups={identities[i] for i in selected if i in identities}
+        for candidate in candidates:
+            ident=candidate["id"]
+            if ident not in selected and identities.get(ident) in selected_groups:
+                candidate["reason"]="duplicate_candidate"
+        return {"currency":payload.currency,"month":payload.month,"budget_cents":budget,
+                "recorded_sourcing_cents":spent,"unrecorded_cents":payload.unrecorded_cents,
+                "available_cents":remaining,"unknown_date_orders":finance["unknown_date_orders"],
+                "unresolved_acquisitions":len(finance["unresolved_acquisitions"]),
+                "objective":payload.objective,"candidates":candidates,**plan}
+
+
+@router.get("/purchase-intelligence/price-drops")
+def purchase_price_drops(context:RequestContext=Depends(require_context)):
+    now=_now()
+    with db.session_scope() as session:
+        ws=context.workspace.id
+        sources={r.subject_id:r for r in _records(session,ws,["source"]) if r.subject_id}
+        rows=[]
+        for fav in session.scalars(select(models.VintedFavourite).where(
+                models.VintedFavourite.workspace_id==ws,models.VintedFavourite.removed_at.is_(None))):
+            if str(fav.status or "").casefold() not in {"active","available"} or now-fav.last_seen_at>timedelta(days=3):
+                continue
+            data=serialize_favourite(fav);p=data.get("price_change") or {}
+            if not isinstance(p,dict):continue
+            before,after=p.get("before"),p.get("after")
+            if type(before) is not int or type(after) is not int or before<=after or after!=fav.price_cents or p.get("currency")!=fav.currency:
+                continue
+            try:
+                at=datetime.fromisoformat(p["at"].replace("Z","+00:00"))
+                if not at.tzinfo or not timedelta(0)<=now-at<=timedelta(days=30):continue
+            except (ValueError,TypeError,KeyError,AttributeError):continue
+            source=sources.get(fav.id)
+            if source and source.data.get("status") in {"bought","pass"}:continue
+            ceiling=calculate_deal(source.data["deal"])["max_purchase_cents"] if source and source.data["deal"]["currency"]==fav.currency and source.data["deal"].get("sale_cents") else None
+            rows.append({"id":str(fav.id),"source_id":str(source.id) if source else None,
+                         "title":fav.title,"url":fav.url,"currency":fav.currency,
+                         "before_cents":before,"price_cents":after,"drop_bps":round((before-after)*10000/before),
+                         "observed_at":p["at"],"max_purchase_cents":ceiling,
+                         "within_ceiling":after<=ceiling if ceiling is not None else None})
+        return {"rows":sorted(rows,key=lambda r:(r["within_ceiling"] is not True,-r["drop_bps"],r["id"]))}
 
 
 def _source_details(session, ws, row, favourite=None):
@@ -630,7 +824,7 @@ def item_tools(item_id: uuid.UUID,context: RequestContext = Depends(require_cont
         item=_owned(session,models.InventoryItem,item_id,context.workspace.id)
         rows=_records(session,context.workspace.id,["restoration","expense"],item.id)
         photos=session.execute(select(RestorationPhoto.id,RestorationPhoto.created_at,RestorationPhoto.label,RestorationPhoto.phase,RestorationPhoto.task_id).where(
-            RestorationPhoto.workspace_id==context.workspace.id,RestorationPhoto.item_id==item.id)).all()
+            RestorationPhoto.workspace_id==context.workspace.id,RestorationPhoto.item_id==item.id,RestorationPhoto.phase!="listing")).all()
         expenses=[_serialize(row) for row in rows if row.kind=="expense" and row.data["scope"] in {"item","acquisition"}]
         item_expenses=[e for e in expenses if e["scope"]=="item"]
         extras,minutes=_unit_extras(item,item_expenses)
@@ -641,7 +835,8 @@ def item_tools(item_id: uuid.UUID,context: RequestContext = Depends(require_cont
         return {"item":{"id":str(item.id),"title":item.title,"sku":item.sku,"category":item.category,
             "currency":item.currency or "EUR","cost_cents":cost,"quantity":item.quantity,"attributes":item.attributes},
             "restoration":restore,"expenses":expenses,"extra_unit_cents":extras,"minutes_per_unit":minutes,
-            "photos":[{"id":str(p.id),"date":p.created_at.isoformat(),"label":p.label,"phase":p.phase,"task_id":p.task_id} for p in photos]}
+            "photos":[{"id":str(p.id),"date":p.created_at.isoformat(),"label":p.label,"phase":p.phase,"task_id":p.task_id} for p in photos],
+            "listing_photos":list_photo_summaries(session,context.workspace.id,item.id)}
 
 
 @router.put("/items/{item_id}/restoration")
@@ -676,11 +871,7 @@ async def add_photo(item_id:uuid.UUID,photo:UploadFile=File(...),label: str=Form
     blob=await photo.read(8*1024*1024+1)
     if not blob or len(blob)>8*1024*1024: raise HTTPException(413,"Photo limit is 8 MB")
     try:
-        with Image.open(io.BytesIO(blob)) as img:
-            if img.width*img.height>30_000_000: raise ValueError("Image too large")
-            img=ImageOps.exif_transpose(img).convert("RGB")
-            img.thumbnail((1600,1600))
-            out=io.BytesIO();img.save(out,format="JPEG",quality=82)
+        normalized, captured = photo_library.prepare(blob)
     except Exception as exc:
         raise HTTPException(422,"Use a supported image under 30 megapixels") from exc
     with db.session_scope() as session:
@@ -688,13 +879,13 @@ async def add_photo(item_id:uuid.UUID,photo:UploadFile=File(...),label: str=Form
         _lock(session,ws)
         item=_owned(session,models.InventoryItem,item_id,ws)
         if item.category!="bag": raise HTTPException(422,"Defect photos are available for bags")
-        count=len(session.execute(select(RestorationPhoto.id).where(RestorationPhoto.workspace_id==ws,RestorationPhoto.item_id==item.id)).all())
+        count=len(session.execute(select(RestorationPhoto.id).where(RestorationPhoto.workspace_id==ws,RestorationPhoto.item_id==item.id,RestorationPhoto.phase!="listing")).all())
         if count>=20: raise HTTPException(422,"Maximum 20 defect photos per bag")
         if task_id:
             restoration=find_key(session,ws,"restoration",str(item.id))
             if not restoration or task_id not in {str(t.get("id")) for t in restoration.data.get("tasks",[])}:
                 raise HTTPException(422,"Select a saved repair task")
-        row=_save(session,ws,"photo",{"jpeg":base64.b64encode(out.getvalue()).decode(),"label":label,"phase":phase,"task_id":task_id or None},subject=item.id)
+        row=_save(session,ws,"photo",{"jpeg":base64.b64encode(normalized).decode(),"label":label,"phase":phase,"task_id":task_id or None},subject=item.id)
         return {"id":str(row.id)}
 
 
@@ -809,6 +1000,8 @@ def delete_record(record_id:uuid.UUID,context:RequestContext=Depends(require_wri
         if row.kind not in {"expense","source","catalog","photo","budget"}: raise HTTPException(422,"Record cannot be deleted")
         if row.kind=="source" and row.data.get("inventory_id") or row.kind=="expense" and row.record_key:
             raise HTTPException(409,"This record belongs to a recorded purchase")
+        if row.kind=="photo":
+            _owned(session,models.InventoryItem,row.subject_id,ws)
         if row.kind=="expense":
             scope=row.data["scope"]
             related=[row.subject_id] if scope=="sale" else session.execute(select(models.Sale.id).where(
@@ -822,6 +1015,392 @@ def delete_record(record_id:uuid.UUID,context:RequestContext=Depends(require_wri
 
 def _ask(item,listings):
     return effective_ask(item,listings)[0]
+
+
+def _publication_record(session,ws,item_id):
+    return session.get(SellerWorkflowState,(ws,"publication:"+str(item_id)))
+
+
+def _publication_listings(session,ws,item_id):
+    return list(session.scalars(select(models.ChannelListing).where(models.ChannelListing.workspace_id==ws,
+                          models.ChannelListing.inventory_item_id==item_id,models.ChannelListing.channel=="vinted")))
+
+
+def _publication_listing(r):
+    return {"id":str(r.id),"title":r.title,"status":r.status,"url":r.url,
+            "external_id":r.external_id,"price_cents":r.price_cents,"currency":r.currency,
+            "first_seen_at":r.first_seen_at.isoformat() if r.first_seen_at else None,
+            "favourites":(r.extra or {}).get("favourites"),
+            "dashboard_removed":bool((r.extra or {}).get("dashboard_removed"))}
+
+
+def _publication_preview(session,ws,item_id,original=None):
+    item=_owned(session,models.InventoryItem,item_id,ws)
+    listings=_publication_listings(session,ws,item_id)
+    photos=list_photo_summaries(session,ws,item_id)
+    row=_publication_record(session,ws,item_id)
+    plan=dict(row.data) if row else None
+    if plan and plan["status"] in {"completed","cancelled"}:
+        plan=None
+    if original and not any(l.id==original for l in listings):
+        raise HTTPException(404,"Original listing is not linked to this stock")
+    if plan and original and plan.get("original_listing_id")!=str(original):
+        raise HTTPException(409,"This stock already has a different open publication plan")
+    draft=plan or publication.generate(item,listings,photos)
+    quality=publication.quality(item,draft,photos)
+    active=[l for l in listings if l.status=="active" and not (l.extra or {}).get("dashboard_removed")]
+    suggestions=[]
+    for l in active:
+        started=listing_started_at(l)
+        age=(_now()-started).days if started and started<=_now() else None
+        suggestions.append({**_publication_listing(l),"age_days":age})
+    return {"item":{"id":str(item.id),"sku":item.sku,"title":item.title,"category":item.category,
+                    "currency":item.currency or "EUR","quantity":item.quantity},
+            "draft":draft,"quality":quality,"photos":photos,
+            "listings":[_publication_listing(l) for l in listings],
+            "active_listings":suggestions,"plan":plan,"revision":row.updated_at.isoformat() if row else None,
+            "original_listing_id":plan.get("original_listing_id") if plan else str(original) if original else None}
+
+
+@router.get("/publication/items/{item_id}")
+def publication_preview(item_id:uuid.UUID,context:RequestContext=Depends(require_context)):
+    with db.session_scope() as session:return _publication_preview(session,context.workspace.id,item_id)
+
+
+@router.get("/publication/listings/{listing_id}")
+def publication_listing_preview(listing_id:uuid.UUID,context:RequestContext=Depends(require_context)):
+    with db.session_scope() as session:
+        ws=context.workspace.id
+        listing=_owned(session,models.ChannelListing,listing_id,ws)
+        if listing.channel!="vinted" or not listing.inventory_item_id:
+            raise HTTPException(422,"Link the Vinted listing to physical stock first")
+        return _publication_preview(session,ws,listing.inventory_item_id,listing_id)
+
+
+@router.get("/publication/plans")
+def publication_plans(context:RequestContext=Depends(require_context)):
+    with db.session_scope() as session:
+        ws=context.workspace.id
+        states=states_for(session,ws)
+        items={str(r.id):r for r in session.scalars(select(models.InventoryItem).where(models.InventoryItem.workspace_id==ws))}
+        active={str(x) for x in session.scalars(select(models.ChannelListing.inventory_item_id).where(
+            models.ChannelListing.workspace_id==ws,models.ChannelListing.channel=="vinted",
+            models.ChannelListing.status=="active",models.ChannelListing.inventory_item_id.is_not(None)))}
+        rows=[]
+        for key,data in states.items():
+            if not key.startswith("publication:"):continue
+            item=items.get(key.split(":",1)[1])
+            if not item:continue
+            rows.append({**data,"item_id":str(item.id),"stock_title":item.title,"sku":item.sku,
+                         "stock_available":item.status=="active" and item.quantity>0 and is_physical(item)})
+        planned={r["item_id"] for r in rows if r["status"] in {"draft","ready","scheduled"}}
+        available=[{"id":i,"title":r.title,"sku":r.sku,"category":r.category}
+                   for i,r in items.items() if r.status=="active" and r.quantity>0 and is_physical(r) and i not in active and i not in planned]
+        history=[data for key,data in states.items() if key.startswith("publication-history:")]
+        return {"plans":sorted(rows,key=lambda r:(r.get("scheduled_at") or "9999",r["item_id"])),
+                "unlisted":sorted(available,key=lambda r:(r["title"].casefold(),r["id"])),
+                "history":sorted(history,key=lambda r:r.get("finished_at",""),reverse=True)[:100]}
+
+
+@router.get("/publication/timing")
+def publication_timing(days:int=365,timezone_name:str="UTC",category:str|None=None,context:RequestContext=Depends(require_context)):
+    from zoneinfo import ZoneInfoNotFoundError
+    if not 30<=days<=730 or len(timezone_name)>100:
+        raise HTTPException(422,"Choose a 30–730 day history and valid timezone")
+    now=_now()
+    try:
+        with db.session_scope() as session:
+            return publication.timing_report(session,context.workspace.id,now-timedelta(days=days),now,timezone_name,category)
+    except (ValueError,ZoneInfoNotFoundError) as exc:
+        raise HTTPException(422,str(exc)) from exc
+
+
+@router.put("/publication/items/{item_id}")
+def save_publication_plan(item_id:uuid.UUID,payload:PublicationPlanInput,context:RequestContext=Depends(require_write_context)):
+    now=_now()
+    with db.session_scope() as session:
+        ws=context.workspace.id;_lock(session,ws)
+        item=_owned(session,models.InventoryItem,item_id,ws)
+        if not is_physical(item) or item.quantity<=0 or item.status!="active":
+            raise HTTPException(422,"Confirm available physical stock")
+        row=_publication_record(session,ws,item_id)
+        if payload.revision!=(row.updated_at.isoformat() if row else None):
+            raise HTTPException(409,"Plan changed. Reopen the draft.")
+        previous=row.data if row and row.data["status"] in {"draft","ready","scheduled"} else None
+        listings=_publication_listings(session,ws,item_id)
+        active=[l for l in listings if l.status=="active" and not (l.extra or {}).get("dashboard_removed")]
+        old_id=str(payload.original_listing_id) if payload.original_listing_id else None
+        if previous and (previous["mode"]!=payload.mode or previous.get("original_listing_id")!=old_id):
+            raise HTTPException(409,"Cancel the open plan before changing its original listing")
+        if payload.mode=="relist":
+            original=next((l for l in listings if l.id==payload.original_listing_id),None)
+            if original is None:raise HTTPException(404,"Original listing is not linked to this stock")
+            if not previous and (original not in active or len(active)!=1):
+                raise HTTPException(422,"Select the single active original listing")
+            if original.status=="sold":raise HTTPException(409,"Original listing is sold")
+        elif old_id is not None or (not previous and active):
+            raise HTTPException(409,"Existing active listing; use reviewed relisting instead")
+        photos=list_photo_summaries(session,ws,item_id)
+        if payload.photo_digest!=publication.photo_digest(photos):
+            raise HTTPException(409,"Photo order or content changed. Reopen and review.")
+        data=payload.model_dump(mode="json",exclude={"revision"})
+        data.update({"title":payload.title.strip(),"description":payload.description.strip(),
+                     "currency":item.currency or "EUR","item_id":str(item.id),
+                     "plan_id":previous["plan_id"] if previous else str(uuid.uuid4()),
+                     "created_at":previous["created_at"] if previous else now.isoformat(),
+                     "stock_title":item.title,"sku":item.sku})
+        if payload.scheduled_at and (payload.scheduled_at.tzinfo is None or
+            not payload.reviewed or (payload.scheduled_at<now and (not previous or previous.get("scheduled_at")!=data["scheduled_at"]))):
+            raise HTTPException(422,"Review the draft and use a future timezone-aware schedule")
+        quality=publication.quality(item,data,photos)
+        if payload.reviewed and any(c["blocking"] for c in quality["checks"]):
+            raise HTTPException(422,"Resolve blocking draft checks before marking reviewed")
+        data["status"]="scheduled" if payload.scheduled_at else "ready" if payload.reviewed else "draft"
+        if row is None:
+            row=SellerWorkflowState(workspace_id=ws,task_key="publication:"+str(item_id))
+            session.add(row)
+        row.data=data;row.updated_at=now;session.flush()
+        return {"plan":data,"quality":quality,"revision":row.updated_at.isoformat()}
+
+
+def _archive_publication(session,ws,row,data,now):
+    row.data=data;row.updated_at=now
+    key="publication-history:"+data["plan_id"]
+    archive=session.get(SellerWorkflowState,(ws,key))
+    if archive is None:
+        session.add(SellerWorkflowState(workspace_id=ws,task_key=key,data=data,updated_at=now))
+
+
+@router.post("/publication/items/{item_id}/complete")
+def complete_publication_plan(item_id:uuid.UUID,payload:PublicationCompletion,context:RequestContext=Depends(require_write_context)):
+    if not payload.confirm:raise HTTPException(422,"Confirm manual publication and stock linkage")
+    now=_now()
+    with db.session_scope() as session:
+        ws=context.workspace.id;_lock(session,ws)
+        item=_owned(session,models.InventoryItem,item_id,ws)
+        row=_publication_record(session,ws,item_id)
+        if row is None:raise HTTPException(404,"Publication plan not found")
+        plan=row.data
+        if plan["status"]=="completed" and plan.get("new_listing_id")==str(payload.listing_id):
+            return {"plan":plan,"already_completed":True}
+        if payload.revision!=row.updated_at.isoformat() or plan["status"] not in {"ready","scheduled"}:
+            raise HTTPException(409,"Review and reopen the saved plan first")
+        if not is_physical(item) or item.quantity<=0 or item.status!="active":
+            raise HTTPException(409,"Physical stock is unavailable")
+        listings=_publication_listings(session,ws,item_id)
+        new=next((l for l in listings if l.id==payload.listing_id),None)
+        original=next((l for l in listings if str(l.id)==plan.get("original_listing_id")),None)
+        if not new or new.status!="active" or (new.extra or {}).get("dashboard_removed") or new is original:
+            raise HTTPException(422,"Sync and link the new active Vinted listing to the same physical stock")
+        created=datetime.fromisoformat(plan["created_at"])
+        if not new.first_seen_at or new.first_seen_at<created:
+            raise HTTPException(422,"Replacement must be observed after the plan was created")
+        if plan["mode"]=="relist" and (original is None or original.status not in {"inactive","ended"}):
+            raise HTTPException(409,"Sync removal of the original listing before recording the replacement")
+        if any(l.id!=new.id and l.status=="active" and not (l.extra or {}).get("dashboard_removed") for l in listings):
+            raise HTTPException(409,"Another active Vinted listing still refers to this stock")
+        photos=list_photo_summaries(session,ws,item_id)
+        if publication.photo_digest(photos)!=plan["photo_digest"]:
+            raise HTTPException(409,"Photo set changed; review and save the plan again")
+        event=ListingIntervention(workspace_id=ws,listing_id=new.id,kind="relist" if original else "publication",
+                                  happened_at=now,note="Seller confirmed manual publication; plan "+plan["plan_id"]+
+                                  ("; original "+str(original.id) if original else ""),price_cents=new.price_cents)
+        session.add(event);session.flush()
+        finished={**plan,"status":"completed","finished_at":now.isoformat(),
+                  "new_listing_id":str(new.id),"intervention_id":str(event.id)}
+        _archive_publication(session,ws,row,finished,now)
+        return {"plan":finished,"already_completed":False}
+
+
+@router.post("/publication/items/{item_id}/cancel")
+def cancel_publication_plan(item_id:uuid.UUID,payload:PublicationCancel,context:RequestContext=Depends(require_write_context)):
+    if not payload.confirm:raise HTTPException(422,"Confirm cancellation")
+    now=_now()
+    with db.session_scope() as session:
+        ws=context.workspace.id;_lock(session,ws);_owned(session,models.InventoryItem,item_id,ws)
+        row=_publication_record(session,ws,item_id)
+        if not row:raise HTTPException(404,"Publication plan not found")
+        if payload.revision!=row.updated_at.isoformat() or row.data["status"] not in {"draft","ready","scheduled"}:
+            raise HTTPException(409,"Plan changed or already finished")
+        data={**row.data,"status":"cancelled","finished_at":now.isoformat()}
+        _archive_publication(session,ws,row,data,now)
+        return {"plan":data}
+
+
+class TrainingPolicyInput(BaseModel):
+    enabled: bool = False
+    days: Annotated[StrictInt, Field(ge=90,le=730)] = 365
+    interval_days: Annotated[StrictInt, Field(ge=1,le=30)] = 7
+
+class ModelActivation(BaseModel):
+    version_id: uuid.UUID | None = None
+    confirm: bool = False
+
+class ExperimentInput(BaseModel):
+    kind: Literal["price","cover","description","relist","timing","bundle"]
+    title: Annotated[str, Field(min_length=1,max_length=150)]
+    item_ids: list[uuid.UUID] = Field(min_length=2,max_length=200)
+    horizon_days: Literal[7,30,90] = 30
+    timezone: Annotated[str, Field(max_length=100)] = "UTC"
+    confirm: bool = False
+
+class ExperimentConfirmation(BaseModel):
+    listing_ids: list[uuid.UUID] = Field(min_length=1,max_length=2)
+    confirm: bool = False
+
+@router.get("/learning/models")
+def model_status(context:RequestContext=Depends(require_context)):
+    with db.session_scope() as session:return model_registry.status(session,context.workspace.id)
+
+@router.put("/learning/policy")
+def model_policy(payload:TrainingPolicyInput,context:RequestContext=Depends(require_write_context)):
+    with db.session_scope() as session:
+        ws=context.workspace.id;_lock(session,ws)
+        previous=model_registry.policy(session,ws) or {}
+        model_registry.save_policy(session,ws,{**previous,**payload.model_dump(),
+            "next_at":learning_data.iso(_now()) if payload.enabled else None})
+    return {"saved":True}
+
+@router.post("/learning/train")
+def train_model(payload:TrainingPolicyInput,context:RequestContext=Depends(require_write_context)):
+    with db.session_scope() as session:
+        ws=context.workspace.id;_lock(session,ws)
+        job=model_registry.queue_locked(session,ws,{"days":payload.days,"scheduled":False},_now())
+        return {"job_id":str(job.id),"status":job.status}
+
+@router.post("/learning/activate")
+def activate_model(payload:ModelActivation,context:RequestContext=Depends(require_write_context)):
+    if not payload.confirm:raise HTTPException(422,"Confirm model activation or rollback")
+    try:
+        with db.session_scope() as session:
+            ws=context.workspace.id;_lock(session,ws);model_registry.activate(session,ws,payload.version_id)
+    except ValueError as exc:raise HTTPException(422,str(exc)) from exc
+    return {"saved":True}
+
+@router.get("/experiments")
+def experiment_list(context:RequestContext=Depends(require_context)):
+    with db.session_scope() as session:
+        return {"protocols":selling_experiments.PROTOCOLS,"rows":[{"id":str(row.id),"title":row.data["title"],
+            "kind":row.data["kind"],"status":row.data["status"],"deadline":row.data["deadline"],
+            "assigned":len(row.data["assignments"])} for row in selling_experiments.experiments(session,context.workspace.id)]}
+
+@router.get("/experiments/candidates")
+def experiment_candidates(kind:Literal["price","cover","description","relist","timing","bundle"],
+                          context:RequestContext=Depends(require_context)):
+    with db.session_scope() as session:
+        return {"rows":selling_experiments.candidates(session,context.workspace.id,kind,_now())}
+
+@router.post("/experiments")
+def create_experiment(payload:ExperimentInput,context:RequestContext=Depends(require_write_context)):
+    if not payload.confirm:raise HTTPException(422,"Confirm the randomized experiment protocol")
+    try:
+        with db.session_scope() as session:
+            ws=context.workspace.id;_lock(session,ws)
+            row=selling_experiments.create(session,ws,payload.kind,payload.title,[str(i) for i in payload.item_ids],
+                payload.horizon_days,payload.timezone,_now())
+            return {"id":str(row.id)}
+    except (ValueError,KeyError) as exc:raise HTTPException(422,str(exc)) from exc
+
+def _experiment(session,ws,ident):
+    row=session.get(SellingExperiment,ident)
+    if row is None or row.workspace_id!=ws:raise HTTPException(404,"Experiment not found")
+    return row
+
+@router.get("/experiments/{experiment_id}")
+def experiment_details(experiment_id:uuid.UUID,context:RequestContext=Depends(require_context)):
+    with db.session_scope() as session:
+        ws=context.workspace.id
+        try:return selling_experiments.details(session,ws,_experiment(session,ws,experiment_id),_now())
+        except ValueError as exc:raise HTTPException(422,str(exc)) from exc
+
+@router.post("/experiments/{experiment_id}/assignments/{assignment_id}/confirm")
+def confirm_experiment(experiment_id:uuid.UUID,assignment_id:uuid.UUID,payload:ExperimentConfirmation,
+                       context:RequestContext=Depends(require_write_context)):
+    try:
+        with db.session_scope() as session:
+            ws=context.workspace.id;_lock(session,ws);row=_experiment(session,ws,experiment_id)
+            selling_experiments.confirm(session,ws,row,str(assignment_id),[str(i) for i in payload.listing_ids],_now(),payload.confirm)
+    except ValueError as exc:raise HTTPException(422,str(exc)) from exc
+    return {"saved":True}
+
+@router.post("/experiments/{experiment_id}/finish")
+def finish_experiment(experiment_id:uuid.UUID,context:RequestContext=Depends(require_write_context)):
+    with db.session_scope() as session:
+        ws=context.workspace.id;_lock(session,ws);row=_experiment(session,ws,experiment_id)
+        if row.data["status"]=="running":
+            row.data={**row.data,"status":"finished" if _now()>=datetime.fromisoformat(row.data["deadline"]) else "stopped_early",
+                      "finished_at":learning_data.iso(_now())}
+    return {"saved":True}
+
+
+@router.get("/cross-list/priorities")
+def cross_priorities(channel: str="vestiaire", currency: Currency="EUR", fee_bps: Annotated[int, Field(ge=0,le=9900)]=0,
+                     fixed_cents: Annotated[int, Field(ge=0,le=100_000_000)]=0,
+                     minimum_profit_cents: Annotated[int, Field(ge=0,le=100_000_000)]=0,
+                     context: RequestContext=Depends(require_context)):
+    if channel not in cross_listing_priority.DESTINATIONS:
+        raise HTTPException(422,"Unsupported destination")
+    with db.session_scope() as session:
+        return cross_listing_priority.report(session,context.workspace.id,channel,currency,
+                                             fee_bps,fixed_cents,minimum_profit_cents)
+
+
+@router.get("/ageing")
+def ageing_report(days:int=365,context:RequestContext=Depends(require_context)):
+    if not 30<=days<=730:
+        raise HTTPException(422,"Choose 30–730 history days")
+    end=_now()
+    try:
+        with db.session_scope() as session:
+            return inventory_ageing.build_report(session,context.workspace.id,end-timedelta(days=days),end)
+    except learning_data.LearningDataLimit as exc:
+        raise HTTPException(422,str(exc)) from exc
+
+
+@router.post("/books/discover")
+def discover_books(payload:BookDiscoveryInput,context:RequestContext=Depends(require_context)):
+    with db.session_scope() as session:
+        ws=context.workspace.id
+        items=session.execute(select(models.InventoryItem).where(
+            models.InventoryItem.workspace_id==ws,models.InventoryItem.category=="book",
+            models.InventoryItem.status=="active",models.InventoryItem.quantity>0)).scalars().all()
+        listings=defaultdict(list)
+        for listing in session.execute(select(models.ChannelListing).where(
+            models.ChannelListing.workspace_id==ws,models.ChannelListing.status=="active")).scalars():
+            if not (listing.extra or {}).get("dashboard_removed"):
+                listings[listing.inventory_item_id].append(listing)
+        expenses,_=_expense_map(domain_records(session,ws,["expense"]))
+        rows=[]
+        now=_now()
+        for item in items:
+            if not is_physical(item):
+                continue
+            attrs=item.attributes or {}
+            custom=attrs.get("custom_fields") or {}
+            custom={str(k).casefold():v for k,v in custom.items()} if isinstance(custom,dict) else {}
+            starts=[listing_started_at(l) for l in listings[item.id] if l.channel=="vinted"]
+            starts=[d for d in starts if d is not None and d<=now]
+            economics=stock_economics(item,expenses[item.id])
+            rows.append({"id":str(item.id),"title":item.title,"sku":item.sku,
+                         "isbn":book_bundles.edition_isbn(attrs.get("isbn")),
+                         "author":attrs.get("author"),"language":attrs.get("language"),
+                         "genre":attrs.get("genre") or custom.get("genre"),
+                         "series":attrs.get("series") or custom.get("series"),
+                         "currency":item.currency or "EUR","available":item.quantity,"quantity":1,
+                         "age_days":(now-min(starts)).days if starts else None,
+                         "ask_cents":_ask(item,listings[item.id]),
+                         "cost_cents":economics["actual_investment_cents"],
+                         "cost_source":economics["cost_source"],"estimated":economics["estimated"]})
+        values=payload.model_dump(exclude={"currency"})
+        matching=[r for r in rows if r["currency"]==payload.currency]
+        candidates=book_bundles.discover(matching,**values)
+        return {"physical_books":len(rows),"unconfirmed_stock":len(items)-len(rows),
+                "other_currency":len(rows)-len(matching),
+                "missing_isbn":sum(r["isbn"] is None for r in rows),
+                "missing_age":sum(r["age_days"] is None for r in rows),
+                "missing_cost":sum(r["cost_cents"] is None for r in rows),
+                "edition_groups":book_bundles.edition_groups(rows),
+                "candidate_count":len(candidates),"candidates":candidates[:100]}
 
 
 @router.post("/bundle")

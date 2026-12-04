@@ -108,6 +108,16 @@ def _store_stock_audit(payload: dict, workspace_id: uuid.UUID | None) -> dict:
     return run(resolved_workspace, job_id)
 
 
+def _photo_reindex(payload: dict, workspace_id: uuid.UUID | None) -> dict:
+    from app.photo_index import rebuild
+    return rebuild(_require_workspace("photo_reindex",workspace_id),bool(payload.get("ocr")))
+
+
+def _learning_train(payload: dict, workspace_id: uuid.UUID | None) -> dict:
+    from app.model_registry import train
+    return train(_require_workspace("learning_train",workspace_id),payload)
+
+
 def _noop(_payload: dict, _workspace_id: uuid.UUID | None) -> None:
     return
 
@@ -123,6 +133,8 @@ _JOB_HANDLERS = {
     "depop_sync": _sync_depop,
     "cross_channel_close": _cross_channel_close,
     "store_stock_audit": _store_stock_audit,
+    "photo_reindex": _photo_reindex,
+    "learning_train": _learning_train,
     "noop": _noop,
 }
 
@@ -157,6 +169,8 @@ def run_forever() -> None:
                 from app.service_status import touch
                 touch("worker", detail={"poll_seconds": POLL_SECONDS})
                 last_heartbeat = now
+                from app.model_registry import schedule_due
+                schedule_due()
             except Exception:
                 logger.exception("worker heartbeat is not ready yet")
         try:

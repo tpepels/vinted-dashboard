@@ -969,6 +969,7 @@ function metric(label, value, sub) {
 
 function authScreen(which) {
   flash("");
+  resetLearningReport();
   stopDiagnosticsPolling();
   stopStoreStockAuditPolling();
   stopBarcodeCamera();
@@ -1007,6 +1008,7 @@ async function init() {
     if (previousIdentity !== state.me?.user?.id + ":" + state.me?.workspace?.id) {
       resellerSessionEpoch++;
       settingsDraftDirty=false;
+      resetLearningReport();
       settingsDraftRevision++; settingsSave=null; settingsLoadSequence++;
       $("#settings-form").removeAttribute("aria-busy");
       const settingsButton = $("#settings-form button[type=submit], #settings-form button:not([type])");
@@ -1564,6 +1566,8 @@ function renderTodayWorkQueue(rows, total) {
   $$(".today-nav").forEach((button) => {
     button.onclick = async () => {
       const view = button.dataset.view;
+      if (button.dataset.kind === "vestiaire") { await openCrossList(button.dataset.target); openVestiaireReview(); return; }
+      if (button.dataset.kind === "publication" && globalThis.ResellerTools) { await globalThis.ResellerTools.openPublication(button.dataset.target); return; }
       if (button.dataset.kind === "source" && globalThis.ResellerTools) { await globalThis.ResellerTools.openSource(button.dataset.target); return; }
       if (button.dataset.kind==="price_drop") { await selectView("sourcing",{tab:"favourites"}); document.querySelector('[data-reseller-action="assess"][data-id="'+CSS.escape(button.dataset.target)+'"]')?.click();return; }
       if (button.dataset.kind === "duplicates" && globalThis.ResellerTools) { await globalThis.ResellerTools.openDuplicates(); return; }
@@ -2455,18 +2459,24 @@ function openVestiaireReview() {
   $("#vestiaire-price").value = draft.price_cents == null ? "" : (draft.price_cents / 100).toFixed(2);
   $("#vestiaire-external").value = listing?.external_id || "";
   $("#vestiaire-url").value = listing?.url || "";
-  $("#vestiaire-order").value = "";
-  $("#vestiaire-sale").value = "";
+  const order=(manual.orders||[]).find(row=>row.status!=="cancelled");
+  $("#vestiaire-order").value = order?.reference || "";
+  $("#vestiaire-sale").value = order?.amount_cents == null ? "" : (order.amount_cents/100).toFixed(2);
+  $("#vestiaire-history").textContent=(draft.history||[]).map(row=>row.status+" · "+new Date(row.at).toLocaleString()).join(" | ");
   const photos = (draft.image_urls || []).filter(url => /^https:\/\/images\d*\.vinted\.(net|com)\//i.test(url));
-  $("#vestiaire-photos").innerHTML = photos.map(url => '<img loading="lazy" referrerpolicy="no-referrer" src="' + esc(url) + '" alt="Source photo">').join("")
-    + '<p class="muted">' + photos.length + ' downloadable source photos. Supply your own original photos for any missing images.</p>';
+  const localPhotos = (manual.local_photos || []).filter(url => /^\/api\/app\/reseller\/photos\/[0-9a-f-]+(?:\?v=[0-9a-f]*)?$/i.test(url));
+  const selectedPhotos = localPhotos.length ? localPhotos : photos;
+  $("#vestiaire-photos").innerHTML = selectedPhotos.map(url => '<img loading="lazy" referrerpolicy="no-referrer" src="' + esc(url) + '" alt="Source photo">').join("")
+    + '<p class="muted">' + selectedPhotos.length + (localPhotos.length ? ' ordered local stock photos.' : ' downloadable source photos. Supply your own original photos for any missing images.') + '</p>';
   const live = listing?.status === "active";
   const sold = listing?.status === "sold";
-  $("#vestiaire-save").disabled = live || sold || !manual.stock;
+  $("#vestiaire-save").disabled = live || sold || draft.status==="submitted" || !manual.stock;
+  $("#vestiaire-ordered").disabled = !live;
+  $("#vestiaire-settled").disabled = !sold || !order || order.closed;
   $("#vestiaire-submitted").disabled = live || sold || !manual.stock;
   $("#vestiaire-active").disabled = sold || !manual.stock;
   $("#vestiaire-ended").disabled = !live && draft.status !== "submitted";
-  $("#vestiaire-sold").disabled = !live && !sold;
+  $("#vestiaire-sold").disabled = !live;
   $("#vestiaire-cancelled").disabled = !sold;
   $("#vestiaire-review").classList.remove("hidden");
   $("#vestiaire-review").scrollIntoView({behavior:"smooth",block:"nearest"});
@@ -2502,7 +2512,7 @@ async function saveVestiaire(action, button, {reopen=true} = {}) {
     }
     renderCrossList(current.data);
     flash("Vestiaire record saved locally.");
-    if (["active","ended","sold","cancelled"].includes(action)) await inventory();
+    if (["active","ended","ordered","settled","sold","cancelled"].includes(action)) await inventory();
     if (reopen && state.crossList === current) openVestiaireReview();
     return result;
   } finally {button.textContent = old; if (!reopen || state.crossList !== current) button.disabled = false;}
@@ -2513,11 +2523,13 @@ function bindVestiaireReview() {
     submitted:"Confirm you submitted this listing in the Vestiaire seller app.",
     active:"Confirm this exact listing is live on Vestiaire.",
     ended:"Confirm you have removed this listing on Vestiaire.",
-    sold:"Record this actual sale and trigger shared-stock reconciliation?",
+    ordered:"Confirm this actual order and reserve stock? Other listings may require closure.",
+    settled:"Confirm that the recorded order has completed?",
+    sold:"Record this completed sale and trigger shared-stock reconciliation?",
     cancelled:"Confirm the original Vestiaire sale was cancelled. No remote listing will be reopened."
   };
   $("#vestiaire-close").onclick = () => $("#vestiaire-review").classList.add("hidden");
-  for (const action of ["draft","submitted","active","ended","sold","cancelled"]) {
+  for (const action of ["draft","submitted","active","ended","ordered","settled","sold","cancelled"]) {
     const button = $("#vestiaire-" + (action === "draft" ? "save" : action));
     button.onclick = async () => {
       if (confirmations[action] && !window.confirm(confirmations[action])) return;
@@ -2538,8 +2550,8 @@ function bindVestiaireReview() {
     button.disabled = true;
     try {
       const manual = vestiaireDestination()?.manual;
-      if (!manual?.listing || !["active","sold"].includes(manual.listing.status)) {
-        await saveVestiaire(manual?.draft?.status === "submitted" ? "submitted" : "draft", button, {reopen:false});
+      if (manual?.draft?.status !== "submitted" && (!manual?.listing || !["active","sold"].includes(manual.listing.status))) {
+        await saveVestiaire("draft", button, {reopen:false});
       }
       button.disabled = true;
       const result = await fetch("/api/app/inventory/" + encodeURIComponent(current.itemId) + "/vestiaire/photos.zip", {credentials:"same-origin"});
@@ -3024,6 +3036,10 @@ $("#bulk-form").onsubmit = async (event) => {
   if (raw.status) payload.status = raw.status;
   if (raw.cost !== "") payload.cost_cents = Math.round(Number(raw.cost) * 100);
   if (raw.price !== "") payload.default_price_cents = Math.round(Number(raw.price) * 100);
+  if (raw.quantity != null && raw.quantity !== "") {
+    if (!window.confirm("Set the remaining physical copy count to "+raw.quantity+" for each selected book?")) return;
+    payload.quantity = Number(raw.quantity);
+  }
   if (raw.attribute_field) {
     if (!raw.attribute_clear && !String(raw.attribute_value || "").trim()) return flash("Enter a field value or choose Clear.",true);
     payload.attribute_fields = {[raw.attribute_field]:raw.attribute_clear ? null : raw.attribute_value};
@@ -5938,6 +5954,48 @@ async function loadListingReview(){
   const data=await api("/api/app/analytics/vinted?period=90");
   renderListingRecommendations(data.recommendations||[]);
 }
+let learningReportSequence = 0;
+function resetLearningReport(){
+  learningReportSequence++;
+  const panel=$("#learning-data-panel"),host=$("#learning-report"),link=$("#learning-export");
+  if(panel)panel.open=false;
+  if(host){host.textContent="Open to measure training-data coverage.";host.removeAttribute("aria-busy");}
+  if(link){link.removeAttribute("href");link.setAttribute("aria-disabled","true");}
+}
+async function loadLearningReport() {
+  const request = ++learningReportSequence, epoch = resellerSessionEpoch;
+  const panel = $("#learning-data-panel"), host = $("#learning-report"), exportLink = $("#learning-export");
+  const days = $("#learning-days").value, horizon = $("#learning-horizon").value;
+  const query = "?days=" + encodeURIComponent(days) + "&horizon=" + encodeURIComponent(horizon);
+  const current = () => request === learningReportSequence && epoch === resellerSessionEpoch;
+  host.setAttribute("aria-busy","true");host.textContent="Evaluating local observations…";
+  exportLink.removeAttribute("href");exportLink.setAttribute("aria-disabled","true");
+  try {
+    const data = await api("/api/app/learning/report" + query);
+    if (!current()) return;
+    const evaluation = data.evaluation;
+    const eventCounts = Object.values(data.event_counts).reduce((a,b)=>a+b,0);
+    host.innerHTML = '<div class="metrics">' +
+      metric("Historical events",eventCounts) + metric("Training examples",data.examples) +
+      metric("Known outcomes",data.labelled) + metric("Censored / unknown",data.censored) + '</div>' +
+      '<p class="muted">Observation window: '+esc(dateOnly(data.since))+' – '+esc(dateOnly(data.as_of))+
+      '. Prediction target: observed sold status within '+esc(data.horizon_days)+' days of the first active observation.</p>' +
+      '<p>Training: '+esc(evaluation.train)+' · validation: '+esc(evaluation.validation)+
+      ' · held out for leakage prevention: '+esc(evaluation.excluded_labelled)+'</p>' +
+      (evaluation.status==="evaluated" ?
+        '<div class="table-wrap"><table data-responsive-table="cards"><thead><tr><th>Model</th><th>Brier score ↓</th><th>Log loss ↓</th><th>Predicted rate</th><th>Observed rate</th></tr></thead><tbody>'+
+        evaluation.models.map(m=>'<tr><td>'+esc(m.name)+'</td><td>'+esc(m.brier)+'</td><td>'+esc(m.log_loss)+'</td><td>'+esc((m.mean_prediction*100).toFixed(1))+'%</td><td>'+esc((m.observed_rate*100).toFixed(1))+'%</td></tr>').join("")+'</tbody></table></div>' :
+        '<p class="muted">Insufficient data for reliable validation. Collect more observations; no predictions are issued.</p>') +
+      '<p class="muted">Missing fields: '+Object.entries(data.missing_features).map(([k,v])=>esc(k.replaceAll("_"," "))+': '+esc(v)).join(' · ')+'</p>';
+    exportLink.href="/api/app/learning/export"+query+"&as_of="+encodeURIComponent(data.as_of)+"&digest="+encodeURIComponent(data.event_digest);
+    exportLink.removeAttribute("aria-disabled");
+  } catch (error) {
+    if (current()) host.textContent="Learning report unavailable: "+error.message;
+  } finally { if(current())host.removeAttribute("aria-busy"); }
+}
+$("#learning-data-panel")?.addEventListener("toggle",()=>{if($("#learning-data-panel").open)loadLearningReport();});
+$("#learning-refresh")?.addEventListener("click",loadLearningReport);
+for(const id of ["learning-days","learning-horizon"])$("#"+id)?.addEventListener("change",loadLearningReport);
 async function analytics() {
    const period=$("#analytics-days").value || "90";
   const requestId=++analyticsLoadSequence;
@@ -6058,7 +6116,7 @@ function renderListingRecommendations(rows) {
     && (!search || r.title.toLowerCase().includes(search))
     && (!signal || (signal === "action" ? r.recommendation.priority > 0 : r.recommendation.kind === signal)));
   target.innerHTML = filtered.length ? '<table><thead><tr><th>Listing</th><th>Age</th><th>Views / favourites</th><th>Recommendation</th><th>Asking price</th><th>Review price</th><th>History</th></tr></thead><tbody>'
-    + filtered.map(r => '<tr><td>'+esc(r.title)+'<div class="sub">'+esc(r.category)+'</div></td><td>'+esc(r.age_days ?? "—")+'</td><td>'+esc(r.recommendation.views_known ? r.views : "—")+' / '+esc(r.recommendation.favourites_known ? r.favourites : "—")+'</td><td><strong>'+esc(r.recommendation.label)+'</strong><div class="sub">'+esc(r.recommendation.reason)+'</div></td><td>'+money(r.price_cents,r.currency)+'</td><td>'+money(r.recommendation.suggested_price_cents,r.currency)+(r.recommendation.minimum_price_cents!=null?'<div class="sub">Floor '+money(r.recommendation.minimum_price_cents,r.currency)+'</div>':'')+(r.recommendation.sold_comparables?.count?'<div class="sub">Sold median '+money(r.recommendation.sold_comparables.median_cents,r.currency)+' ('+esc(r.recommendation.sold_comparables.count)+')</div>':'')+'</td><td><button class="btn" type="button" data-review-history="'+esc(r.listing_id)+'">Review</button></td></tr>').join("")
+    + filtered.map(r => '<tr><td>'+esc(r.title)+'<div class="sub">'+esc(r.category)+'</div></td><td>'+esc(r.age_days ?? "—")+'</td><td>'+esc(r.recommendation.views_known ? r.views : "—")+' / '+esc(r.recommendation.favourites_known ? r.favourites : "—")+'</td><td><strong>'+esc(r.recommendation.label)+'</strong><div class="sub">'+esc(r.recommendation.reason)+'</div></td><td>'+money(r.price_cents,r.currency)+'</td><td>'+money(r.recommendation.suggested_price_cents,r.currency)+(r.recommendation.minimum_price_cents!=null?'<div class="sub">Floor '+money(r.recommendation.minimum_price_cents,r.currency)+'</div>':'')+(r.recommendation.sold_comparables?.count?'<div class="sub">Sold median '+money(r.recommendation.sold_comparables.median_cents,r.currency)+' ('+esc(r.recommendation.sold_comparables.count)+')</div>':'')+'</td><td><button class="btn" type="button" data-review-history="'+esc(r.listing_id)+'">Review</button> <button class="btn" type="button" data-reseller-action="publication-relist" data-id="'+esc(r.listing_id)+'">Prepare relist</button></td></tr>').join("")
     + '</tbody></table>' : '<div class="empty">No matching listings.</div>';
 }
 document.addEventListener("input", e => {

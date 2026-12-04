@@ -111,7 +111,7 @@ globalThis.ResellerTools = (() => {
     const host=document.getElementById("sourcing-shortlist-content");
     return refreshPanel(host,prefix+"/sourcing",()=>t===sourceSeq&&epoch===resellerSessionEpoch,data=>{
     const rows=data.sources||[];
-    host.innerHTML=actions(btn("New candidate","new-source","",true))
+    host.innerHTML=actions(btn("New candidate","new-source","",true)+btn("Plan purchasing budget","purchase-plan")+btn("Recent price drops","purchase-drops"))
       +table(["Candidate","Status","Asking / expected sale","Estimated profit","Maximum purchase","Restoration",""],rows.map(r=>{
         const c=r.deal.currency;return [esc(r.title)+'<div class="sub">'+esc([r.brand,r.model].filter(Boolean).join(" · "))+'</div>',esc(r.status),
           esc(showMoney(r.favourite?.price_cents??r.deal.purchase_cents,r.favourite?.currency||c)+" / "+showMoney(r.deal.sale_cents,c)),moneyCell((r.current_calculation||r.calculation).profit_cents,c),moneyCell(r.calculation.max_purchase_cents,c),esc(r.category==="bag"?(r.difficulty||"Unknown"):"—"),
@@ -139,10 +139,11 @@ globalThis.ResellerTools = (() => {
     const html=actions(btn("Shortlist","sources")+btn("Brand & model library","catalog"))
       +observations+(priceHistory.length?disclosure("Observed price history",table(["Observed","Before","After"],priceHistory.map(p=>[esc(when(p.at)),esc(showMoney(p.before,p.currency)),esc(showMoney(p.after,p.currency))]))):"")
       +(purchased?summary([["Status","Purchased"],["Actual purchase",showMoney(source.actual_purchase?.purchase_cents,d.currency)]])+actions(btn("Open inventory","item",source.inventory_id,true)+btn("Reconcile purchase","purchase-links",source.id)):form("source",
-      grid(field("Title","title",source.title||"","text",'required maxlength="500"')+select("Category","category",categories,source.category||"bag")+field("Brand","brand",source.brand||"")+field("Model","model",source.model||"")+field("Seller / supplier","seller",source.seller||"")+field("Listing URL","url",source.url||"","url")+select("Status","status",[["watch","Watch"],["review","Review"],["pass","Pass"]],source.status||"watch")+select("Restoration difficulty","difficulty",difficulty,source.difficulty||"unknown")+select("Authenticity","authenticity",authentication,source.authenticity||"unknown")+count("Expected days to sell","expected_days",source.expected_days??"",3650))
+      grid(field("Title","title",source.title||"","text",'required maxlength="500"')+select("Category","category",categories,source.category||"bag")+field("Brand","brand",source.brand||"")+field("Model","model",source.model||"")+field("Seller / supplier","seller",source.seller||"")+field("Listing URL","url",source.url||"","url")+select("Status","status",[["watch","Watch"],["review","Review"],["pass","Pass"]],source.status||"watch")+select("Restoration difficulty","difficulty",difficulty,source.difficulty||"unknown")+select("Authenticity","authenticity",authentication,source.authenticity||"unknown")+count("Expected days to sell","expected_days",source.expected_days??"",3650)+field("90-day sale probability (%) — optional override","sale_probability_90",source.sale_probability_90_bps==null?"":source.sale_probability_90_bps/100,"number",'min="0" max="100" step="0.01"')+cashInput("Labour value per hour","labour_hour_cents",source.labour_hour_cents??0))
       +area("Assessment notes","note",source.note||"")
       +'<div data-catalog-reference></div>'+title("Purchase calculator")+dealInputs(d)+'<div data-deal-result>'+(c?resultHtml(c,d.currency):"")+'</div>'
       +disclosure("Comparable listings",'<p class="muted">Record asking and confirmed sold prices separately.</p><div id="source-comparables">'+(source.comparables||[]).map(comparableRow).join("")+'</div>'+actions(btn("Add comparable","add-comparable")),Boolean(source.comparables?.length))
+      +title("Purchase intelligence")+actions(btn("Evaluate local evidence","purchase-estimate"))+'<div data-purchase-estimate role="status"></div>'
       +actions(submit("Save assessment")+(source.id?btn("Record purchase","purchase",source.id)+btn("Delete","delete-source",source.id):""))));
     show(t,html,{kind:"source",source,favouriteId:source.favourite_id||fav?.id||null});
     const node=body.querySelector('[data-reseller-form="source"]');
@@ -176,6 +177,72 @@ globalThis.ResellerTools = (() => {
     }
     for(const n of ["brand","model","category"])node.elements[n].addEventListener("change",()=>lookup().catch(setError));
     lookup().catch(setError);
+  }
+  function sourcePayload(node,ctx){
+    const v=new FormData(node);
+    return {favourite_id:ctx.favouriteId,title:get(v,"title"),category:get(v,"category"),brand:get(v,"brand"),model:get(v,"model"),isbn:get(v,"category_isbn"),condition:get(v,"condition"),item_fields:Object.fromEntries([...node.querySelectorAll("[data-source-field]")].map(e=>[e.dataset.sourceField,e.value.trim()])),seller:get(v,"seller"),url:get(v,"url"),status:get(v,"status"),difficulty:get(v,"difficulty"),authenticity:get(v,"authenticity"),expected_days:get(v,"expected_days")===""?null:Number(v.get("expected_days")),sale_probability_90_bps:cents(v,"sale_probability_90",true),labour_hour_cents:cents(v,"labour_hour_cents"),note:get(v,"note"),deal:readDeal(v),comparables:comparisonRows(node)};
+  }
+  async function estimatePurchase(node,ctx){
+    if(!node||!node.reportValidity())return;
+    const payload=sourcePayload(node,ctx),key=JSON.stringify(payload),host=node.querySelector("[data-purchase-estimate]");
+    host.textContent="Evaluating local evidence…";
+    let data;
+    try{data=await post("/purchase-intelligence/estimate",payload);}
+    catch(e){if(node.isConnected)host.textContent="Evaluation failed: "+e.message;return;}
+    if(!node.isConnected||context!==ctx||key!==JSON.stringify(sourcePayload(node,ctx)))return;
+    const v=data.valuation,s=data.scenario,c=v.currency,dist=(d)=>showMoney(d.low_cents,c)+" – "+showMoney(d.high_cents,c);
+    host.innerHTML=table(["Evidence","Count","Median","Observed range"],[
+      ["Completed local single-item orders, same model/edition and condition",esc(v.own_completed_sales.count),esc(showMoney(v.own_completed_sales.median_cents,c)),esc(dist(v.own_completed_sales))],
+      ["Manually recorded sold claims",esc(v.manual_sold.count+" ("+v.manual_sold.documented_count+" dated links)"),esc(showMoney(v.manual_sold.median_cents,c)),esc(dist(v.manual_sold))],
+      ["Asking prices",esc(v.manual_asking.count),esc(showMoney(v.manual_asking.median_cents,c)),esc(dist(v.manual_asking))]])
+      +'<p class="muted">Local order prices use current recorded item identity and condition. Ranges describe observed prices, not calibrated prediction intervals. Manual claims are not independently verified. '+esc(v.own_completed_sales.other_condition_count)+' local orders excluded for different or unknown condition.</p>'
+      +(v.calibration?title("Tested resale-price interval")+summary([["Exact identity training orders",v.calibration.training_count],["Calibration orders",v.calibration.calibration_count],["Later test orders",v.calibration.test_count],["Later test coverage",v.calibration.test_coverage==null?"—":probabilityText(v.calibration.test_coverage)]])+(v.calibration.status==="tested_interval"?'<p>Fixed training median: '+esc(showMoney(v.calibration.median_cents,c))+' · 80% target interval: '+esc(showMoney(v.calibration.low_cents,c)+" – "+showMoney(v.calibration.high_cents,c))+'. Coverage is historical, not guaranteed for the next sale.</p>'+actions(btn("Use tested training median","purchase-apply-price",v.calibration.median_cents)):'<p>Insufficient point-in-time sales evidence for a tested price interval.</p>'):"")
+      +(v.suggested_sale_cents!=null?actions(btn("Use local median resale","purchase-apply-price",v.suggested_sale_cents)): '<p>Insufficient matched sales for an automatic resale estimate.</p>')
+      +(s.status==="scenario"?summary([["Resale assumption",showMoney(s.sale_cents,c)],["Total cash investment",showMoney(s.investment_cents,c)],
+        ["Profit if sold",showMoney(s.profit_if_sold_cents,c)],["Labour value",showMoney(s.labour_cents,c)],["Economic profit",showMoney(s.economic_profit_cents,c)],
+        ["ROI after labour",s.roi_pct==null?"—":s.roi_pct+"%"],["Days estimate",s.expected_days??"—"],
+        ["Profit per 30 days",showMoney(s.profit_per_30_days_cents,c)],["90-day probability",s.probability_90_bps==null?"—":s.probability_90_bps/100+"%"],
+        ["90-day cash recovery less investment",showMoney(s.expected_cash_90_cents,c)],["90-day expected realized profit",showMoney(s.expected_realized_profit_90_cents,c)]])
+        +'<p class="muted">Price: '+esc(s.price_source.replaceAll("_"," "))+' · timing: '+esc(s.days_source.replaceAll("_"," "))+' · probability: '+esc((s.probability_source||"unknown").replaceAll("_"," "))+
+        '. Model probabilities apply to a comparable first active observation, not to an unlisted purchase. Unsold inventory value is excluded from cash recovery.</p>'
+        +(s.initial_forecast?'<p>Model 90-day interval: '+esc(probabilityText(s.initial_forecast.low))+' – '+esc(probabilityText(s.initial_forecast.high))+'</p>':"")
+        +(s.sensitivity?'<p>Economic profit across observed resale range: '+esc(showMoney(s.sensitivity.low_profit_cents,c)+" – "+showMoney(s.sensitivity.high_profit_cents,c))+'</p>':"")
+        :'<p>Enter a resale assumption to evaluate the purchase.</p>');
+  }
+  async function purchasePlanner(){
+    const t=open("Purchasing budget");
+    show(t,form("purchase-plan",grid(field("Month","month",todayDate().slice(0,7),"month","required")
+      +field("Currency","currency","EUR","text",'maxlength="3" pattern="[A-Za-z]{3}" required')
+      +cashInput("Monthly budget override (optional)","budget_cents")+cashInput("Unrecorded purchase commitments","unrecorded_cents",0)
+      +select("Optimize","objective",[["realized_profit","Expected realized economic profit (90 days)"],["cash_recovery","Cash recovered less investment (90 days)"]],"realized_profit"))
+      +checkbox("Include manual resale assumptions","allow_manual_prices",false)
+      +checkbox("Include manual probability assumptions","allow_manual_probability",false)
+      +actions(submit("Optimize shortlist"))+'<div data-purchase-plan role="status"></div>'),{kind:"purchase-plan"});
+  }
+  async function runPurchasePlan(node){
+    const v=new FormData(node),host=node.querySelector("[data-purchase-plan]");
+    host.textContent="Calculating budget…";
+    const data=await post("/purchase-intelligence/plan",{month:get(v,"month"),currency:currency(v),
+      budget_cents:cents(v,"budget_cents",true),unrecorded_cents:cents(v,"unrecorded_cents"),objective:get(v,"objective"),
+      allow_manual_prices:checked(v,"allow_manual_prices"),allow_manual_probability:checked(v,"allow_manual_probability")});
+    if(!node.isConnected||JSON.stringify([...new FormData(node)])!==JSON.stringify([...v]))return;
+    const c=data.currency,selected=new Set(data.selected_ids);
+    host.innerHTML=summary([["Monthly budget",showMoney(data.budget_cents,c)],["Recorded sourcing",showMoney(data.recorded_sourcing_cents,c)],
+      ["Unrecorded commitments",showMoney(data.unrecorded_cents,c)],["Available",showMoney(data.available_cents,c)],["Planned investment",showMoney(data.spent_cents,c)],["Remaining",showMoney(data.remaining_cents,c)],["Objective",showMoney(data.objective_cents,c)]])
+      +'<p class="muted">The exact bounded optimizer uses all planned costs and picks whole candidates. Recorded spending excludes unrecorded purchases: check commitments before buying. Unknown order dates: '+esc(data.unknown_date_orders)+'; unresolved acquisitions: '+esc(data.unresolved_acquisitions)+'. No purchase is executed.</p>'
+      +table(["Candidate","Investment","Economic profit if sold","90-day probability",data.objective==="cash_recovery"?"Expected cash recovery":"Expected realized profit","Decision"],data.candidates.map(r=>[
+        esc(r.title)+' '+btn("Open","source",r.id),moneyCell(r.investment_cents,c),moneyCell(r.economic_profit_cents,c),
+        esc(r.probability_90_bps==null?"—":r.probability_90_bps/100+"%"),moneyCell(data.objective==="cash_recovery"?r.expected_cash_90_cents:r.expected_realized_profit_90_cents,c),
+        esc(selected.has(r.id)?"Selected":r.reason?r.reason.replaceAll("_"," "):"Not selected")]));
+  }
+  async function priceDrops(){
+    const t=open("Recent favourite price drops");
+    const data=await api(prefix+"/purchase-intelligence/price-drops");
+    show(t,'<p class="muted">Observed price reductions in the last 30 days; only recently synced available favourites. A price drop alone does not establish resale profitability.</p>'+
+      table(["Favourite","Previous price","Current price","Reduction","Buy ceiling","Review"],data.rows.map(r=>[
+        esc(r.title)+' '+safeLink(r.url,"View listing"),moneyCell(r.before_cents,r.currency),moneyCell(r.price_cents,r.currency),
+        numeric(r.drop_bps,esc(r.drop_bps/100+"%")),moneyCell(r.max_purchase_cents,r.currency,r.within_ceiling===true?" · Within ceiling":""),
+        r.source_id?btn("Assessment","source",r.source_id):safeLink(r.url,"Review on Vinted")])),{kind:"purchase-drops"});
   }
   async function openSource(id){
     const t=open("Purchase assessment");const row=await api(prefix+"/sourcing/"+encodeURIComponent(id));
@@ -242,6 +309,130 @@ globalThis.ResellerTools = (() => {
       ["before","during","after"].map(phase=>'<div class="repair-photo-phase"><h5>'+esc(phase[0].toUpperCase()+phase.slice(1))+'</h5><div class="reseller-photo-grid">'+
       (g.photos.filter(p=>p.phase===phase).map(renderPhoto).join("")||'<p class="muted">No photos</p>')+'</div></div>').join("")+'</div></section>').join("");
   }
+  async function photoBatch(){
+    const t=open("Import photo batches"), subjects=await api(prefix+"/subjects");
+    show(t,'<details class="reseller-disclosure"><summary>Local photo index &amp; OCR</summary><div id="photo-index-status" role="status">Loading index…</div><div class="actions">'+btn("Refresh coverage","photo-index-refresh")+btn("Rebuild index","photo-index-rebuild")+'</div><label class="check"><input id="photo-index-ocr" type="checkbox"> Include OCR for photos without recognised text</label></details>'+form("photo-batch",'<p class="muted">Select photos in capture order. Suggested groups use camera timestamps and appearance. Review each assignment before importing.</p>'+
+      label("Photos",'<input type="file" name="photos" accept="image/*" multiple required>')+
+      actions(submit("Preview groups"))+'<div id="photo-batch-preview"></div>'),{kind:"photo-batch",subjects,preview:null});
+    const node=body.querySelector('[data-reseller-form="photo-batch"]');
+    node?.elements.photos.addEventListener("change",()=>{
+      if(context?.kind!=="photo-batch")return;
+      context.preview=null;node.querySelector("#photo-batch-preview").replaceChildren();
+      node.querySelector('[type="submit"]').textContent="Preview groups";
+    });
+    await photoIndexAction("photo-index-refresh",context);
+  }
+  async function photoIndexAction(action,ctx){
+    if(ctx?.kind!=="photo-batch")return;
+    const host=body.querySelector("#photo-index-status");
+    if(!host)return;
+    const operation={};pendingAction=operation;dialogBusy(true);
+    try{
+      if(action==="photo-index-rebuild")await post("/photo-index/rebuild",{include_ocr:body.querySelector("#photo-index-ocr").checked});
+      const data=await api(prefix+"/photo-index");
+      if(pendingAction!==operation||context!==ctx)return;
+      host.innerHTML='<p>Photos: '+esc(data.total)+' · Appearance indexed: '+esc(data.appearance_indexed)+' · Pretrained indexed: '+esc(data.semantic_indexed)+' · OCR: '+esc(data.ocr_indexed)+'</p>'+
+        '<p class="muted">Local model: '+esc(data.model.status)+(data.model.provider?' · '+esc(data.model.provider):"")+' · OCR engine: '+(data.ocr_available?"Available":"Unavailable")+'</p>'+
+        (data.job?'<p>Last rebuild: '+esc(data.job.status)+(data.job.error?' · '+esc(data.job.error):"")+'</p>':"")+(data.over_limit?'<p class="muted">Index limit exceeded.</p>':"");
+      const rebuild=body.querySelector('[data-reseller-action="photo-index-rebuild"]');
+      if(rebuild)rebuild.disabled=data.over_limit||["queued","running"].includes(data.job?.status);
+      body.querySelector("#photo-index-ocr").disabled=!data.ocr_available;
+    }catch(err){if(pendingAction===operation&&context===ctx)host.textContent="Index unavailable: "+err.message;}
+    finally{if(pendingAction===operation){pendingAction=null;dialogBusy(false);}}
+  }
+  function renderPhotoBatch(node,ctx,data){
+    const choices=ctx.subjects.items.map(i=>[i.id,i.title+(i.sku?" · "+i.sku:"")]);
+    const options=(values,current)=>values.map(v=>opt(v[0],v[1],current)).join("");
+    const groupOptions=options([["","Choose stock item…"],["__skip__","Skip group"],...choices],"");
+    const fileOptions=options([["","Use group assignment"],["__skip__","Skip photo"],...choices],"");
+    const groups=data.groups.map((g,index)=>'<section class="photo-import-group"><strong>Group '+(index+1)+' · '+esc(g.reason)+'</strong>'+
+      label("Assign group",'<select data-photo-group="'+index+'">'+groupOptions+'</select>')+
+      g.indices.map(fileIndex=>{
+        const file=data.files[fileIndex];
+        return '<div class="photo-import-row"><img src="'+attr(file.thumbnail)+'" alt=""><div><strong>'+esc(file.label)+'</strong><div class="muted">'+esc(file.capture_time_local||"Capture time unknown")+'</div>'+
+          label("Individual assignment",'<select data-photo-file="'+fileIndex+'" data-group="'+index+'">'+fileOptions+'</select>')+'</div></div>';
+      }).join("")+'</section>').join("");
+    node.querySelector("#photo-batch-preview").innerHTML=groups+'<p class="muted">Assign every group or choose Skip. Individual assignments override the group, so you can split or combine suggested groups.</p>';
+    node.querySelector('[type="submit"]').textContent="Import assigned photos";
+  }
+  function listingPhotoLibrary(photos,itemId,category){
+    const base=prefix+"/items/"+encodeURIComponent(itemId)+"/listing-photos";
+    const cards=photos.map((p,index)=>'<figure class="listing-photo-card"><a href="'+attr(p.url)+'" target="_blank" rel="noreferrer"><img loading="lazy" decoding="async" src="'+attr(p.url)+'" alt="'+attr(p.label||"Listing photo")+'"></a>'+
+      '<figcaption><strong>'+esc(index===0?"Cover photo":"Photo "+(index+1))+'</strong><span class="muted">'+esc(p.label||"")+' · '+esc((p.width||"—")+" × "+(p.height||"—"))+'</span>'+
+      '<div class="photo-card-actions">'+(index?btn("Earlier","library-earlier",p.id):"")+(index+1<photos.length?btn("Later","library-later",p.id):"")+
+      btn("Analyse","library-analyze",p.id)+btn("Delete","library-delete",p.id)+'</div>'+
+      (p.ocr?'<span class="muted">OCR: '+esc(p.ocr.status)+(p.ocr.isbn?.length?" · ISBN "+esc(p.ocr.isbn.join(", ")):"")+'</span>':"")+'</figcaption></figure>').join("");
+    const isbns=[...new Set(photos.flatMap(p=>[...(p.barcode_isbn||[]),...(p.ocr?.isbn||[])]))];
+    const suggestion=isbns.length&&category!=="book"?'<p><strong>Suggested category: Book</strong> · Valid ISBN evidence: '+esc(isbns.join(", "))+' '+btn("Apply suggested category","library-category","book")+'</p>':"";
+    const editor=photos.length?disclosure("Edit photo",form("library-edit",grid(
+      select("Photo","photo_id",photos.map((p,index)=>[p.id,(index+1)+". "+(p.label||"Photo")]),photos[0].id)+
+      select("Rotation","rotation",[[0,"No rotation"],[90,"90° clockwise"],[180,"180°"],[270,"90° counterclockwise"]],0))+
+      checkbox("Crop after rotation (percent of image)","crop_enabled",false)+
+      grid(field("Left (%)","crop_x",0,"number",'min="0" max="99" step="1"')+field("Top (%)","crop_y",0,"number",'min="0" max="99" step="1"')+
+      field("Width (%)","crop_w",100,"number",'min="1" max="100" step="1"')+field("Height (%)","crop_h",100,"number",'min="1" max="100" step="1"'))+
+      actions(submit("Apply edit")+btn("Restore original","library-reset")))):"";
+    return disclosure("Listing photos ("+photos.length+")",
+      '<p class="muted">Upload photos for this stock item. The first is the cover in the exported ZIP. Images are stored locally; edits can be reset.</p>'+
+      '<div class="reseller-photo-grid listing-photo-library">'+cards+'</div>'+
+      (photos.length?'<div class="actions"><a class="btn" href="'+attr(base+".zip")+'">Download ordered photos (ZIP)</a></div>':"")+
+      suggestion+editor+'<div id="listing-photo-analysis" role="status"></div>'+
+      form("library-upload",label("Add listing photos",'<input type="file" name="photos" accept="image/*" multiple required>')+
+      '<p class="muted">Up to 30 photos per item, 8 MB each. Identical images are skipped.</p>'+actions(submit("Upload photos"))),Boolean(photos.length));
+  }
+  function showPhotoAnalysis(photo,result){
+    const host=body.querySelector("#listing-photo-analysis");
+    if(!host)return;
+    const ocr=photo.ocr||{},suggestion=result.suggestion;
+    const quality=photo.quality||{};
+    host.innerHTML='<section class="photo-analysis-result"><h4>Photo analysis</h4><p class="muted">'+esc(photo.label||"Photo")+' · '+esc(result.method.startsWith("resnet18-imagenet-v1:")?"Pretrained ResNet-18":"CPU appearance index")+' · '+esc(result.indexed_photos)+' / '+esc(result.available_photos??result.indexed_photos)+' other photos indexed</p>'+
+      '<p>Dark pixels: '+esc(Math.round((quality.dark_fraction||0)*100))+'% · Bright pixels: '+esc(Math.round((quality.bright_fraction||0)*100))+'% · Edge strength: '+esc(quality.edge_strength??"—")+'</p>'+
+      '<p>OCR: '+esc(ocr.status||"not run")+(ocr.isbn?.length?' · ISBN '+esc(ocr.isbn.join(", ")):"")+'</p>'+
+      (ocr.text?'<details><summary>Recognised text</summary><pre class="photo-ocr-text">'+esc(ocr.text)+'</pre></details>':"")+
+      (suggestion?'<p><strong>Suggested category: '+esc(suggestion.category)+'</strong> · '+esc(suggestion.evidence)+'</p>'+btn("Apply suggested category","library-category",suggestion.category):'<p class="muted">No reliable category suggestion.</p>')+
+      (result.matches?.length?table(["Similar stock","Category","Visual similarity"],result.matches.map(m=>[esc(m.title),esc(m.category),esc((m.score*100).toFixed(1))+"%"])):'<p class="muted">No other indexed stock photos.</p>')+
+      '<p class="muted">Similarity scores are model-specific visual evidence, not proof of product identity or calibrated probabilities.</p></section>';
+  }
+  async function libraryAction(action,id,ctx){
+    if(ctx?.kind!=="item")return;
+    const rows=ctx.data.listing_photos||[],base="/items/"+encodeURIComponent(ctx.id)+"/listing-photos";
+    const drafts=[...dirty],operation={};
+    pendingAction=operation;dialogBusy(true);
+    try{
+      if(action==="library-earlier"||action==="library-later"){
+        const ids=rows.map(p=>p.id),index=ids.indexOf(id),next=index+(action==="library-earlier"?-1:1);
+        if(index<0||next<0||next>=ids.length)return;
+        [ids[index],ids[next]]=[ids[next],ids[index]];
+        await post(base+"/order",{ids},"PUT");
+      }else if(action==="library-delete"){
+        if(!window.confirm("Delete this listing photo?"))return;
+        await del(id);
+        const editDraft=drafts.find(node=>node.dataset.resellerForm==="library-edit"&&node.elements.photo_id.value===id);
+        if(editDraft){drafts.splice(drafts.indexOf(editDraft),1);dirty.delete(editDraft);}
+      }else if(action==="library-reset"){
+        const node=body.querySelector('[data-reseller-form="library-edit"]');
+        const photo=rows.find(p=>p.id===node?.elements.photo_id.value);
+        if(!photo||!window.confirm("Restore the original prepared photo and discard edits?"))return;
+        await post(base+"/"+photo.id+"/edit",{reset:true,sha256:photo.sha256},"PUT");
+        const index=drafts.indexOf(node);if(index>=0)drafts.splice(index,1);
+        dirty.delete(node);
+      }else if(action==="library-analyze"){
+        const photo=await post(base+"/"+id+"/analyze",{});
+        const result=await api(prefix+base+"/"+id+"/similar");
+        if(pendingAction!==operation||context!==ctx)return;
+        const index=rows.findIndex(p=>p.id===photo.id);if(index>=0)rows[index]=photo;
+        await itemTools(ctx.id,{preserveDrafts:drafts});
+        if(pendingAction===operation)showPhotoAnalysis(photo,result);
+        return;
+      }else if(action==="library-category"){
+        if(!window.confirm("Change this stock item's category to "+id+"?"))return;
+        await api("/api/app/inventory/"+encodeURIComponent(ctx.id),{method:"PATCH",body:JSON.stringify({category:id})});
+      }else return;
+      if(pendingAction!==operation)return;
+      await itemTools(ctx.id,{preserveDrafts:drafts});
+      if(action==="library-category"&&state.view==="inventory")await inventory();
+    }catch(err){if(pendingAction===operation)setError(err);}
+    finally{if(pendingAction===operation){pendingAction=null;dialogBusy(false);}}
+  }
   async function itemTools(id,{preserveDrafts=null}={}){
     const t=preserveDrafts===null?open("Stock details"):token;
     const data=await api(prefix+"/items/"+encodeURIComponent(id)),i=data.item,r=data.restoration||{},c=i.currency;
@@ -252,7 +443,7 @@ globalThis.ResellerTools = (() => {
       +disclosure("Repair checklist",'<div id="repair-tasks">'+(r.tasks||[]).map(taskRow).join("")+'</div>'+actions(btn("Add repair","add-task")),Boolean((r.tasks||[]).length))
       +disclosure("Target price & repair budget",grid(cashInput("Target selling price","target_price_cents",r.target_price_cents??i.attributes?.default_price_cents)+cashInput("Planned repair budget","planned_cost_cents",r.planned_cost_cents)))+actions(submit("Save restoration"))):"";
     const photos=i.category==="bag"?disclosure("Defect photos ("+data.photos.length+")",restorationPhotoGroups(data.photos,r.tasks||[])+form("photo",label("Add defect photo",'<input type="file" name="photo" accept="image/*" required>')+grid(select("Phase","phase",[["before","Before"],["during","During"],["after","After"]],"before")+field("Caption","label","", "text",'maxlength="200"')+select("Repair task","task_id",[["","General"],...(r.tasks||[]).filter(t=>t.id).map(t=>[t.id,t.defect])],""))+actions(submit("Upload photo"))),Boolean(data.photos.length)):"";
-    show(t,'<p class="muted">'+esc(i.sku+" · "+i.category+" · Qty "+i.quantity)+'</p>'+summary([["Acquisition / unit",showMoney(i.cost_cents,c)],["Additional cost / unit",showMoney(data.extra_unit_cents,c)],["Working minutes / unit",data.minutes_per_unit??"—"]])+restoration+photos+disclosure("Expenses and time ("+data.expenses.length+")",actions(btn("Record expense","expense-item",id,true))+expenseTable(data.expenses,c),i.category!=="bag"),{kind:"item",id,data});
+    show(t,'<p class="muted">'+esc(i.sku+" · "+i.category+" · Qty "+i.quantity)+'</p>'+summary([["Acquisition / unit",showMoney(i.cost_cents,c)],["Additional cost / unit",showMoney(data.extra_unit_cents,c)],["Working minutes / unit",data.minutes_per_unit??"—"]])+actions(btn("Prepare listing","publication-item",id))+listingPhotoLibrary(data.listing_photos||[],id,i.category)+restoration+photos+disclosure("Expenses and time ("+data.expenses.length+")",actions(btn("Record expense","expense-item",id,true))+expenseTable(data.expenses,c),i.category!=="bag"),{kind:"item",id,data});
     if (preserveDrafts!==null) {
       dirty.clear();
       for (const draft of preserveDrafts) {
@@ -265,6 +456,12 @@ globalThis.ResellerTools = (() => {
           field.replaceChildren(...Array.from(replacement.elements.task_id.options,o=>o.cloneNode(true)));
           if(Array.from(field.options).some(o=>o.value===selected))field.value=selected;
           else {field.value="";flash("The selected repair was removed. Choose a task for the pending photo.",true);}
+        }
+        if(draft.dataset.resellerForm==="library-edit"){
+          const field=draft.elements.photo_id, selected=field.value;
+          field.replaceChildren(...Array.from(replacement.elements.photo_id.options,o=>o.cloneNode(true)));
+          if(!Array.from(field.options).some(o=>o.value===selected))continue;
+          field.value=selected;
         }
         replacement.replaceWith(draft);
         const disclosure=draft.closest("details");
@@ -303,21 +500,302 @@ globalThis.ResellerTools = (() => {
     if(parent?.kind==="sale")return saleTools(parent.id);
     close();if(state.view==="finance"&&workspaceTabState.finance==="overview")await loadFinance();
   }
-  async function bundleForm(){
-    const ids=selectedInventoryIds(),rows=state.inventoryItems.filter(i=>ids.includes(i.id));
+  const ageingActions={none:"—",confirm_stock:"Confirm physical stock",prepare_listing:"Prepare listing",
+    review_holding:"Review stock holding",review_listing:"Review photos or price",match_stock:"Match to stock",sync:"Refresh observations"};
+  const ageSources={recorded_purchase_date:"Recorded purchase",linked_purchase_order:"Linked purchase order",
+    unknown:"Unknown purchase date",multiple_purchase_orders:"Multiple purchase orders",unconfirmed_stock:"Unconfirmed physical stock"};
+  const predictionStatus={estimated:"Estimated",no_continuous_active_history:"No continuous history",
+    stale_observation:"Stale observations",insufficient_validation:"Insufficient validation",insufficient_cohort:"Insufficient comparable observations"};
+  const ageText=n=>n==null?"Unknown":Math.floor(n)+" days";
+  const probabilityText=p=>p==null?"—":Math.round(p*100)+"%";
+  const probabilityCell=(p)=>p?numeric(p.probability,esc(probabilityText(p.probability))+' <span class="muted">('+esc(probabilityText(p.low))+'–'+esc(probabilityText(p.high))+')</span>'):"—";
+  const landmarkText=age=>({0:"0–6 days",7:"7–29 days",30:"30–89 days",90:"90–179 days",180:"180+ days"})[age]||ageText(age);
+  async function stockAgeing(view="stock"){
+    const t=open("Inventory ageing and sale probability");
+    show(t,form("stock-ageing",grid(select("View","ageing_view",[["stock","Stock holding"],["listings","Active listings"],["validation","Model validation"]],view)
+      +select("History","history_days",[[90,"90 days"],[180,"180 days"],[365,"365 days"],[730,"730 days"]],365)
+      +select("Category","category",[["","All categories"],...categories],"")
+      +field("Search stock or listing","ageing_q","","search"))
+      +actions(submit("Evaluate history"))+'<div data-ageing-result role="status"></div>'),{kind:"stock-ageing"});
+    await loadAgeing(body.querySelector("form"));
+  }
+  async function loadAgeing(node){
+    if(!node.reportValidity())return;
+    const t=token,days=Number(new FormData(node).get("history_days")),host=node.querySelector("[data-ageing-result]");
+    host.textContent="Evaluating local observations…";
+    context={kind:"stock-ageing",days};
+    let data;
+    try{data=await api(prefix+"/ageing?days="+encodeURIComponent(days));}
+    catch(e){if(t===token&&node.isConnected)host.textContent="Ageing evaluation failed: "+e.message;return;}
+    if(t!==token||!node.isConnected||Number(new FormData(node).get("history_days"))!==days)return;
+    context={kind:"stock-ageing",days,data,page:0};
+    renderAgeing(node);
+  }
+  function renderAgeing(node,page=0){
+    const ctx=context;
+    if(ctx?.kind!=="stock-ageing"||!ctx.data)return;
+    const v=new FormData(node),host=node.querySelector("[data-ageing-result]"),data=ctx.data;
+    if(Number(v.get("history_days"))!==ctx.days){host.textContent="Evaluate the selected history window.";return;}
+    const mode=get(v,"ageing_view"),category=get(v,"category"),query=get(v,"ageing_q").toLowerCase();
+    const c=data.coverage,m=data.model;
+    let html=summary([["Known purchase dates",c.purchase_dates+"/"+c.physical_records],
+      ["Known listing dates",c.publication_dates+"/"+c.listing_records],["Validated predictions",c.predictions+"/"+c.listing_records]]);
+    html+='<p class="muted">Purchase dates are recorded at stock-record level; publication dates come from marketplace evidence. Predictions concern detected sold status from the latest active observation, not confirmed payment. Intervals are pointwise 95% estimates.</p>';
+    let rows=[];
+    if(mode==="stock"){
+      html+=title("Capital in confirmed physical stock")+table(["Currency","Recorded cost","Estimated cost","Unknown cost records"],data.capital.map(r=>[
+        esc(r.currency),moneyCell(r.known_cents,r.currency),moneyCell(r.estimated_cents,r.currency),numeric(r.unknown_records,esc(r.unknown_records))]));
+      rows=data.stocks.filter(r=>(!category||r.category===category)&&(!query||(r.title+" "+r.sku).toLowerCase().includes(query)));
+    }else if(mode==="listings"){
+      rows=data.listings.filter(r=>(!category||r.category===category)&&(!query||r.title.toLowerCase().includes(query)));
+    }else{
+      html+=summary([["Training landmarks",m.train],["Detected events",m.train_events],["Right-censored",m.train_censored],["Validation landmarks",m.validation]]);
+      html+='<p class="muted">Model '+esc(m.version)+' · chronological split '+esc(dateOnly(m.split_at))+
+        '. Disjoint physical stock groups. Inverse censoring weights assume independent follow-up loss; calibration and minimum sample gates suppress unsupported forecasts.</p>';
+      if(m.registry_status)html+='<p>Registry status: '+esc(m.registry_status)+'</p>';
+      const metrics=m.groups.flatMap(g=>Object.entries(g.metrics).map(([h,e])=>{
+        const chosen=g.model==="stratified"?e.stratified:e.global;
+        const passed=g.validated_horizons.includes(Number(h));
+        return [esc(g.channel),esc(landmarkText(g.landmark)),esc(h+" days"),esc(g.train+" / "+g.validation),
+          esc(e.scored+" scored · "+e.censored+" unknown"),esc(e.baseline?.brier??"—"),esc(chosen?.brier??"—"),
+          chosen?esc(probabilityText(chosen.predicted)+" / "+probabilityText(chosen.observed)):"—",
+          esc(passed?"Validated · "+g.model:"Insufficient evidence"),
+          chosen?.calibration?.length?disclosure("Calibration bins",table(["Predicted","Observed","Count"],chosen.calibration.map(b=>[
+            esc(probabilityText(b.predicted)),esc(probabilityText(b.observed)),esc(b.count)]))):"—"];
+      }));
+      html+=table(["Marketplace","Observed tenure","Horizon","Train / validation","Coverage","Baseline Brier","Model Brier","Predicted / observed","Gate","Details"],metrics);
+      if(!metrics.length)html+='<p>No observations suitable for survival evaluation.</p>';
+      host.innerHTML=html;return;
+    }
+    const size=50,maxPage=Math.max(0,Math.ceil(rows.length/size)-1);
+    page=Math.min(maxPage,Math.max(0,page));ctx.page=page;
+    const shown=rows.slice(page*size,(page+1)*size);
+    if(mode==="stock"){
+      html+=title("Stock holding")+table(["Stock","Copies","Purchase age","Capital","Listings","Action"],shown.map(r=>[
+        esc(r.title)+' <span class="muted">'+esc(r.sku)+'</span>',numeric(r.quantity,esc(r.quantity)),
+        numeric(r.holding_age_days,esc(ageText(r.holding_age_days))+' <span class="muted">'+esc(ageSources[r.purchase_source]||r.purchase_source)+'</span>'),
+        moneyCell(r.capital_cents,r.currency,r.estimated_cost?' <span class="muted">Estimated</span>':""),
+        numeric(r.active_listings,esc(r.active_listings)),esc(ageingActions[r.action]||r.action)+' '+btn("Open stock","item",r.id)]));
+    }else{
+      html+=title("Active listings")+table(["Listing","Publication age","Observed tenure","7 days","30 days","90 days","Median time","Evidence / action"],shown.map(r=>{
+        const p=r.prediction;
+        return [esc(r.title)+' <span class="muted">'+esc(r.channel)+'</span> '+safeLink(r.url,"Open"),
+          numeric(r.listing_age_days,esc(ageText(r.listing_age_days))),
+          numeric(p.observed_age_days,esc(ageText(p.observed_age_days))+(p.observed_at?' · '+esc(dateOnly(p.observed_at)):"")),
+          probabilityCell(p.probabilities?.["7"]),probabilityCell(p.probabilities?.["30"]),probabilityCell(p.probabilities?.["90"]),
+          numeric(p.median_days,esc(p.median_days==null?"—":ageText(p.median_days))),
+          esc(predictionStatus[p.status]||p.status)+(p.cohort?' · '+esc(p.cohort.replaceAll("_"," ")):"")+
+          '<div>'+esc(ageingActions[r.action]||r.action)+(r.item_id?' '+btn("Open stock","item",r.item_id):"")+'</div>'];
+      }));
+    }
+    html+='<div class="actions"><span>'+esc(rows.length?"Showing "+(page*size+1)+"–"+Math.min(rows.length,(page+1)*size)+" of "+rows.length:"No matching records")+'</span>'+
+      (page>0?btn("Previous","age-page",page-1):"")+(page<maxPage?btn("Next","age-page",page+1):"")+'</div>';
+    host.innerHTML=html;
+  }
+  const publicationStatus={draft:"Draft",ready:"Reviewed",scheduled:"Scheduled",completed:"Completed",cancelled:"Cancelled"};
+  async function publicationPlans(){
+    const t=open("Publication planner"),data=await api(prefix+"/publication/plans");
+    show(t,table(["Stock","Mode","Status","Scheduled","Open"],data.plans.map(r=>[
+      esc(r.stock_title+" · "+r.sku),esc(r.mode),esc(publicationStatus[r.status]||r.status),
+      esc(r.scheduled_at?when(r.scheduled_at):"—"),btn("Open stock draft","publication-item",r.item_id)]))
+      +disclosure("Unlisted physical stock ("+data.unlisted.length+")",table(["Stock","Category","Prepare"],data.unlisted.map(r=>[
+        esc(r.title+" · "+r.sku),esc(r.category),btn("Prepare listing","publication-item",r.id)])),true)
+      +disclosure("Completed / cancelled plans",table(["Stock","Result","Finished"],data.history.map(r=>[
+        esc(r.stock_title||r.title),esc(publicationStatus[r.status]||r.status),esc(when(r.finished_at))])))
+      +actions(btn("Publication timing","publication-timing")),{kind:"publication-plans"});
+  }
+  async function publicationDraft(id,relist=false){
+    const t=open("Prepare listing"),data=await api(prefix+"/publication/"+(relist?"listings/":"items/")+encodeURIComponent(id));
+    if(t!==token||!dialog.open)return;
+    const d=data.draft,p=data.plan,q=data.quality,c=data.item.currency,old=data.original_listing_id;
+    const existing=data.active_listings.find(l=>l.id===old)||data.active_listings[0];
+    const mode=p?.mode||(old||existing?"relist":"publish"),original=p?.original_listing_id||old||existing?.id||"";
+    const choices=[["","Select synced listing"],...data.listings.filter(l=>l.status==="active"&&l.id!==original&&!l.dashboard_removed).map(l=>[l.id,l.title+" · "+l.external_id])];
+    const dateTime=value=>{if(!value)return "";const date=new Date(value);return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16);};
+    const quality=title("Draft checks")+table(["Check","Result"],q.checks.map(r=>[esc(r.blocking?"Required":"Review"),esc(r.message)]))
+      +(q.isbn_evidence.length?'<p>ISBN photo evidence: '+esc(q.isbn_evidence.join(", "))+'</p>':"")
+      +(q.suggested_cover_id?'<p>Exposure/detail heuristic suggests photo '+esc(data.photos.findIndex(x=>x.id===q.suggested_cover_id)+1)+' as cover. Inspect product framing manually.</p>':"");
+    const html=actions(btn("Publication planner","publication-plans")+btn("Stock photos","item",data.item.id))
+      +'<p>'+esc(data.item.title+" · "+data.item.sku+" · "+mode)+'</p>'
+      +(mode==="relist"?'<p class="muted">Original listing: '+esc(existing?.title||data.listings.find(l=>l.id===original)?.title||"Unknown")+
+        '. Relisting can lose engagement. Review marketplace rules and alternatives. Remove the original yourself, publish the replacement, then sync and link the exact replacement to this stock.</p>':"")
+      +form("publication-draft",field("Title","title",d.title||"","text",'maxlength="100"')
+        +label("Description",'<textarea name="description" rows="5" maxlength="5000">'+esc(d.description||"")+'</textarea>')
+        +grid(cashInput("Asking price ("+c+")","price_cents",d.price_cents)
+        +field("Scheduled manual publication (local time)","scheduled_at",dateTime(d.scheduled_at),"datetime-local"))
+        +'<p class="muted">Review condition, measurements, defects and photo order before marking ready.</p>'
+        +checkbox("I reviewed the draft and photo set","reviewed",Boolean(p?.reviewed))
+        +quality+title("Ordered listing photos")
+        +'<div class="reseller-photo-grid listing-photo-library">'+data.photos.map((ph,i)=>'<figure class="listing-photo-card"><img src="'+attr(ph.url)+'" alt="'+attr(ph.label||"Photo")+'"><figcaption>'+esc((i===0?"Cover":"Photo "+(i+1))+(ph.id===q.suggested_cover_id?" · suggested":""))+'</figcaption></figure>').join("")+'</div>'
+        +(data.photos.length?'<div class="actions"><a class="btn" href="'+attr(prefix+"/items/"+data.item.id+"/listing-photos.zip")+'">Download photos</a></div>':"")
+        +actions(submit("Save local plan")+btn("Copy draft","publication-copy")+(p?btn("Cancel plan","publication-cancel",data.item.id):"")))
+      +(p&&["ready","scheduled"].includes(p.status)?form("publication-complete",title("Record completed manual publication")
+        +select("Synced replacement listing","listing_id",choices,"")+checkbox("I published manually and verified the physical stock linkage","confirm",false)
+        +actions(submit("Confirm publication"))):"");
+    show(t,html,{kind:"publication-draft",id:data.item.id,data,mode,original});
+  }
+  async function savePublication(node,ctx){
+    const v=new FormData(node);
+    const result=await post("/publication/items/"+ctx.id,{mode:ctx.mode,original_listing_id:ctx.original||null,
+      title:get(v,"title"),description:get(v,"description"),price_cents:cents(v,"price_cents",true),
+      scheduled_at:get(v,"scheduled_at")?new Date(get(v,"scheduled_at")).toISOString():null,
+      photo_digest:ctx.data.quality.photo_digest,reviewed:checked(v,"reviewed"),revision:ctx.data.revision},"PUT");
+    dirty.delete(node);await publicationDraft(ctx.id);flash("Local publication plan saved.");
+  }
+  const experimentKinds=[["price","Price reduction"],["cover","Cover photo"],["description","Description"],["relist","Relist vs retain"],["timing","Morning vs evening"],["bundle","Bundles vs individual books"]];
+  async function experimentsHome(){
+    const t=open("Selling experiments"),data=await api(prefix+"/experiments");
+    show(t,'<p class="muted">Randomized matched stock assignments. Carry out edits manually, sync, then confirm the observed intervention. All assignments remain in the outcome report, including missing observations.</p>'
+      +actions(btn("New experiment","experiment-new","",true)+btn("Model registry","model-registry"))
+      +table(["Experiment","Protocol","Assigned groups","Deadline","Status",""],data.rows.map(r=>[
+        esc(r.title),esc(r.kind),esc(r.assigned),esc(dateOnly(r.deadline)),esc(r.status),btn("Open experiment","experiment-open",r.id)])),{kind:"experiments"});
+  }
+  async function experimentNew(kind="price",draft=null){
+    const t=open("New controlled experiment"),data=await api(prefix+"/experiments/candidates?kind="+encodeURIComponent(kind));
+    show(t,form("experiment-new",grid(select("Protocol","kind",experimentKinds,kind)+field("Experiment name","title",draft?.title||"","text","required maxlength=150")
+      +select("Outcome horizon","horizon_days",[[7,"7 days"],[30,"30 days"],[90,"90 days"]],draft?.horizon||30)+field("Publication timezone","timezone",draft?.timezone||(Intl.DateTimeFormat().resolvedOptions().timeZone||"UTC"),"text","required"))
+      +'<p class="muted">Select comparable confirmed single-copy stock. Choose an even number per category/currency/price band; bundle trials require multiples of four books. Assignment is permanent and randomized within matched blocks.</p>'
+      +table(["Select","Stock","Comparable group","Asking price"],data.rows.map(r=>[
+        '<label class="check"><input type="checkbox" name="item_ids" value="'+attr(r.id)+'" aria-label="'+attr(r.title)+'"></label>',esc(r.title+" · "+r.sku),esc(r.stratum),moneyCell(r.ask_cents,r.currency)]))
+      +checkbox("Confirm random assignment and manual execution","confirm",false)+actions(submit("Create randomized experiment")+btn("Back","experiments-home"))),{kind:"experiment-new",protocol:kind});
+    if(t===token&&draft)dirty.add(body.querySelector("form"));
+  }
+  async function experimentOpen(id){
+    const t=open("Experiment outcomes"),data=await api(prefix+"/experiments/"+encodeURIComponent(id));
+    const rate=v=>v==null?"—":Math.round(v*1000)/10+"%";
+    show(t,title(data.title)+summary([["Protocol",data.kind],["Status",data.status],["Deadline",dateOnly(data.deadline)]])
+      +'<p class="muted">Sale outcome: all assigned stock represented by the recorded listing(s) observed sold by the assignment deadline. Unknown outcomes remain censored. Bundle composition is seller-confirmed, not independently verified. Engagement is measured around 24/72 hours after exact publication, or from the confirmed observed intervention. No causal claim is made from incomplete follow-up.</p>'
+      +table(["Arm","Assigned","Confirmed","Sold","Known outcomes","Possible sale-rate range","Mean 24h views (n)","Mean 72h views (n)","Mean 24h favourites (n)","Mean 72h favourites (n)"],data.outcomes.map(r=>[
+        esc(r.arm),esc(r.assigned),esc(r.confirmed),esc(r.sold),esc(r.known),esc(rate(r.rate_low)+" – "+rate(r.rate_high)),
+        ...["views_24h","views_72h","favourites_24h","favourites_72h"].map(k=>esc((r.engagement[k].mean??"—")+" ("+r.engagement[k].n+")"))]))
+      +'<p>Possible treatment minus control sale rate: '+esc(rate(data.risk_difference_bounds[0])+" to "+rate(data.risk_difference_bounds[1]))+'. These are missing-outcome bounds, not a confidence interval.</p>'
+      +title("Assigned stock")+data.assignments.map(g=>disclosure(g.items.map(i=>i.title).join(" + ")+" · "+g.arm,
+        '<p>'+esc(data.arms[g.arm==="treatment"?1:0])+' · '+esc(g.outcome===1?"Sold observed":g.outcome===0?"Not all sold":"Outcome unknown")+'</p>'
+        +(data.kind==="price"?'<p>Assigned price: '+esc(showMoney(g.arm==="treatment"?Math.round(g.items[0].baseline.price_cents*.9):g.items[0].baseline.price_cents,g.items[0].currency))+'</p>':"")
+        +(g.confirmation?'<p>Intervention confirmed '+esc(dateOnly(g.confirmation.at))+'</p>':
+          data.status==="running"&&!data.matured?form("experiment-confirm",
+            '<input type="hidden" name="assignment_id" value="'+attr(g.id)+'">'
+            +(g.choices.length?g.choices.map(l=>'<label class="check"><input type="checkbox" name="listing_ids" value="'+attr(l.id)+'"> '+esc(l.title+" · "+l.external_id)+'</label>').join(""):'<p>Sync and link the assigned stock listing first.</p>')
+            +checkbox("I completed the assigned action manually and verified the listing(s) and stock composition","confirm",false)+actions(submit("Confirm observed action"))):"")
+        +actions(g.items.map(i=>btn("Stock details","item",i.id)).join("")))).join("")
+      +actions(btn("Refresh outcomes","experiment-open",id)+btn("Back","experiments-home")
+        +(data.status==="running"?btn(data.matured?"Finish experiment":"Stop early","experiment-finish",id):"")),{kind:"experiment",id});
+  }
+  async function modelRegistry(){
+    const t=open("Local model registry"),data=await api(prefix+"/learning/models"),p=data.policy||{};
+    show(t,'<p class="muted">Automatic training is opt-in. Activation requires a version with validated horizons and manual confirmation. Activating an older eligible version rolls back the fitted model; expired models suppress forecasts. Enabling registry mode without an active version suppresses on-demand forecasts.</p>'
+      +form("model-policy",grid(select("Training history","days",[[90,"90 days"],[180,"180 days"],[365,"365 days"],[730,"730 days"]],p.days||365)
+      +count("Retrain every (days)","interval_days",p.interval_days||7,30))+checkbox("Enable scheduled local retraining","enabled",p.enabled)
+      +actions(submit("Save schedule")+btn("Train now","model-train")))
+      +'<p>Active version: '+esc(p.active_id||"None")+' · Next scheduled run: '+esc(p.next_at||"Not scheduled")+'</p>'
+      +table(["Fitted version","Training / validation","Gate","Action"],data.versions.map(v=>[
+        esc(dateOnly(v.created_at))+" · "+esc(v.id.slice(0,8)),esc(v.train+" / "+v.validation),
+        esc(v.expired?"Expired":v.eligible?"Validated horizons: "+v.groups.reduce((n,g)=>n+g.validated_horizons.length,0):"Insufficient evidence"),
+        (v.id===p.active_id?"Active":v.eligible&&!v.expired&&p.monitoring?.[v.id]?.status!=="degraded"?btn("Activate / roll back","model-activate",v.id):"—")
+        +disclosure("Validation metrics",table(["Cohort","Horizons","Validation"],v.groups.map(g=>[esc(g.channel+" / "+g.landmark),esc(g.validated_horizons.join(", ")||"None"),esc(g.validation)])))]))
+      +title("Prospective model monitoring")+table(["Version","Status","Horizon","Known / eligible","Brier","Calibration gap"],Object.entries(p.monitoring||{}).flatMap(([id,health])=>health.groups.map(g=>[esc(id.slice(0,8)),esc(g.status),esc(g.horizon+" days"),esc(g.known+" / "+g.eligible),esc(g.metrics?.brier??"—"),esc(g.metrics?.calibration_gap??"—")])))
+      +title("Training jobs")+table(["Created","Status","Error"],data.jobs.map(j=>[esc(dateOnly(j.created_at)),esc(j.status),esc(j.error||"—")]))
+      +actions(btn("Refresh","model-registry")+btn("Disable active model","model-disable")+btn("Selling experiments","experiments-home")),{kind:"model-registry"});
+  }
+  async function crossPriorities(){
+    const t=open("Cross-list priorities");
+    show(t,form("cross-priorities",grid(select("Destination","channel",["vestiaire","depop","ebay","etsy","shopify","woocommerce","wix","bigcommerce","squarespace"],"vestiaire")
+      +field("Currency","currency","EUR","text","required")+pct("Assumed selling fee (%)","fee_bps",0)+cashInput("Additional selling costs","fixed_cents",0)+cashInput("Minimum profit","minimum_profit_cents",0))
+      +actions(submit("Calculate priorities"))+'<div data-cross-priorities role="status"></div>'),{kind:"cross-priorities"});
+    await loadCrossPriorities(body.querySelector("form"));
+  }
+  async function loadCrossPriorities(node){
+    const v=new FormData(node),host=node.querySelector("[data-cross-priorities]");
+    host.textContent="Checking local stock…";
+    const q=new URLSearchParams({channel:get(v,"channel"),currency:currency(v),fee_bps:cents(v,"fee_bps"),fixed_cents:cents(v,"fixed_cents"),minimum_profit_cents:cents(v,"minimum_profit_cents")});
+    const data=await api(prefix+"/cross-list/priorities?"+q);
+    if(!node.isConnected||JSON.stringify([...new FormData(node)])!==JSON.stringify([...v]))return;
+    host.innerHTML='<p class="muted">Preparation priority using local stock, asking prices and your fee assumptions. Verify current fees, eligibility and demand on the destination. No sale probability is inferred.</p>'
+      +table(["Stock","Status","Asking","Scenario profit","Photos","Review"],data.rows.map(row=>[
+        esc(row.title)+" · "+esc(row.sku),esc(row.status),moneyCell(row.price_cents,row.currency),
+        moneyCell(row.profit_cents,row.currency,row.estimated_cost?" (estimated cost)":""),esc(row.photo_count),
+        esc(row.reasons.join("; "))+(row.status!=="excluded"?actions(btn("Open destinations","cross-priority-open",row.item_id)):"")]));
+  }
+  async function publicationTiming(){
+    const t=open("Publication timing and early visibility");
+    const tz=Intl.DateTimeFormat().resolvedOptions().timeZone||"UTC";
+    show(t,form("publication-timing",grid(field("Timezone","timezone_name",tz,"text","required")+select("History","days",[[90,"90 days"],[180,"180 days"],[365,"365 days"],[730,"730 days"]],365)+field("Recorded marketplace category (optional)","category","","text"))+actions(submit("Evaluate history"))+'<div data-publication-timing role="status"></div>'),{kind:"publication-timing"});
+    await loadPublicationTiming(body.querySelector("form"));
+  }
+  async function loadPublicationTiming(node){
+    const v=new FormData(node),host=node.querySelector("[data-publication-timing]");
+    host.textContent="Evaluating observed publication times…";
+    let data;
+    try{data=await api(prefix+"/publication/timing?"+new URLSearchParams(Object.fromEntries(v)));}
+    catch(e){if(node.isConnected)host.textContent="Evaluation failed: "+e.message;return;}
+    if(!node.isConnected||JSON.stringify([...new FormData(node)])!==JSON.stringify([...v]))return;
+    host.innerHTML='<p class="muted">Uses exact publication dates and observations near 24 and 72 hours. Early sold, removed or sparsely observed listings may be absent. Timing associations are observational, not causal. Timezone: '+esc(data.timezone)+'.</p>'
+      +'<p>Recorded categories: '+esc(data.category_values.join(" · ")||"None")+'</p>'
+      +data.reports.map(r=>title(r.horizon_hours+"-hour views · "+r.sample+" listings")
+        +'<p>'+esc(r.recommended_slot?"Historically supported window: "+r.recommended_slot:"No supported recommendation")+' · '+esc(r.train+" training / "+r.validation+" validation")+'</p>'
+        +table(["Local time","Observations","Median views","Median favourites","Validation views"],r.groups.map(g=>[
+          esc(g.slot+" · "+g.hours),esc(g.all.count),esc(g.all.median_views??"—"),esc(g.all.median_favourites??"—"),
+          esc(g.validation.median_views??"—")]))).join("")
+      +title("Recent low-visibility signals")+table(["Listing","Window","Observed views","Historical low threshold","Comparable count"],data.visibility_anomalies.map(r=>[
+        btn("Review listing","publication-relist",r.listing_id),esc(r.horizon_hours+" h"),esc(r.views),esc(r.threshold),esc(r.comparable_count)]));
+  }
+  async function bookDiscovery(values={}){
+    const t=open("Book bundles and editions");
+    show(t,form("book-discovery",grid(field("Currency","currency",values.currency??"EUR","text",'maxlength="3" pattern="[A-Za-z]{3}" required')+cashInput("Maximum price per book","max_unit_cents",values.max_unit_cents??1000,true)
+      +count("Minimum known listing age (days)","min_age_days",values.min_age_days??0,3650)
+      +field("Maximum books per bundle","size",values.size??4,"number",'min="2" max="10" step="1" required')
+      +pct("Bundle discount (%)","discount_bps",values.discount_bps??1000)
+      +pct("Selling fee (%)","fee_bps",values.fee_bps??0)
+      +cashInput("Packaging, shipping and fixed fees","fixed_cents",values.fixed_cents??0)
+      +cashInput("Minimum profit","target_profit_cents",values.target_profit_cents??0))
+      +checkbox("Include estimated acquisition costs","allow_estimates",values.allow_estimates)
+      +actions(submit("Find bundles"))+'<div data-book-discovery-result></div>'),{kind:"book-discovery"});
+    await findBookBundles(body.querySelector("form"));
+  }
+  async function findBookBundles(node){
+    if(!node.reportValidity())return;
+    const v=new FormData(node),values={currency:currency(v),max_unit_cents:cents(v,"max_unit_cents"),min_age_days:Number(v.get("min_age_days")||0),
+      size:Number(v.get("size")),discount_bps:cents(v,"discount_bps"),fee_bps:cents(v,"fee_bps"),
+      fixed_cents:cents(v,"fixed_cents"),target_profit_cents:cents(v,"target_profit_cents"),allow_estimates:checked(v,"allow_estimates")};
+    const requestToken=token, data=await post("/books/discover",values);
+    if(requestToken!==token||!node.isConnected)return;
+    if(JSON.stringify([...new FormData(node)])!==JSON.stringify([...v]))return;
+    context={kind:"book-discovery",values,data};
+    node.querySelector("[data-book-discovery-result]").innerHTML=
+      summary([["Confirmed book records",data.physical_books],["Unconfirmed stock records",data.unconfirmed_stock],
+        ["Missing ISBN",data.missing_isbn],["Unknown listing age",data.missing_age],["Unknown cost",data.missing_cost],["Other currency",data.other_currency]])
+      +title("Suggested bundles ("+data.candidate_count+")")
+      +'<p class="muted">Alternatives may contain the same stock. Review available copies and pricing before publishing. A minimum age of zero includes books without a known publication date. Confirm unverified stock using the inventory editor.</p>'
+      +(data.candidate_count>data.candidates.length?'<p>Showing the first 100 suggestions. Narrow the criteria for a smaller set.</p>':"")
+      +table(["Books","Reason","Oldest known age","Offer","Profit","Review"],data.candidates.map((b,i)=>[
+        b.items.map(r=>esc(r.title)).join("<br>"),b.reasons.map(r=>esc(r.field+": "+r.value)).join("<br>"),
+        esc(b.oldest_age_days==null?"Unknown":b.oldest_age_days+" days"),moneyCell(b.offer_cents,b.currency),
+        moneyCell(b.profit_cents,b.currency,b.items.some(r=>r.estimated)?' <span class="muted">Estimated</span>':""),btn("Review bundle","book-review",i)]))
+      +disclosure("ISBN editions and copies ("+data.edition_groups.length+")",
+        table(["ISBN","Available copies","Stock records"],data.edition_groups.map(g=>[
+          esc(g.isbn),numeric(g.copies,esc(g.copies)),g.items.map(r=>esc(r.sku+" · "+r.title+" ("+r.available+")")).join("<br>")])));
+  }
+  async function bundleForm(proposal=null,values={}){
+    const ids=selectedInventoryIds(),rows=proposal?proposal.items.map(i=>({...i,quantity:i.available,effective_ask_cents:i.ask_cents})):state.inventoryItems.filter(i=>ids.includes(i.id));
     if(!rows.length)throw Error("Select at least one item");
     const t=open("Bundle / offer calculator");
     show(t,form("bundle",table(["Item","Available","Quantity","Ask / unit"],rows.map(i=>[esc(i.title),esc(i.quantity),'<input name="qty" data-item="'+attr(i.id)+'" type="number" min="1" max="'+attr(i.quantity)+'" value="1" required>',esc(showMoney(i.effective_ask_cents,i.currency))]))
-      +grid(pct("Bundle discount (%)","discount_bps",Number(state.me?.workspace?.settings?.bundle_discount_bps??0))+cashInput("Offer amount (optional)","offer_cents")+pct("Selling fee (%)","fee_bps",0)+cashInput("Packaging, shipping and fixed fees","fixed_cents",0)+cashInput("Target profit","target_profit_cents",0))+actions(submit("Calculate"))+'<div data-bundle-result></div>'),{kind:"bundle"});
+      +grid(pct("Bundle discount (%)","discount_bps",(values.discount_bps??Number(state.me?.workspace?.settings?.bundle_discount_bps??0)))+cashInput("Offer amount (optional)","offer_cents")+pct("Selling fee (%)","fee_bps",values.fee_bps??0)+cashInput("Packaging, shipping and fixed fees","fixed_cents",values.fixed_cents??0)+cashInput("Target profit","target_profit_cents",values.target_profit_cents??0))+actions(submit("Calculate")+(proposal?btn("Back to suggestions","book-discovery"):""))+'<div data-bundle-result></div>'),{kind:"bundle",values});
     await calcBundle(body.querySelector("form"));
   }
   async function calcBundle(node){
     if(!node.reportValidity())return;
     const v=new FormData(node),items=[...node.querySelectorAll('[name="qty"]')].map(e=>({id:e.dataset.item,quantity:Number(e.value)}));
     const data=await post("/bundle",{items,discount_bps:cents(v,"discount_bps"),offer_cents:cents(v,"offer_cents",true),fee_bps:cents(v,"fee_bps"),fixed_cents:cents(v,"fixed_cents"),target_profit_cents:cents(v,"target_profit_cents")});
-    if(!node.isConnected)return;
+    if(!node.isConnected||JSON.stringify([...new FormData(node)].filter(([k])=>!["bundle_title","bundle_description"].includes(k)))!==JSON.stringify([...v].filter(([k])=>!["bundle_title","bundle_description"].includes(k))))return;
     const c=data.currency;node.querySelector("[data-bundle-result]").innerHTML=summary([["Total asking price",showMoney(data.asking_cents,c)],["Stock costs",showMoney(data.cost_cents,c)],["Offer",showMoney(data.offer_cents,c)],["Estimated profit",showMoney(data.profit_cents,c)],["Break-even",showMoney(data.break_even_cents,c)],["Minimum acceptable offer",showMoney(data.minimum_offer_cents,c)]])
-      +(data.items.some(i=>String(i.cost_source||"").startsWith("default"))?'<p class="muted">Some acquisition costs are estimates.</p>':"");
+      +(data.items.some(i=>/^(default|estimated|average)/.test(String(i.cost_source||"")))?'<p class="muted">Some acquisition costs are estimates.</p>':"")
+      +title("Manual listing preparation")
+      +'<p class="muted">Check the books, conditions, photos and price. Copy the reviewed text into a manual marketplace draft. Stock and existing listings are unchanged.</p>'
+      +field("Bundle title","bundle_title",data.items.map(i=>i.title).join(" / ").slice(0,100))
+      +area("Description","bundle_description",data.items.map(i=>i.quantity+" × "+i.title).join("\n"))
+      +actions(btn("Copy title and description","book-copy"));
+    context={...context,quote:data};
   }
   async function openDuplicates(){
     await selectView("inventory");activateWorkspaceTab("inventory","checks");
@@ -391,8 +869,10 @@ globalThis.ResellerTools = (() => {
     const a=button.dataset.resellerAction,id=button.dataset.id,ctx=context;
     e.preventDefault();
     if(pendingAction)return;
-    const inPlace=["add-comparable","remove-comparable","add-task","remove-task"].includes(a);
-    if(inPlace){const owner=button.closest("form");if(owner)dirty.add(owner);}
+    if(a.startsWith("library-")){await libraryAction(a,id,ctx);return;}
+    if(a.startsWith("photo-index-")){await photoIndexAction(a,ctx);return;}
+    const inPlace=["add-comparable","remove-comparable","add-task","remove-task","book-copy","age-page","purchase-estimate","purchase-apply-price","publication-copy"].includes(a);
+    if(inPlace){const owner=button.closest("form");if(owner&&!["book-copy","age-page"].includes(a))dirty.add(owner);}
     else if(dialog.open&&dirty.size&&!window.confirm("Discard unsaved changes?"))return;
     button.disabled=true;
     try{
@@ -400,6 +880,25 @@ globalThis.ResellerTools = (() => {
       else if(a==="sources"){close();await selectView("sourcing",{tab:"shortlist"});}
       else if(a==="new-source")newSource();
       else if(a==="source")await openSource(id);
+      else if(a==="publication-plans")await publicationPlans();
+      else if(a==="publication-item")await publicationDraft(id);
+      else if(a==="publication-relist")await publicationDraft(id,true);
+      else if(a==="publication-timing")await publicationTiming();
+      else if(a==="experiments-home")await experimentsHome();
+      else if(a==="experiment-new")await experimentNew();
+      else if(a==="experiment-open")await experimentOpen(id);
+      else if(a==="experiment-finish"){if(!window.confirm("Finish this experiment without changing marketplace listings?"))return;await post("/experiments/"+id+"/finish",{});await experimentOpen(id);}
+      else if(a==="model-registry")await modelRegistry();
+      else if(a==="model-train"){const v=new FormData(body.querySelector('[data-reseller-form="model-policy"]'));await post("/learning/train",{days:Number(get(v,"days"))});await modelRegistry();}
+      else if(a==="model-activate"||a==="model-disable"){if(!window.confirm(a==="model-disable"?"Disable the active forecasting model?":"Activate this fitted model version?"))return;await post("/learning/activate",{version_id:a==="model-disable"?null:id,confirm:true});await modelRegistry();}
+      else if(a==="cross-priorities")await crossPriorities();
+      else if(a==="cross-priority-open"){close();await openCrossList(id);}
+      else if(a==="publication-copy"){const v=new FormData(button.closest("form"));const value=get(v,"title")+"\n\n"+get(v,"description");try{await navigator.clipboard.writeText(value);}catch{const el=document.createElement("textarea");el.value=value;el.className="clipboard-copy-buffer";dialog.append(el);try{el.select();if(!document.execCommand("copy"))throw Error("Select the draft text manually.");}finally{el.remove();}}flash("Draft copied.");}
+      else if(a==="publication-cancel"){if(!window.confirm("Cancel this local publication plan?"))return;await post("/publication/items/"+ctx.id+"/cancel",{confirm:true,revision:ctx.data.revision});await publicationPlans();}
+      else if(a==="purchase-plan")await purchasePlanner();
+      else if(a==="purchase-drops")await priceDrops();
+      else if(a==="purchase-estimate")await estimatePurchase(button.closest("form"),ctx);
+      else if(a==="purchase-apply-price"){const node=button.closest("form");if(node){node.elements.sale_cents.value=(Number(id)/100).toFixed(2);node.elements.sale_cents.dispatchEvent(new Event("input",{bubbles:true}));}}
       else if(a==="assess")await assess(id);
       else if(a==="purchase")await purchase(id);
       else if(a==="purchase-links")await purchaseLinks(id);
@@ -408,8 +907,17 @@ globalThis.ResellerTools = (() => {
       else if(a==="catalog-entry")catalogForm(catalogData.catalog.find(r=>r.id===id));
       else if(a==="catalog-observed")catalogForm(catalogData.observed[Number(id)]);
       else if(a==="item")await itemTools(id);
+      else if(a==="photo-batch")await photoBatch();
       else if(a==="sale")await saleTools(id);
       else if(a==="bundle")await bundleForm();
+      else if(a==="stock-ageing")await stockAgeing(id?.replace(/^ageing-/,"")||"stock");
+      else if(a==="age-page"){const node=button.closest("form");if(node)renderAgeing(node,Number(id));}
+      else if(a==="book-discovery")await bookDiscovery(ctx?.values||{});
+      else if(a==="book-review"){const proposal=ctx?.data?.candidates?.[Number(id)];if(!proposal)throw Error("Suggestion expired");await bundleForm(proposal,ctx.values);}
+      else if(a==="book-copy"){const node=button.closest("form");if(!ctx?.quote||!node)throw Error("Calculate the current bundle first");const v=new FormData(node);const value=get(v,"bundle_title")+"\n\n"+get(v,"bundle_description")+"\n\nOffer: "+showMoney(ctx.quote.offer_cents,ctx.quote.currency);let copied=false;
+        if(navigator.clipboard?.writeText){try{await navigator.clipboard.writeText(value);copied=true;}catch{}}
+        if(!copied){const input=document.createElement("textarea");input.value=value;input.readOnly=true;input.className="clipboard-copy-buffer";dialog.appendChild(input);try{input.focus();input.select();copied=document.execCommand("copy");}finally{input.remove();button.focus();}}
+        if(!copied)throw Error("Copy failed. Select the prepared title and description manually.");flash("Bundle text copied.");}
       else if(a==="finance")await loadFinance();
       else if(a==="budget")budgetForm();
       else if(a==="duplicates")await scanDuplicates();
@@ -427,15 +935,15 @@ globalThis.ResellerTools = (() => {
       }
     }catch(err){setError(err);}finally{button.disabled=false;}
   });
-  document.addEventListener("input",e=>{const node=e.target.closest("[data-reseller-form]");if(node&&!["bundle","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);if(node?.dataset.resellerForm==="source")scheduleDeal(node);});
-  document.addEventListener("change",e=>{const node=e.target.closest("[data-reseller-form]");if(node&&!["bundle","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);});
+  document.addEventListener("input",e=>{const node=e.target.closest("[data-reseller-form]");if(node?.dataset.resellerForm==="stock-ageing"){renderAgeing(node);return;}if(node?.dataset.resellerForm==="purchase-plan"){node.querySelector("[data-purchase-plan]")?.replaceChildren();return;}if(node?.dataset.resellerForm==="publication-draft"&&e.target.name!=="reviewed"){node.elements.reviewed.checked=false;}if(node?.dataset.resellerForm==="book-discovery"){node.querySelector("[data-book-discovery-result]")?.replaceChildren();if(context?.kind==="book-discovery")context.data=null;}if(node?.dataset.resellerForm==="bundle"&&!["bundle_title","bundle_description"].includes(e.target.name)){node.querySelector("[data-bundle-result]")?.replaceChildren();if(context?.kind==="bundle")context.quote=null;}if(node&&!["bundle","book-discovery","stock-ageing","purchase-plan","cross-priorities","publication-timing","publication-complete","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);if(node?.dataset.resellerForm==="source"){node.querySelector("[data-purchase-estimate]")?.replaceChildren();scheduleDeal(node);}});
+  document.addEventListener("change",e=>{const node=e.target.closest("[data-reseller-form]");if(node?.dataset.resellerForm==="experiment-new"&&e.target.name==="kind"){const v=new FormData(node),kind=e.target.value;if(v.getAll("item_ids").length&&!window.confirm("Change protocol and clear selected stock?")){e.target.value=context.protocol;return;}experimentNew(kind,{title:get(v,"title"),horizon:Number(get(v,"horizon_days")),timezone:get(v,"timezone")}).catch(setError);return;}if(node?.dataset.resellerForm==="stock-ageing"){renderAgeing(node);return;}if(node&&!["bundle","book-discovery","stock-ageing","purchase-plan","cross-priorities","publication-timing","publication-complete","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);});
   document.addEventListener("submit",async e=>{
     const node=e.target,kind=node.dataset.resellerForm;if(!kind)return;
-    e.preventDefault();if(pendingAction)return;const ctx=context;const otherDirty=[...dirty].filter(other=>other!==node);const preserveItemDrafts=ctx?.kind==="item"&&["restoration","photo"].includes(kind);if(otherDirty.length&&!preserveItemDrafts&&!window.confirm("Saving this form will reload the dialog. Discard the other unsaved changes?"))return;const v=new FormData(node),button=node.querySelector('button[type="submit"]');button.disabled=true;error.textContent="";
+    e.preventDefault();if(pendingAction)return;const ctx=context;const otherDirty=[...dirty].filter(other=>other!==node);const preserveItemDrafts=ctx?.kind==="item"&&["restoration","photo","library-upload","library-edit"].includes(kind);if(otherDirty.length&&!preserveItemDrafts&&!window.confirm("Saving this form will reload the dialog. Discard the other unsaved changes?"))return;const v=new FormData(node),button=node.querySelector('button[type="submit"]');button.disabled=true;error.textContent="";
     const action={};pendingAction=action;dialogBusy(true);
     try{
       if(kind==="source"){
-        const payload={favourite_id:ctx.favouriteId,title:get(v,"title"),category:get(v,"category"),brand:get(v,"brand"),model:get(v,"model"),isbn:get(v,"category_isbn"),condition:get(v,"condition"),item_fields:Object.fromEntries([...node.querySelectorAll("[data-source-field]")].map(e=>[e.dataset.sourceField,e.value.trim()])),seller:get(v,"seller"),url:get(v,"url"),status:get(v,"status"),difficulty:get(v,"difficulty"),authenticity:get(v,"authenticity"),expected_days:get(v,"expected_days")===""?null:Number(v.get("expected_days")),note:get(v,"note"),deal:readDeal(v),comparables:comparisonRows(node)};
+        const payload=sourcePayload(node,ctx);
         const result=await post("/sourcing"+(ctx.source.id?"/"+ctx.source.id:""),payload,ctx.source.id?"PUT":"POST");
         await openSource(result.id);
       }else if(kind==="purchase"){
@@ -454,15 +962,56 @@ globalThis.ResellerTools = (() => {
         await post("/items/"+ctx.id+"/restoration",{stage:get(v,"stage"),authenticity:get(v,"authenticity"),inspection:get(v,"inspection"),authentication_notes:get(v,"authentication_notes"),target_price_cents:cents(v,"target_price_cents",true),planned_cost_cents:cents(v,"planned_cost_cents",true),tasks:repairTasks(node)},"PUT");dirty.delete(node);await itemTools(ctx.id,{preserveDrafts:otherDirty});if(state.view==="inventory")await inventory();
       }else if(kind==="photo"){
         await api(prefix+"/items/"+ctx.id+"/photos",{method:"POST",body:v});dirty.delete(node);node.reset();await itemTools(ctx.id,{preserveDrafts:otherDirty});
+      }else if(kind==="photo-batch"){
+        if(!ctx.preview){
+          const data=await api(prefix+"/photo-import/preview",{method:"POST",body:v});
+          if(pendingAction!==action||context!==ctx)return;
+          ctx.preview=data;renderPhotoBatch(node,ctx,data);dirty.add(node);
+          return;
+        }
+        const items=ctx.preview.files.map(file=>{
+          const individual=node.querySelector('[data-photo-file="'+file.index+'"]');
+          const group=node.querySelector('[data-photo-group="'+individual.dataset.group+'"]');
+          const value=individual.value||group.value;
+          if(!value)throw Error("Assign or skip every photo before importing.");
+          return value==="__skip__"?null:value;
+        });
+        if(!items.some(Boolean))throw Error("Assign at least one photo.");
+        if(!window.confirm("Import "+items.filter(Boolean).length+" photos into the selected stock items?"))return;
+        v.set("assignment",JSON.stringify({digest:ctx.preview.digest,items}));
+        const result=await api(prefix+"/photo-import/apply",{method:"POST",body:v});
+        if(pendingAction!==action||context!==ctx)return;
+        close();flash(result.added+" photos added to "+result.items+" stock items · "+result.duplicates+" duplicates skipped · "+result.skipped+" unassigned skipped");
+        return;
+      }else if(kind==="library-upload"){
+        const result=await api(prefix+"/items/"+ctx.id+"/listing-photos",{method:"POST",body:v});
+        dirty.delete(node);node.reset();await itemTools(ctx.id,{preserveDrafts:otherDirty});
+        flash(result.added+" photos added · "+result.duplicates+" duplicates skipped");
+      }else if(kind==="library-edit"){
+        const photo=(ctx.data.listing_photos||[]).find(p=>p.id===get(v,"photo_id"));
+        if(!photo)throw Error("Select a photo");
+        const crop=checked(v,"crop_enabled")?["crop_x","crop_y","crop_w","crop_h"].map(key=>Number(v.get(key))):null;
+        await post("/items/"+ctx.id+"/listing-photos/"+photo.id+"/edit",{rotation:Number(v.get("rotation")),crop,sha256:photo.sha256},"PUT");
+        dirty.delete(node);await itemTools(ctx.id,{preserveDrafts:otherDirty});
       }else if(kind==="expense"){
         const scope=get(v,"scope"),payload={scope,subject_id:scope==="overhead"?null:get(v,"subject_id")||null,category:scope==="acquisition"?"acquisition":get(v,"category"),amount_cents:cents(v,"amount_cents"),currency:currency(v),date:get(v,"date"),units:scope==="item"?Number(v.get("units")||1):1,minutes:Number(v.get("minutes")||0),note:get(v,"note")};
         await post("/expenses"+(ctx.entry?"/"+ctx.entry.id:""),payload,ctx.entry?"PUT":"POST");await returnParent(ctx.parent);
       }else if(kind==="sale-review"){
         await post("/sales/"+ctx.id+"/review",{complete:checked(v,"complete"),revenue_cents:cents(v,"revenue_cents",true),settlement_date:get(v,"settlement_date")||null},"PUT");await saleTools(ctx.id);if(state.view==="finance"&&workspaceTabState.finance==="overview")await loadFinance();
       }else if(kind==="bundle")await calcBundle(node);
+      else if(kind==="book-discovery")await findBookBundles(node);
+      else if(kind==="stock-ageing")await loadAgeing(node);
+      else if(kind==="purchase-plan")await runPurchasePlan(node);
+      else if(kind==="publication-draft"){await savePublication(node,ctx);return;}
+      else if(kind==="publication-complete"){if(dirty.has(body.querySelector('[data-reseller-form="publication-draft"]')))throw Error("Save or discard the edited draft before recording publication");if(!get(v,"listing_id")||!checked(v,"confirm"))throw Error("Select and confirm the synced replacement listing");await post("/publication/items/"+ctx.id+"/complete",{listing_id:get(v,"listing_id"),revision:ctx.data.revision,confirm:true});await publicationPlans();}
+      else if(kind==="publication-timing")await loadPublicationTiming(node);
+      else if(kind==="cross-priorities")await loadCrossPriorities(node);
+      else if(kind==="experiment-new"){const data=await post("/experiments",{kind:get(v,"kind"),title:get(v,"title"),item_ids:v.getAll("item_ids"),horizon_days:Number(get(v,"horizon_days")),timezone:get(v,"timezone"),confirm:checked(v,"confirm")});dirty.delete(node);await experimentOpen(data.id);}
+      else if(kind==="experiment-confirm"){await post("/experiments/"+ctx.id+"/assignments/"+get(v,"assignment_id")+"/confirm",{listing_ids:v.getAll("listing_ids"),confirm:checked(v,"confirm")});dirty.delete(node);await experimentOpen(ctx.id);}
+      else if(kind==="model-policy"){await post("/learning/policy",{days:Number(get(v,"days")),interval_days:Number(get(v,"interval_days")),enabled:checked(v,"enabled")},"PUT");dirty.delete(node);await modelRegistry();}
       else if(kind==="budget"){await post("/budgets",{month:get(v,"month"),currency:currency(v),amount_cents:cents(v,"amount_cents")});close();await loadFinance();}
-      if(kind!=="bundle")flash("Saved.");
+      if(!["bundle","book-discovery","stock-ageing","purchase-plan","cross-priorities","publication-timing"].includes(kind))flash("Saved.");
     }catch(err){if(pendingAction===action)setError(err);}finally{if(pendingAction===action){pendingAction=null;dialogBusy(false);}button.disabled=false;}
   });
-  return {resetSession,loadFinance,openSource,openDuplicates,loadSourcing:tab=>tab==="models"?catalog():sourceList(),analyticsLoaded:()=>reportLoaded,markAnalyticsLoaded:()=>{reportLoaded=true;}};
+  return {resetSession,loadFinance,openSource,openDuplicates,openPublication:publicationDraft,loadSourcing:tab=>tab==="models"?catalog():sourceList(),analyticsLoaded:()=>reportLoaded,markAnalyticsLoaded:()=>{reportLoaded=true;}};
 })();

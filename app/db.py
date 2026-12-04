@@ -64,6 +64,10 @@ class Base(DeclarativeBase):
     """Declarative base for every ORM model in the new schema."""
 
 
+class WorkspaceSession(Session):
+    """Runtime ORM session; migration and administrative sessions stay separate."""
+
+
 def default_database_url() -> str:
     return "sqlite:////app/data/app.sqlite3"
 
@@ -107,7 +111,7 @@ def _create_engine(url: str) -> Engine:
 
 DATABASE_URL = os.getenv("DATABASE_URL", default_database_url())
 engine: Engine = _create_engine(DATABASE_URL)
-SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+SessionLocal = sessionmaker(bind=engine, class_=WorkspaceSession, autoflush=False, expire_on_commit=False)
 
 
 def init_engine(url: str) -> Engine:
@@ -121,7 +125,7 @@ def init_engine(url: str) -> Engine:
     engine.dispose()
     DATABASE_URL = url
     engine = _create_engine(url)
-    SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    SessionLocal = sessionmaker(bind=engine, class_=WorkspaceSession, autoflush=False, expire_on_commit=False)
     return engine
 
 

@@ -102,7 +102,10 @@ class RestorationPhoto(DomainRow, Base):
     label: Mapped[str] = mapped_column(String(200), nullable=False, default="")
     phase: Mapped[str] = mapped_column(String(20), nullable=False, default="before")
     task_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
-    __table_args__ = (CheckConstraint("phase in ('before','during','after')", name="ck_restoration_photo_phase"),)
+    position: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    analysis: Mapped[dict[str, Any]] = mapped_column(JSONVariant, nullable=False, default=dict, server_default="{}")
+    original_image: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
+    __table_args__ = (CheckConstraint("phase in ('before','during','after','listing')", name="ck_restoration_photo_phase"),)
 
     @property
     def subject_id(self):

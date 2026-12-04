@@ -24,7 +24,7 @@ from pydantic import BaseModel, Field, StrictInt
 from sqlalchemy import and_, func, select, update
 from sqlalchemy.orm import aliased, defer
 
-from app import billing, db, jobs, listing_assistant, models, stock_intake, store_stock_audit
+from app import billing, db, jobs, listing_assistant, models, stock_intake, store_stock_audit, learning_data
 from app.category_fields import edit_attribute, public_table_attributes
 from app.stock_relations import record_physical_quantity, confirm_physical_relation, is_physical, is_provisional
 from app.diagnostics import build_bundle, recent_logs, redact_text
@@ -39,7 +39,7 @@ from app.marketplace_operations import (
 from app.product_models import MarketplaceOperation, CrossChannelAction, ListingIntervention
 from app.listing_performance import change_history
 from app.product_models import SellerWorkflowState
-from app.reseller_models import RestorationRecord, SourcingAssessment
+from app.reseller_models import RestorationRecord, SourcingAssessment, RestorationPhoto
 from app.seller_workflows import states_for, shipping_rows, preparation_rows, operational_tasks, visible_tasks, validate_preparation_stage
 
 from app.auth import (
@@ -148,7 +148,9 @@ from app.workspace_bootstrap import (
 from app.reseller_tools import router as reseller_router, inventory_financial_fields
 
 router = APIRouter()
+from app.photo_api import router as photo_router
 router.include_router(reseller_router)
+router.include_router(photo_router)
 APP_NAME = os.getenv("APP_NAME", "Reseller Dashboard").strip() or "Reseller Dashboard"
 
 
@@ -238,6 +240,7 @@ class ContentFieldsRequest(BaseModel):
 
 class InventoryBulkRequest(BaseModel):
     item_ids: list[uuid.UUID]
+    quantity: StrictInt | None = Field(default=None, ge=0, le=100000)
     attribute_fields: dict[str, str | None] | None = None
     category: str | None = None
     condition: str | None = None
@@ -1349,6 +1352,8 @@ def bulk_update_inventory(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not values and not attribute_updates:
         raise HTTPException(status_code=400, detail="Choose at least one field to update")
+    if "quantity" in values and (values["quantity"] is None or "status" in values or "category" in values):
+        raise HTTPException(status_code=422, detail="Set counted quantity separately from status or category")
     if "category" in values:
         if values["category"] not in KNOWN_ITEM_CATEGORIES:
             raise HTTPException(status_code=400, detail="Unknown item category")
@@ -1377,10 +1382,22 @@ def bulk_update_inventory(
         ).scalars().all()
         if len(items) != len(item_ids):
             raise HTTPException(status_code=404, detail="One or more inventory items were not found")
+        if "quantity" in values and any(not is_physical(item) or item.category != "book" for item in items):
+            raise HTTPException(status_code=422, detail="Counted copies require confirmed physical book stock")
         for item in items:
             for field in ("category", "condition", "cost_cents", "currency", "location", "status"):
                 if field in values:
                     setattr(item, field, values[field])
+            if "quantity" in values:
+                record_physical_quantity(session, item, values["quantity"])
+            if "cost_cents" in values:
+                attributes = dict(item.attributes or {})
+                if values["cost_cents"] is not None:
+                    attributes["cost_source"] = "manual_item"
+                    attributes.pop("cost_source_adjusted", None)
+                elif attributes.get("cost_source") in {"manual_item", "default_book", "default_listing"}:
+                    attributes.pop("cost_source", None)
+                item.attributes = attributes
             if "default_price_cents" in values or "category" in values:
                 attributes = dict(item.attributes or {})
                 if "default_price_cents" in values:
@@ -3696,7 +3713,9 @@ def vestiaire_save(item_id: uuid.UUID, payload: VestiaireManualRequest,
                    context: RequestContext = Depends(require_write_context)):
     try:
         with db.session_scope() as session:
-            # Lock before reading candidate or current stock.
+            # Lock before reading candidate or current stock, including cross-item references.
+            from app.reseller_repository import lock_workspace
+            lock_workspace(session, context.workspace.id)
             vestiaire.owned_item(session, context.workspace.id, item_id, lock=True)
             candidate = cross_listing.build_candidate(session, context.workspace.id, item_id,
                 source_listing_id=payload.source_listing_id)
@@ -3717,7 +3736,11 @@ def vestiaire_photos(item_id: uuid.UUID, context: RequestContext = Depends(requi
         if not draft:
             raise HTTPException(status_code=400, detail="Save a reviewed draft first")
         draft = dict(draft)
-    data, count, total = vestiaire.export_zip(draft)
+        local_photos = list(session.scalars(select(RestorationPhoto.image).where(
+            RestorationPhoto.workspace_id == context.workspace.id,
+            RestorationPhoto.item_id == item_id, RestorationPhoto.phase == "listing"
+        ).order_by(RestorationPhoto.position, RestorationPhoto.created_at, RestorationPhoto.id).limit(12)))
+    data, count, total = vestiaire.export_zip(draft, local_photos=local_photos)
     return Response(content=data, media_type="application/zip", headers={
         "Content-Disposition": 'attachment; filename="vestiaire-listing.zip"',
         "Cache-Control":"no-store", "X-Photos-Available":str(count), "X-Photos-Total":str(total),
@@ -4978,6 +5001,48 @@ def vinted_behavior_analytics(
             now=now,
             window_start_override=since,
         )
+
+
+def _learning_window(days: int, horizon: int, as_of: datetime | None):
+    now = datetime.now(timezone.utc)
+    if not 30 <= days <= 730 or horizon not in learning_data.HORIZONS:
+        raise HTTPException(422, "Choose 30–730 history days and a 7, 30 or 90 day horizon")
+    end = as_of or now
+    if end.tzinfo is None or end > now:
+        raise HTTPException(422, "Use a timezone-aware cutoff no later than now")
+    return end - timedelta(days=days), end
+
+
+@router.get("/api/app/learning/report")
+def learning_report(days: int = 365, horizon: int = 30, as_of: datetime | None = None,
+                    context: RequestContext = Depends(require_context)):
+    since, end = _learning_window(days, horizon, as_of)
+    try:
+        with db.session_scope() as session:
+            events = learning_data.read_events(session, context.workspace.id, since, end)
+        return learning_data.build_dataset(events, since, end, horizon)["manifest"]
+    except learning_data.LearningDataLimit as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.get("/api/app/learning/export")
+def learning_export(days: int = 365, horizon: int = 30, as_of: datetime | None = None,
+                    digest: str | None = None,
+                    context: RequestContext = Depends(require_context)):
+    since, end = _learning_window(days, horizon, as_of)
+    try:
+        with db.session_scope() as session:
+            events = learning_data.read_events(session, context.workspace.id, since, end)
+        data = learning_data.build_dataset(events, since, end, horizon)
+        if digest is not None and digest != data["manifest"]["event_digest"]:
+            raise HTTPException(409, "Source evidence changed. Refresh the learning report before exporting.")
+        data["events"] = events
+        return Response(content=json.dumps(data, ensure_ascii=False, sort_keys=True),
+                        media_type="application/json",
+                        headers={"Content-Disposition": 'attachment; filename="learning-dataset-v1.json"',
+                                 "Cache-Control": "no-store"})
+    except learning_data.LearningDataLimit as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @router.get("/api/app/listings/{listing_id}/history")

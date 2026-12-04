@@ -304,3 +304,7 @@ class SellerWorkflowState(Base):
 
 # Register reseller domain tables for migrations and create_all.
 from app import reseller_models as _reseller_models  # noqa: E402,F401
+
+# Register the learning journal and its transaction-local capture hook.
+from app import learning_models as _learning_models  # noqa: E402,F401
+from app import learning_capture as _learning_capture  # noqa: E402,F401

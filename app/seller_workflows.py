@@ -127,12 +127,43 @@ def operational_tasks(session, workspace_id, states, shipping, prep, now):
                       "title":row["title"], "label":label, "view":"sales", "target_id":row["id"],
                       "next_stage":"dispatched" if stage=="packed" else "packed" if row["ready"] else None,
                       "detail":" · ".join(filter(None,[row["channel"], row["location"], row["status"], row["deadline"]]))})
+    pending_publications={key.split(":",1)[1] for key,data in states.items()
+                          if key.startswith("publication:") and data.get("status") in {"draft","ready","scheduled"}}
     for row in prep:
+        if row["id"] in pending_publications:continue
         label = {"inspect":"Inspect item", "restore":"Restore bag", "photograph":"Take photos", "ready":"Prepare listing"}[row["stage"]]
         tasks.append({"id":"prep:"+row["id"],"kind":"prep","priority":65,"title":row["title"],
                       "label":label,"view":"inventory","target_id":row["id"],
                       "next_stage": "photograph" if row["stage"]=="inspect" and row["category"]!="bag" else "ready" if row["stage"]=="photograph" else None,
                       "detail":" · ".join(filter(None,[row["category"],row["sku"],row["location"]]))})
+    for key,data in states.items():
+        if not key.startswith("publication:") or data.get("status") not in {"draft","ready","scheduled"}:
+            continue
+        try:
+            import uuid
+            item=session.get(models.InventoryItem,uuid.UUID(key.split(":",1)[1]))
+            if not item or item.workspace_id!=workspace_id or item.status!="active" or item.quantity<=0:continue
+            at=datetime.fromisoformat(data["scheduled_at"]) if data.get("scheduled_at") else None
+        except (ValueError,TypeError):continue
+        if at and at>now:continue
+        tasks.append({"id":key,"kind":"publication","priority":85 if at else 65,
+                      "title":item.title,"label":"Review publication plan","view":"listings","target_id":str(item.id),
+                      "detail":"Scheduled manual publication" if at else "Local listing draft"})
+    for item in session.execute(select(models.InventoryItem).where(
+        models.InventoryItem.workspace_id == workspace_id)).scalars():
+        draft = (item.attributes or {}).get("vestiaire_draft") or {}
+        if draft.get("status") != "submitted":
+            continue
+        try:
+            submitted = datetime.fromisoformat(draft.get("submitted_at") or draft["updated_at"])
+            overdue = submitted.tzinfo is not None and submitted <= now-timedelta(days=7)
+        except (ValueError, KeyError, TypeError):
+            overdue = True
+        if overdue or item.quantity <= 0:
+            tasks.append({"id":"vestiaire:"+str(item.id),"kind":"vestiaire",
+                          "priority":100 if item.quantity<=0 else 70,"title":item.title,
+                          "label":"Review Vestiaire submission","view":"inventory","target_id":str(item.id),
+                          "detail":"Stock unavailable; withdraw submission manually" if item.quantity<=0 else "Check pending marketplace review"})
     favourites = session.execute(select(models.VintedFavourite).where(
         models.VintedFavourite.workspace_id == workspace_id, models.VintedFavourite.removed_at.is_(None)
     )).scalars()

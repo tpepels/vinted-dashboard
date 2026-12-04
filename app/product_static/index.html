@@ -128,7 +128,7 @@
           <select id="inventory-status" aria-label="Inventory status"><option value="">All statuses</option><option value="active">Active</option><option value="sold">Sold</option><option value="archived">Archived</option></select>
           <span id="inventory-count" class="toolbar-count"></span>
           <span id="inventory-selected" class="toolbar-count">0 selected</span>
-          <button id="bulk-edit" class="btn" type="button" disabled>Bulk edit</button><button id="bundle-open" class="btn hidden" type="button" data-reseller-action="bundle">Bundle / offer</button>
+          <button id="bulk-edit" class="btn" type="button" disabled>Bulk edit</button><button class="btn" type="button" data-reseller-action="photo-batch">Import photo batches</button><button id="bundle-open" class="btn hidden" type="button" data-reseller-action="bundle">Bundle / offer</button><button class="btn" type="button" data-reseller-action="book-discovery">Book bundles</button>
           <button id="inventory-average-cost-open" class="btn" type="button" aria-controls="inventory-average-cost-form" aria-expanded="false">Set average cost</button>
           <button id="inventory-refresh" class="btn" type="button" title="Reload current inventory without resetting filters">Refresh stock</button>
           <button id="add-stock" class="btn primary" type="button">Add stock</button>
@@ -253,7 +253,7 @@
           </div>
           <section id="vestiaire-review" class="cross-list-review hidden">
             <div class="section-head"><div><p class="eyebrow">MANUAL CROSS-LIST</p><h3>Vestiaire Collective</h3></div><button id="vestiaire-close" class="btn" type="button">Close</button></div>
-            <p id="vestiaire-state" class="muted"></p><p id="vestiaire-hints" class="muted"></p>
+            <p id="vestiaire-state" class="muted"></p><p id="vestiaire-hints" class="muted"></p><p id="vestiaire-history" class="muted"></p>
             <div class="form-grid">
               <label>Title<input id="vestiaire-title" maxlength="500"></label>
               <label>Brand<input id="vestiaire-brand" maxlength="200"></label>
@@ -289,7 +289,7 @@
               <label>Actual sale amount<input id="vestiaire-sale" type="number" min="0.01" step="0.01"></label>
             </div>
             <div class="actions">
-              <button id="vestiaire-sold" class="btn" type="button">Record sale</button>
+              <button id="vestiaire-ordered" class="btn" type="button">Record confirmed order</button><button id="vestiaire-settled" class="btn" type="button">Confirm order completed</button><button id="vestiaire-sold" class="btn" type="button">Record completed sale</button>
               <button id="vestiaire-cancelled" class="btn" type="button">Record cancelled sale</button>
             </div>
             <p class="muted">All status changes are your confirmations. The dashboard does not contact Vestiaire, verify publication, or remove listings remotely.</p>
@@ -306,6 +306,7 @@
             <label>Location<input name="location" placeholder="Leave unchanged"></label>
             <label>Cost price<input name="cost" type="number" min="0" step="0.01" placeholder="Leave unchanged"></label>
             <label>Default selling price<input name="price" type="number" min="0" step="0.01" placeholder="Leave unchanged"></label>
+            <label>Counted copies per confirmed book<input name="quantity" type="number" min="0" max="100000" step="1" placeholder="Leave unchanged"></label>
             <label>Currency<input name="currency" maxlength="3" placeholder="Leave unchanged"></label>
             <label>Status<select name="status"><option value="">Leave unchanged</option><option value="active">Active</option><option value="sold">Sold</option><option value="archived">Archived</option></select></label>
           </div>
@@ -410,6 +411,7 @@
         </form>
         </div>
         <div id="inventory-checks-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="inventory:checks">
+        <div class="actions"><button type="button" class="btn" data-reseller-action="stock-ageing" data-id="ageing-stock">Stock ageing</button></div>
         <details id="reconcile-disclosure" class="dashboard-task-disclosure"><summary>Match stock and orders</summary>
       <section id="reconcile" aria-label="Stock matching">
         <p class="dashboard-page-intro">Match listings and orders to physical stock.</p>
@@ -546,6 +548,7 @@
         </details>
 
         <details id="listings-insights-panel" class="dashboard-filter-details listing-insights"><summary>Listing statistics</summary>
+        <div class="actions"><button type="button" class="btn" data-reseller-action="stock-ageing" data-id="ageing-listings">Sale probability &amp; ageing</button></div>
         <div class="listing-stats-primary">
           <article class="card mini-metric"><span>Shown</span><strong id="listing-stat-count">0</strong></article>
           <button class="card mini-metric age-stat" id="listing-stat-youngest" type="button" title="Show Vinted listings with the youngest real posting first">
@@ -576,7 +579,7 @@
         </div>
 
         <div id="listings-review-panel" class="dashboard-tab-panel hidden" role="tabpanel" data-workspace-panel="listings:review">
-          <div class="card"><h2>Listing review</h2><p class="muted">Age, engagement, recorded costs and comparable prices.</p>
+          <div class="card"><h2>Listing review</h2><p class="muted">Age, engagement, recorded costs and comparable prices.</p><div class="actions"><button type="button" class="btn" data-reseller-action="publication-plans">Publication planner</button><button type="button" class="btn" data-reseller-action="publication-timing">Publication timing</button><button type="button" class="btn" data-reseller-action="cross-priorities">Cross-list priorities</button></div>
             <div class="form-grid"><label>Category<select id="review-category"><option value="">All categories</option></select></label><label>Signal<select id="review-signal"><option value="action">Action recommended</option><option value="">All signals</option><option value="exposure">Low exposure</option><option value="price">Price / offer</option><option value="presentation">Presentation</option><option value="refresh">Refresh</option><option value="momentum">Momentum</option><option value="insufficient">Insufficient evidence</option><option value="steady">Monitor</option></select></label><label>Search<input id="review-search" type="search"></label></div>
             <div id="listing-recommendations" class="table-wrap"></div></div>
           <div id="listing-history-card" class="card chart-card hidden">
@@ -837,6 +840,18 @@
           </details>
           <details class="analytics-report-details">
             <summary>Recently sold listings and time online</summary><div id="vinted-sold-stock" class="table-wrap"></div>
+          </details>
+          <details id="learning-data-panel" class="analytics-report-details">
+            <summary>Learning data &amp; model validation</summary>
+            <div class="toolbar standard-toolbar">
+              <label>History <select id="learning-days"><option value="90">90 days</option><option value="180">180 days</option><option value="365" selected>365 days</option><option value="730">730 days</option></select></label>
+              <label>Outcome horizon <select id="learning-horizon"><option value="7">7 days</option><option value="30" selected>30 days</option><option value="90">90 days</option></select></label>
+              <button id="learning-refresh" class="btn" type="button">Evaluate</button><button type="button" class="btn" data-reseller-action="experiments-home">Selling experiments</button><button type="button" class="btn" data-reseller-action="model-registry">Model registry</button>
+              <button type="button" class="btn" data-reseller-action="stock-ageing" data-id="ageing-validation">Survival validation</button>
+              <a id="learning-export" class="btn" aria-disabled="true">Export dataset (JSON)</a>
+            </div>
+            <p class="muted">Uses local listing observations. A sold status is evidence of an observed marketplace state, not a confirmed completed payment. No additional marketplace requests.</p>
+            <div id="learning-report" role="status">Open to measure training-data coverage.</div>
           </details>
         </div>
       </section>
