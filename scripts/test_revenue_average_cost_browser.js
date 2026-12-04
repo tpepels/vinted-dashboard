@@ -619,6 +619,16 @@ assert(!resultHtml.includes('<script src="/app-static/'),"Uninlined dashboard sc
 // Dump-dom with virtual time can exit before real File reads, rendering work,
 // or the iframe's message completes. Wait for the actual result via CDP.
 async function browserReport(browser,url,width){
+  // Chrome can fail during process startup on shared CI runners. Retry only
+  // before the fixture is loaded, never assertion failures or stalled tests.
+  try{return await browserReportOnce(browser,url,width);}
+  catch(error){
+    if(!error.browserStartup)throw error;
+    console.warn("Retrying Chrome startup at "+width+"px: "+error.message);
+    return browserReportOnce(browser,url,width);
+  }
+}
+async function browserReportOnce(browser,url,width){
   const profile=fs.mkdtempSync(path.join(os.tmpdir(),"dashboard-chrome-"));
   const child=spawn(browser,[
     "--headless=new","--no-sandbox","--disable-gpu","--disable-dev-shm-usage",
@@ -626,7 +636,7 @@ async function browserReport(browser,url,width){
     "--window-size="+Math.max(500,width)+",1200","--remote-debugging-pipe",
     "--user-data-dir="+profile,"about:blank"
   ],{stdio:["ignore","ignore","pipe","pipe","pipe"]});
-  let id=0,buffer="",failure=null,stderr="";
+  let id=0,buffer="",failure=null,stderr="",startup=true;
   const pending=new Map();
   const fail=err=>{
     failure=err;
@@ -651,13 +661,16 @@ async function browserReport(browser,url,width){
   });
   const send=(method,params={},sessionId)=>new Promise((resolve,reject)=>{
     if(failure)return reject(failure);
-    const key=++id,timer=setTimeout(()=>{pending.delete(key);reject(Error("CDP timeout: "+method));},15000);
+    const key=++id,timer=setTimeout(()=>{pending.delete(key);reject(Error("CDP timeout: "+method));},startup?30000:15000);
     pending.set(key,{resolve,reject,timer});
     child.stdio[3].write(JSON.stringify({id:key,method,params,...(sessionId?{sessionId}:{})})+"\0");
   });
   try{
-    const {targetId}=await send("Target.createTarget",{url:"about:blank"});
+    const {targetInfos}=await send("Target.getTargets");
+    const page=targetInfos.find(t=>t.type==="page"&&t.url==="about:blank");
+    const targetId=page?.targetId||(await send("Target.createTarget",{url:"about:blank"})).targetId;
     const {sessionId}=await send("Target.attachToTarget",{targetId,flatten:true});
+    startup=false;
     const navigation=await send("Page.navigate",{url},sessionId);
     if(navigation.errorText)throw Error("Could not load browser fixture: "+navigation.errorText);
     const deadline=Date.now()+90000;let last="";
@@ -673,6 +686,9 @@ async function browserReport(browser,url,width){
       await new Promise(resolve=>setTimeout(resolve,100));
     }
     throw Error("Browser test did not finish at "+width+"px: "+last+"\n"+stderr);
+  }catch(error){
+    if(startup)error.browserStartup=true;
+    throw error;
   }finally{
     if(child.exitCode===null&&child.signalCode===null&&child.pid){
       const done=new Promise(resolve=>child.once("exit",resolve));
