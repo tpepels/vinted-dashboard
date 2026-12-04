@@ -26,7 +26,7 @@ def read_sales(session,ws,end):
     for i,(row,current) in enumerate(session.execute(stmt)):
         if i>=200000:raise ValueError("Valuation evidence exceeds the observation limit")
         p=row.payload;attrs=p.get("valuation_identity") or {}
-        if p.get("origin")!="captured" or p.get("valuation_quantity")!=1 or not p.get("closed") or not p.get("counts_as_sold"):
+        if p.get("origin")!="captured" or p.get("direction")!="sell" or p.get("valuation_quantity")!=1 or not p.get("closed") or not p.get("counts_as_sold"):
             continue
         if not sale_counts_as_sold(current) or sale_book_quantity(current)[0]!=1 or sale_book_quantity(current)[1] not in {"manual","marketplace"}:
             continue
@@ -44,6 +44,10 @@ def read_sales(session,ws,end):
 
 def calibrate(records,start,end):
     """Fixed chronological split, pooled relative residuals, exact training medians."""
+    # Use the actual observation window, not fictitious empty pre-deployment history.
+    # Bound the start by a 90-day minimum span and keep the split fractions fixed.
+    first=min((r["known_at"] for r in records if start<=r["known_at"]<=end),default=start)
+    start=max(start,min(first,end-timedelta(days=90)))
     split1=start+(end-start)*.5
     split2=start+(end-start)*.75
     training=defaultdict(list);cal=defaultdict(list);test=defaultdict(list)

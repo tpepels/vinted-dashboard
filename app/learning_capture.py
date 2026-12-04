@@ -80,19 +80,29 @@ def capture_learning_observations(session, _flush_context):
         if not source or row in session.deleted or row.workspace_id in deleted_workspaces:
             continue
         kind, fields = source
-        if row not in session.new and not any(inspect(row).attrs[field].history.has_changes() for field in fields):
-            continue
+        if row not in session.new:
+            state=inspect(row)
+            changed=any(state.attrs[field].history.has_changes() for field in fields)
+            if isinstance(row, Sale) and not changed:
+                history=state.attrs.extra.history
+                if history.has_changes():
+                    before=history.deleted[0] if history.deleted else {}
+                    after=row.extra or {}
+                    changed=any((before or {}).get(k)!=after.get(k) for k in ("quantity","book_quantity_override"))
+            if not changed:continue
         payload=payload_for(row)
+        if isinstance(row, Sale):
+            quantity,quantity_source=sale_book_quantity(row)
+            payload["valuation_quantity"]=quantity if quantity_source in {"manual","marketplace"} else None
+            payload["valuation_quantity_source"]=quantity_source
         if isinstance(row, Sale) and row.inventory_item_id:
             # Capture only the item identity actually recorded at this order revision.
             item=session.execute(select(InventoryItem.category,InventoryItem.condition,InventoryItem.attributes).where(
                 InventoryItem.id==row.inventory_item_id,InventoryItem.workspace_id==row.workspace_id)).first()
-            quantity,quantity_source=sale_book_quantity(row)
-            if item and quantity==1 and quantity_source in {"manual","marketplace"}:
+            if item and payload["valuation_quantity"]==1:
                 attrs=item.attributes or {}
                 payload["valuation_identity"]={"category":item.category,"condition":item.condition or attrs.get("condition"),
                     **{k:attrs[k][:200] for k in ("brand","model","isbn") if isinstance(attrs.get(k),str)}}
-                payload["valuation_quantity"]=1
         rows.append({"workspace_id": row.workspace_id, "source_kind": kind,
                      "source_id": row.id, "observed_at": observed_at,
                      "payload": {**payload, "origin": "captured"}})

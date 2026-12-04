@@ -198,3 +198,25 @@ def test_journal_preserves_revisions_and_rollback(monkeypatch):
         session.delete(session.get(models.Sale,sale_id))
     with db.session_scope() as session:
         assert not records(session), "Explicit deletion must clear derived evidence"
+
+
+def test_quantity_only_revision_is_captured(monkeypatch):
+    from app.sale_costs import record_sale_book_quantity
+    monkeypatch.setattr("app.product_api.rate_limiter.check", lambda *args, **kwargs: None)
+    _, ws=register("learning-quantity@example.test")
+    with db.session_scope() as session:
+        item=models.InventoryItem(workspace_id=ws,sku="Q",title="Private title",category="book",condition="Good",attributes={"isbn":"0306406152"})
+        session.add(item);session.flush()
+        sale=models.Sale(workspace_id=ws,inventory_item_id=item.id,channel="vinted",direction="sell",external_order_id="quantity",status="completed",is_closed=True,total_cents=2000,currency="EUR",extra={"quantity":2})
+        session.add(sale);session.flush();ident=sale.id
+    with db.session_scope() as session:
+        record_sale_book_quantity(session.get(models.Sale,ident),1,"test")
+    with db.session_scope() as session:
+        rows=list(session.scalars(select(LearningObservation).where(LearningObservation.source_id==ident).order_by(LearningObservation.observed_at)))
+        assert [r.payload["valuation_quantity"] for r in rows]==[2,1]
+        assert rows[-1].payload["valuation_identity"]["isbn"]=="0306406152"
+        assert rows[-1].payload["valuation_quantity_source"]=="manual"
+        sale=session.get(models.Sale,ident)
+        sale.extra={**sale.extra,"irrelevant":True}
+    with db.session_scope() as session:
+        assert len(list(session.scalars(select(LearningObservation).where(LearningObservation.source_id==ident))))==2

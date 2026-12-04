@@ -66,13 +66,15 @@ def inference(session,ws,events,since,end):
         try:
             model=restore(row,events,since,end)
             health=(p.get("monitoring") or {}).get(str(row.id),{})
-            if health.get("status")=="degraded":
+            if health.get("status")=="degraded" and model.registry_report["registry_status"]=="active":
                 for report in health["groups"]:
                     if report["status"]=="degraded":
                         key=(report["channel"],report["landmark"])
                         method,horizons=model.gates.get(key,("global",set()))
                         model.gates[key]=(method,horizons-{str(report["horizon"])})
                 model.registry_report["registry_status"]="degraded"
+            model.registry_report["groups"]=[{**g,"validated_horizons":sorted(model.gates.get(
+                (g["channel"],g["landmark"]),("global",set()))[1])} for g in model.registry_report["groups"]]
             return model
         except ValueError:pass
     # Explicit registry mode with no accepted version: do not silently fit and serve.

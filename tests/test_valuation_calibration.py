@@ -26,3 +26,12 @@ def test_temporal_calibration_and_heldout_gate():
     assert predict(model,source(condition="Fair"))["status"]=="insufficient_evidence"
     shifted=[{**r,"price_cents":50000} if r["known_at"]>=START+timedelta(days=600) else r for r in records]
     assert predict(calibrate(shifted,START,END),source())["status"]=="insufficient_evidence"
+
+
+def test_recent_capture_history_does_not_require_years_of_empty_training():
+    rows=[row(i,630+i,10000) for i in range(10)]
+    rows += [row(100+i,680+i//2,11000) for i in range(25)]
+    rows += [row(200+i,710+i//2,10500) for i in range(25)]
+    p=predict(calibrate(rows,START,END),source())
+    assert p["status"]=="tested_interval"
+    assert p["training_count"]==10
