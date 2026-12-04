@@ -12,7 +12,7 @@ def source(model="Tracy",condition="Good"):
     return {"category":"bag","brand":"Chloé","model":model,"condition":condition,"deal":{"currency":"EUR"}}
 
 def test_temporal_calibration_and_heldout_gate():
-    records=[row(i,100+i,10000) for i in range(10)]
+    records=[row(i,i,10000) for i in range(10)]
     records += [row(100+i,400+i,12000 if i%2 else 8000) for i in range(25)]
     records += [row(200+i,600+i,11000) for i in range(25)]
     records.append(row(0,610,1000000))
