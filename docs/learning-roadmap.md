@@ -267,6 +267,35 @@ The existing main-branch DevTools browser-test change is preserved verbatim. Qua
 Cross-list profitability includes remaining costs in linked sourcing assessments; incompatible currency or ambiguous assessment linkage suppresses the scenario. An OCR request upgrades a queued appearance-only index job; a running appearance-only job returns a visible error instead of silently ignoring the requested OCR. The browser test reuses Chrome's initial page and retries a failed startup once, without retrying failed interaction assertions.
 
 
+## Bag visual reference recognition
+
+Stock details → Listing photos or Defect photos → Identify / label prepares the
+selected local image and displays separately gated brand/model and dominant
+visible-defect suggestions. Explicit, independently reviewed labels are saved
+against the exact prepared-image SHA-256, can be removed, survive same-image
+reindexing, and are invalidated by edits. There are no automatic inventory,
+authentication, repair or marketplace changes. Listing and repair photos share
+the same reference pool. Existing repair photos are prepared on demand or through the expanded background photo index. Concurrent reference reviews use an optimistic review timestamp.
+
+Only embeddings from the identical local ResNet model version are compared.
+Reference evaluation excludes the queried stock, cross-stock exact duplicates,
+conflicting identity labels, and repeated stock/label examples. A fixed nearest
+reference rule requires two agreeing distinct stock records, at least three
+same-class references, minimum similarity and separation from a competing
+class. Leave-one-stock-out validation gates each label at five predicted stock
+records, 80% precision and 50% recall. This is local cross-validation of fixed
+rules, not independent future accuracy, authenticity proof or defect detection
+over unphotographed surfaces. The UI shows per-class support and gate status
+and suppresses unsupported suggestions. The bounded reference pool rejects
+more than 600 stock/label examples rather than silently dropping training data.
+
+No external training corpus or model weights are bundled. Actual recognition
+requires the administrator-provisioned ResNet model and enough independently
+labelled stock; legacy image content, nearby duplicates, and unrepresented
+brands or defects are not inferred automatically. Production accuracy and
+coverage remain to be established.
+
+
 ## Randomized paired effects and asking-price response
 
 Experiment outcome review retains missing-outcome bounds and additionally
