@@ -6,7 +6,7 @@ import secrets
 import uuid
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import select
-from app import models, learning_data
+from app import models, learning_data, experiment_effects
 from app.learning_models import SellingExperiment
 from app.product_models import ListingIntervention
 from app.stock_relations import is_physical
@@ -69,7 +69,9 @@ def candidates(session,ws,kind,now):
             if len(listings)!=1:continue
             listing=listings[0];base=latest(session,listing.id,now)
             if not base or base["status"]!="active" or now-_time(base["at"])>timedelta(days=3):continue
-            if kind=="price" and not base["price_cents"]:continue
+            if kind=="price":
+                target=experiment_effects.target_price(base["price_cents"],True)
+                if target is None or target>=base["price_cents"]:continue
             key={"cover":"cover_photo","description":"description"}.get(kind)
             if key and not base["fingerprints"].get(key):continue
         ask=base["price_cents"] if base else effective_ask(item,listings)[0]
@@ -180,7 +182,7 @@ def confirm(session,ws,row,group_id,listing_ids,now,confirmed):
             raise ValueError("A fresh active observation after assignment is required")
         if kind=="price":
             old=base["baseline"]["price_cents"]
-            target=(old*90+50)//100 if treatment else old
+            target=experiment_effects.target_price(old,treatment)
             if observed["price_cents"]!=target:raise ValueError("Observed asking price does not match assigned treatment")
         if kind in {"cover","description"}:
             key="cover_photo" if kind=="cover" else "description"
@@ -266,8 +268,11 @@ def details(session,ws,row,now):
                         if not after or before_value is None or after.get(counter) is None or after[counter]<before_value:break
                         deltas.append(after[counter]-before_value)
                     engagement[f"{counter}_{hours}h"]=sum(deltas) if len(deltas)==len(ids) and ids else None
-        rows.append({**g,"outcome":outcome,"outcome_evidence":[reason for _,reason in values],"engagement":engagement,
-                     "choices":[{"id":str(l.id),"title":l.title,"external_id":l.external_id} for l in available_listings(session,ws,g)] if not confirmation and data["status"]=="running" else []})
+        result={**g,"outcome":outcome,"outcome_evidence":[reason for _,reason in values],"engagement":engagement,
+                "choices":[{"id":str(l.id),"title":l.title,"external_id":l.external_id} for l in available_listings(session,ws,g)] if not confirmation and data["status"]=="running" else []}
+        if data["kind"]=="price":
+            result["price_audit"]=experiment_effects.price_audit(g,points[g["items"][0]["listing_id"]],created,deadline,now)
+        rows.append(result)
     arms=[]
     for arm in ("control","treatment"):
         members=[g for g in rows if g["arm"]==arm];n=len(members)
@@ -280,5 +285,11 @@ def details(session,ws,row,now):
                      "sold":sold,"known":known,"censored":n-known,
                      "rate_low":sold/n if n else None,"rate_high":(sold+n-known)/n if n else None,"engagement":metrics})
     difference=[round(arms[1]["rate_low"]-arms[0]["rate_high"],4),round(arms[1]["rate_high"]-arms[0]["rate_low"],4)]
-    return {"id":str(row.id),**data,"assignments":rows,"outcomes":arms,"risk_difference_bounds":difference,
-            "matured":now>=deadline,"as_of":_iso(now)}
+    effect=experiment_effects.paired_effect(rows,now>=deadline,data["status"]=="stopped_early")
+    response={"id":str(row.id),**data,"assignments":rows,"outcomes":arms,"risk_difference_bounds":difference,
+              "paired_effect":effect,"matured":now>=deadline,"as_of":_iso(now)}
+    if data["kind"]=="price":
+        response["price_response"]=experiment_effects.price_response(rows,effect)
+        response["recorded_proceeds"]=experiment_effects.recorded_proceeds(rows,
+            experiment_effects.captured_orders(session,ws,created,now),created,deadline)
+    return response
