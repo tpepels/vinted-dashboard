@@ -247,12 +247,13 @@ def test_background_photo_index_uses_workspace_queue(monkeypatch):
     assert other.post(path(foreign),headers=oh,files=files(picture())).status_code==200
     before=owner.get(BASE+"/photo-index").json()
     assert before["total"]==1 and before["ocr_indexed"]==0
-    job=owner.post(BASE+"/photo-index/rebuild",headers=h,json={"include_ocr":True}).json()
+    job=owner.post(BASE+"/photo-index/rebuild",headers=h,json={"include_ocr":False}).json()
     again=owner.post(BASE+"/photo-index/rebuild",headers=h,json={"include_ocr":True}).json()
     assert job["job_id"]==again["job_id"] and job["status"]=="queued"
     assert other.get(BASE+"/photo-index").json()["job"] is None
     with db.session_scope() as session:
         queued=session.get(BackgroundJob,UUID(job["job_id"]))
+        assert queued.payload["ocr"] is True
         ws=str(queued.workspace_id)
     result=worker.handle({"job_type":"photo_reindex","workspace_id":ws,"payload":{"ocr":True}})
     assert result["updated"]==1

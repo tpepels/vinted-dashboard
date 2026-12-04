@@ -61,6 +61,10 @@ def queue(ws, include_ocr):
             job=BackgroundJob(workspace_id=ws,job_type=JOB_TYPE,payload={"ocr":include_ocr})
             session.add(job)
             session.flush()
+        elif include_ocr and not (job.payload or {}).get("ocr"):
+            if job.status=="running":
+                raise ValueError("Photo indexing is already running without OCR. Request OCR indexing after it finishes.")
+            job.payload={**(job.payload or {}),"ocr":True}
         return {"job_id":str(job.id),"status":job.status}
 
 
