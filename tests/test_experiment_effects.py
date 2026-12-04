@@ -94,8 +94,8 @@ def test_captured_orders_are_scoped_and_latest_known_revision():
     from app.learning_models import LearningObservation
     import uuid
     with db.session_scope() as session:
-        owner=models.Workspace(name="Trial owner")
-        foreign=models.Workspace(name="Foreign workspace")
+        owner=models.Workspace(name="Trial owner",slug="trial-owner")
+        foreign=models.Workspace(name="Foreign workspace",slug="trial-foreign")
         session.add_all([owner,foreign]);session.flush()
         source=uuid.uuid4()
         for ws,ident,day,payload in [
