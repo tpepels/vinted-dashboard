@@ -650,14 +650,15 @@ globalThis.ResellerTools = (() => {
       +table(["Experiment","Protocol","Assigned groups","Deadline","Status",""],data.rows.map(r=>[
         esc(r.title),esc(r.kind),esc(r.assigned),esc(dateOnly(r.deadline)),esc(r.status),btn("Open experiment","experiment-open",r.id)])),{kind:"experiments"});
   }
-  async function experimentNew(kind="price"){
+  async function experimentNew(kind="price",draft=null){
     const t=open("New controlled experiment"),data=await api(prefix+"/experiments/candidates?kind="+encodeURIComponent(kind));
-    show(t,form("experiment-new",grid(select("Protocol","kind",experimentKinds,kind)+field("Experiment name","title","","text","required maxlength=150")
-      +select("Outcome horizon","horizon_days",[[7,"7 days"],[30,"30 days"],[90,"90 days"]],30)+field("Publication timezone","timezone",Intl.DateTimeFormat().resolvedOptions().timeZone||"UTC","text","required"))
+    show(t,form("experiment-new",grid(select("Protocol","kind",experimentKinds,kind)+field("Experiment name","title",draft?.title||"","text","required maxlength=150")
+      +select("Outcome horizon","horizon_days",[[7,"7 days"],[30,"30 days"],[90,"90 days"]],draft?.horizon||30)+field("Publication timezone","timezone",draft?.timezone||(Intl.DateTimeFormat().resolvedOptions().timeZone||"UTC"),"text","required"))
       +'<p class="muted">Select comparable confirmed single-copy stock. Choose an even number per category/currency/price band; bundle trials require multiples of four books. Assignment is permanent and randomized within matched blocks.</p>'
       +table(["Select","Stock","Comparable group","Asking price"],data.rows.map(r=>[
         '<label class="check"><input type="checkbox" name="item_ids" value="'+attr(r.id)+'" aria-label="'+attr(r.title)+'"></label>',esc(r.title+" · "+r.sku),esc(r.stratum),moneyCell(r.ask_cents,r.currency)]))
       +checkbox("Confirm random assignment and manual execution","confirm",false)+actions(submit("Create randomized experiment")+btn("Back","experiments-home"))),{kind:"experiment-new",protocol:kind});
+    if(t===token&&draft)dirty.add(body.querySelector("form"));
   }
   async function experimentOpen(id){
     const t=open("Experiment outcomes"),data=await api(prefix+"/experiments/"+encodeURIComponent(id));
@@ -935,7 +936,7 @@ globalThis.ResellerTools = (() => {
     }catch(err){setError(err);}finally{button.disabled=false;}
   });
   document.addEventListener("input",e=>{const node=e.target.closest("[data-reseller-form]");if(node?.dataset.resellerForm==="stock-ageing"){renderAgeing(node);return;}if(node?.dataset.resellerForm==="purchase-plan"){node.querySelector("[data-purchase-plan]")?.replaceChildren();return;}if(node?.dataset.resellerForm==="publication-draft"&&e.target.name!=="reviewed"){node.elements.reviewed.checked=false;}if(node?.dataset.resellerForm==="book-discovery"){node.querySelector("[data-book-discovery-result]")?.replaceChildren();if(context?.kind==="book-discovery")context.data=null;}if(node?.dataset.resellerForm==="bundle"&&!["bundle_title","bundle_description"].includes(e.target.name)){node.querySelector("[data-bundle-result]")?.replaceChildren();if(context?.kind==="bundle")context.quote=null;}if(node&&!["bundle","book-discovery","stock-ageing","purchase-plan","cross-priorities","publication-timing","publication-complete","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);if(node?.dataset.resellerForm==="source"){node.querySelector("[data-purchase-estimate]")?.replaceChildren();scheduleDeal(node);}});
-  document.addEventListener("change",e=>{const node=e.target.closest("[data-reseller-form]");if(node?.dataset.resellerForm==="experiment-new"&&e.target.name==="kind"){experimentNew(e.target.value).catch(err=>flash(err.message,true));return;}if(node?.dataset.resellerForm==="stock-ageing"){renderAgeing(node);return;}if(node&&!["bundle","book-discovery","stock-ageing","purchase-plan","cross-priorities","publication-timing","publication-complete","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);});
+  document.addEventListener("change",e=>{const node=e.target.closest("[data-reseller-form]");if(node?.dataset.resellerForm==="experiment-new"&&e.target.name==="kind"){const v=new FormData(node),kind=e.target.value;if(v.getAll("item_ids").length&&!window.confirm("Change protocol and clear selected stock?")){e.target.value=context.protocol;return;}experimentNew(kind,{title:get(v,"title"),horizon:Number(get(v,"horizon_days")),timezone:get(v,"timezone")}).catch(setError);return;}if(node?.dataset.resellerForm==="stock-ageing"){renderAgeing(node);return;}if(node&&!["bundle","book-discovery","stock-ageing","purchase-plan","cross-priorities","publication-timing","publication-complete","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);});
   document.addEventListener("submit",async e=>{
     const node=e.target,kind=node.dataset.resellerForm;if(!kind)return;
     e.preventDefault();if(pendingAction)return;const ctx=context;const otherDirty=[...dirty].filter(other=>other!==node);const preserveItemDrafts=ctx?.kind==="item"&&["restoration","photo","library-upload","library-edit"].includes(kind);if(otherDirty.length&&!preserveItemDrafts&&!window.confirm("Saving this form will reload the dialog. Discard the other unsaved changes?"))return;const v=new FormData(node),button=node.querySelector('button[type="submit"]');button.disabled=true;error.textContent="";

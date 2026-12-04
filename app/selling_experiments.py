@@ -98,7 +98,7 @@ def assign(rows,kind,seed):
             flip=int(_rank(seed,stratum+":"+str(offset)),16)%2
             for index in range(2):
                 group=block[index*width:(index+1)*width]
-                result.append({"id":str(uuid.uuid4()),"arm":("control","treatment")[index^flip],
+                result.append({"id":str(uuid.uuid5(uuid.NAMESPACE_URL,seed+":"+stratum+":"+str(offset)+":"+str(index))),"arm":("control","treatment")[index^flip],
                                "stratum":stratum,"item_ids":[r["id"] for r in group],
                                "items":group,"confirmation":None})
     return result
@@ -142,6 +142,14 @@ def confirm(session,ws,row,group_id,listing_ids,now,confirmed):
         raise ValueError("Select the exact active synced listing(s) linked to this assigned stock")
     if set(listing_ids)&{l for g in groups if g["confirmation"] for l in g["confirmation"]["listing_ids"]}:
         raise ValueError("Listing already recorded for another assignment")
+    if len(owned)!=expected:
+        raise ValueError("Resolve competing active Vinted listings before confirmation")
+    foreign=session.execute(select(models.ChannelListing.id,models.ChannelListing.extra).where(
+        models.ChannelListing.workspace_id==ws,models.ChannelListing.channel!="vinted",
+        models.ChannelListing.inventory_item_id.in_([uuid.UUID(i) for i in group["item_ids"]]),
+        models.ChannelListing.status=="active")).all()
+    if any(not (entry.extra or {}).get("dashboard_removed") for entry in foreign):
+        raise ValueError("Assigned stock is now cross-listed")
     selected=[owned[i] for i in listing_ids]
     base=group["items"][0]
     created=_time(data["created_at"])
@@ -190,8 +198,12 @@ def confirm(session,ws,row,group_id,listing_ids,now,confirmed):
                            "bundle_composition":"seller_confirmed" if kind=="bundle" and treatment else None}
     row.data={**data,"assignments":groups}
 
-def listing_outcome(points,created,deadline,now):
+def listing_outcome(points,created,deadline,now,baseline=None):
     previous=None; result=None; reason="insufficient_followup"
+    if baseline and baseline.get("status")=="active":
+        observed=_time(baseline["at"])
+        if created-timedelta(days=3)<=observed<=created:
+            previous=observed
     for p in points:
         at=_time(p["at"])
         if at<created or at>now:continue
@@ -230,11 +242,13 @@ def details(session,ws,row,now):
     for g in data["assignments"]:
         confirmation=g["confirmation"]
         ids=confirmation["listing_ids"] if confirmation else [i["listing_id"] for i in g["items"] if i["listing_id"]]
-        values=[listing_outcome(points[i],created,deadline,now) for i in ids]
+        baselines={i["listing_id"]:i.get("baseline") for i in g["items"] if i["listing_id"]}
+        values=[listing_outcome(points[i],created,deadline,now,baselines.get(i)) for i in ids]
         outcome=0 if any(v==0 for v,_ in values) else 1 if values and all(v==1 for v,_ in values) else None
         # For new listings or replacement identities without a confirmation,
         # missing exposure and unknown composition cannot be treated as failures.
-        if not confirmation and (data["kind"] in UNLISTED or (data["kind"]=="relist" and g["arm"]=="treatment")):outcome=None
+        if not confirmation and data["kind"] in UNLISTED:outcome=None
+        if not confirmation and data["kind"]=="relist" and g["arm"]=="treatment" and outcome!=1:outcome=None
         engagement={}
         if confirmation:
             for hours in (24,72):

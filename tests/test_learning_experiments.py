@@ -69,6 +69,9 @@ def test_assignments_balanced_and_followup_censoring():
     assert exp.listing_outcome([p(0,"active"),p(8,"active")],START,deadline,end)==(0,"active_at_deadline")
     assert exp.listing_outcome([p(0,"active"),p(25,"sold")],START,deadline,end)[0] is None
     assert exp.listing_outcome([p(8,"active"),p(9,"active")],START,deadline,end)[0] is None
+    assert exp.listing_outcome([p(1,"sold")],START,deadline,end,p(-1,"active"))==(1,"sold_observed")
+    assert exp.listing_outcome([p(1,"sold")],START,deadline,end,p(-4,"active"))[0] is None
+    assert [g["id"] for g in a]==[g["id"] for g in b]
 
 def register(email):
     client=TestClient(entry.app)
