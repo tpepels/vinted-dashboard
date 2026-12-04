@@ -128,6 +128,17 @@ def test_cross_list_priorities_are_scoped_and_costed():
     assert rows[str(item)]["profit_cents"]==2000
     assert rows[str(item)]["status"]=="review"
     assert rows[str(book)]["status"]=="excluded"
+    from app.reseller_models import SourcingAssessment
+    with db.session_scope() as s:
+        source=SourcingAssessment(workspace_id=workspace,inventory_id=item,
+            assessment={"deal":{"currency":"EUR","restoration_cents":1000,"authentication_cents":500,"packaging_cents":100}})
+        s.add(source);s.flush();source_id=source.id
+    row=next(r for r in client.get(path,params={"fee_bps":1000,"fixed_cents":500}).json()["rows"] if r["item_id"]==str(item))
+    assert row["profit_cents"]==400
+    with db.session_scope() as s:
+        s.get(SourcingAssessment,source_id).assessment={"deal":{"currency":"USD","restoration_cents":1000}}
+    row=next(r for r in client.get(path).json()["rows"] if r["item_id"]==str(item))
+    assert row["profit_cents"] is None
     assert client.get(path,params={"fee_bps":10000}).status_code==422
     other,_=register("cross-priority-other@example.test")
     assert other.get(path).json()["rows"]==[]

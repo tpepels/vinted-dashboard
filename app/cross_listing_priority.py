@@ -2,7 +2,7 @@
 from collections import defaultdict
 from sqlalchemy import select
 from app import models
-from app.reseller_models import RestorationPhoto, RestorationRecord, ExpenseRecord
+from app.reseller_models import RestorationPhoto, RestorationRecord, ExpenseRecord, SourcingAssessment
 from app.reseller_economics import effective_ask, stock_economics, fee_cents
 from app.stock_relations import is_physical
 
@@ -18,6 +18,10 @@ def report(session, ws, channel, currency, fee_bps, fixed_cents, minimum_profit)
         photos[item_id] += 1
     restores = {row.item_id:row.data for row in session.execute(select(RestorationRecord).where(
         RestorationRecord.workspace_id==ws)).scalars()}
+    sources = defaultdict(list)
+    for row in session.scalars(select(SourcingAssessment).where(
+            SourcingAssessment.workspace_id==ws,SourcingAssessment.inventory_id.is_not(None))):
+        sources[row.inventory_id].append(row.data)
     expenses = defaultdict(list)
     for row in session.execute(select(ExpenseRecord).where(ExpenseRecord.workspace_id==ws)).scalars():
         if row.item_id and row.data.get("scope")=="item":
@@ -55,9 +59,14 @@ def report(session, ws, channel, currency, fee_bps, fixed_cents, minimum_profit)
                     reasons.append("Authentication needs review")
                     if auth=="suspect":blocked=True
         price,_=effective_ask(item,listings[item.id])
-        econ=stock_economics(item,expenses[item.id],restores.get(item.id),price=price)
+        assessments=sources[item.id]
+        source=assessments[0] if len(assessments)==1 else None
+        econ=stock_economics(item,expenses[item.id],restores.get(item.id),source,price=price)
         investment=econ.get("actual_investment_cents")
         planned=econ.get("planned_remaining_cents")
+        if len(assessments)>1 or (source and (source.get("deal") or {}).get("currency")!=currency):
+            planned=None
+            reasons.append("Resolve multiple sourcing assessments or mismatched cost currency")
         profit=None if price is None or investment is None or planned is None else price-fee_cents(price,fee_bps)-fixed_cents-investment-planned
         if status=="ready":
             if profit is None or econ["estimated"]:reasons.append("Cost or asking-price evidence incomplete")
