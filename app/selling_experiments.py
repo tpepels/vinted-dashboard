@@ -291,5 +291,5 @@ def details(session,ws,row,now):
     if data["kind"]=="price":
         response["price_response"]=experiment_effects.price_response(rows,effect)
         response["recorded_proceeds"]=experiment_effects.recorded_proceeds(rows,
-            experiment_effects.captured_orders(session,ws,created,now),created,deadline)
+            experiment_effects.captured_orders(session,ws,created,now),created,min(now,deadline))
     return response

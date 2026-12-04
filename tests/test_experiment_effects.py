@@ -74,6 +74,7 @@ def test_observed_price_audit_and_cointerventions():
 def test_recorded_proceeds_never_substitute_asking_prices():
     rows=[row(0,"control",1),row(0,"treatment",0),row(1,"control",1),row(1,"treatment",1)]
     captured={"origin":"captured","direction":"sell","channel":"vinted","reported_order_at":(START+timedelta(days=1)).isoformat(),
+              "_observed_at":(START+timedelta(days=2)).isoformat(),
               "closed":True,"counts_as_sold":True,"valuation_quantity":1,"valuation_quantity_source":"marketplace",
               "currency":"EUR","total_cents":700}
     orders={"order-good":{**captured,"group_id":"0-control"},
@@ -86,3 +87,25 @@ def test_recorded_proceeds_never_substitute_asking_prices():
     assert rows[3]["recorded_proceeds"]["status"]=="unknown"
     assert all(r["mean_per_assignment_cents"] is None for r in result)
     assert sum(r["gross_recorded_cents"] for r in result)==700
+
+
+def test_captured_orders_are_scoped_and_latest_known_revision():
+    from app import db, models
+    from app.learning_models import LearningObservation
+    import uuid
+    with db.session_scope() as session:
+        owner=models.Workspace(name="Trial owner")
+        foreign=models.Workspace(name="Foreign workspace")
+        session.add_all([owner,foreign]);session.flush()
+        source=uuid.uuid4()
+        for ws,ident,day,payload in [
+            (owner,source,2,{"total_cents":700}),
+            (owner,source,4,{"total_cents":800}),
+            (owner,source,8,{"total_cents":900}),
+            (foreign,uuid.uuid4(),3,{"total_cents":999}),
+        ]:
+            session.add(LearningObservation(workspace_id=ws.id,source_kind="order_observation",
+                        source_id=ident,observed_at=START+timedelta(days=day),payload=payload))
+        session.flush()
+        result=fx.captured_orders(session,owner.id,START,END)
+        assert result=={str(source):{"total_cents":800,"_observed_at":(START+timedelta(days=4)).isoformat()}}

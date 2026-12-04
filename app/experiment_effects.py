@@ -180,7 +180,7 @@ def captured_orders(session, ws, created, now):
     for index,row in enumerate(session.execute(stmt).scalars()):
         if index>=learning_data.MAX_EVENTS:
             raise ValueError("Experiment order observation limit exceeded")
-        latest[str(row.source_id)] = row.payload
+        latest[str(row.source_id)] = {**row.payload,"_observed_at":row.observed_at.isoformat()}
     return latest
 
 
@@ -192,7 +192,7 @@ def recorded_proceeds(rows, orders, created, deadline):
             continue
         at=p.get("reported_order_at")
         try:
-            if not at or not created<=_at(at)<=deadline:
+            if not at or not p.get("_observed_at") or not created<=_at(at)<=min(deadline,_at(p["_observed_at"])):
                 continue
         except (ValueError,TypeError):
             continue
