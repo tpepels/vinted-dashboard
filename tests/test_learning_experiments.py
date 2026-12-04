@@ -111,6 +111,9 @@ def test_experiment_api_confirmation_and_isolation(monkeypatch):
     assert client.post(base,headers=h,json=payload).status_code==422
     data=client.get(path).json()
     assert data["risk_difference_bounds"]==[-1.0,1.0]
+    assert data["paired_effect"]["status"]=="awaiting_followup"
+    assert data["price_response"]["status"]=="awaiting_followup"
+    assert all(g["price_audit"]["status"]=="unverified_or_deviated" for g in data["assignments"])
     group=next(g for g in data["assignments"] if g["arm"]=="treatment")
     listing=group["items"][0]["listing_id"]
     confirm_path=path+"/assignments/"+group["id"]+"/confirm"
@@ -132,6 +135,8 @@ def test_experiment_api_confirmation_and_isolation(monkeypatch):
             created_at=now+timedelta(days=3),price_cents=900,status="sold"))
     data=client.get(path).json()
     assert data["status"]=="stopped_early" and not data["matured"]
+    assert data["paired_effect"]["status"]=="stopped_early"
+    assert data["price_response"]["status"]=="stopped_early"
     assert all(g["outcome"] is None for g in data["assignments"])
 
 def test_registry_schedule_worker_and_activation_rejection(monkeypatch):

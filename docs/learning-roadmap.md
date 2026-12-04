@@ -265,3 +265,32 @@ Order revisions capture the local recorded category, exact product identity, con
 The existing main-branch DevTools browser-test change is preserved verbatim. Quantity-only order revisions are captured without journaling unrelated extra metadata. Resale calibration splits the actual evidence window (minimum 90 days) instead of an empty pre-deployment interval. The budget optimizer treats duplicate sourcing offers as mutually exclusive alternatives and optimizes over them rather than arbitrarily discarding alternatives. Experiment follow-up incorporates frozen recent active observations, rechecks competing marketplace listings at confirmation, and retains detected sales before an unconfirmed relist. Model registry status reflects the effective enabled horizons, including expiry. Protocol changes preserve draft metadata and request confirmation before clearing selected stock.
 
 Cross-list profitability includes remaining costs in linked sourcing assessments; incompatible currency or ambiguous assessment linkage suppresses the scenario. An OCR request upgrades a queued appearance-only index job; a running appearance-only job returns a visible error instead of silently ignoring the requested OCR. The browser test reuses Chrome's initial page and retries a failed startup once, without retrying failed interaction assertions.
+
+
+## Randomized paired effects and asking-price response
+
+Experiment outcome review retains missing-outcome bounds and additionally
+evaluates the frozen randomized pairs. At least twenty complete independent
+blocks, a matured deadline, and no early stop are required for an
+intention-to-treat risk-difference estimate. The exact paired randomization
+p-value and conservative distribution-free 95% Hoeffding bounds use all
+assignments, not a selected compliant subset.
+
+Price experiments audit the assigned asking price against stored active
+observations, require evidence within 24 hours, verify that the confirmation
+snapshot still exists, and flag subsequent price deviations or known other
+content edits. An arc elasticity estimate for the assigned relative asking-price
+contrast is allowed only after the randomized effect gate, with every assignment
+observationally adherent and at least five observed sales. Simultaneous
+conservative arm-rate bounds are transformed to elasticity bounds. Missing
+content fingerprints remain visible; neither unobserved changes nor marketplace
+interference can be ruled out. This is a finite trial-specific sale-probability
+response, not a fitted general demand curve or transaction-price elasticity.
+
+The same report exposes per-currency gross recorded Vinted completed single-item
+order totals using captured order revisions known by the report cutoff, matched
+to the assigned stock and experiment order dates. Unknown or ambiguous amounts
+are not replaced by asking prices. Means per assigned stock are withheld when
+any amount is unknown; no observed sale is explicitly separate from a recorded
+completed order. Gross order amounts do not establish reviewed net profit.
+No automatic repricing or marketplace changes are authorized by the report.

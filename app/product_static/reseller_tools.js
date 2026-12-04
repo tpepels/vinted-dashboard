@@ -660,6 +660,23 @@ globalThis.ResellerTools = (() => {
       +checkbox("Confirm random assignment and manual execution","confirm",false)+actions(submit("Create randomized experiment")+btn("Back","experiments-home"))),{kind:"experiment-new",protocol:kind});
     if(t===token&&draft)dirty.add(body.querySelector("form"));
   }
+  function experimentEffect(data){
+    const e=data.paired_effect;if(!e)return "";
+    const status={awaiting_followup:"Awaiting the assignment deadline",stopped_early:"Stopped before deadline",incomplete_outcomes:"Incomplete paired outcomes",insufficient_pairs:"Insufficient randomized pairs",invalid_assignment_structure:"Invalid assignment structure",estimated:"Estimated",protocol_deviations:"Price deviations or unconfirmed assignments",invalid_price_contrast:"Invalid price contrast",insufficient_sales:"Insufficient observed sales"};
+    const pct=v=>v==null?"—":(v*100).toFixed(1)+"%";
+    let out=title("Randomized paired effect")+'<p>'+esc(status[e.status]||e.status)+' · '+esc(e.complete_pairs+"/"+e.pairs)+' complete pairs · minimum '+esc(e.minimum_pairs)+'</p>';
+    if(e.status==="estimated")out+='<p>Sale-rate difference: '+esc((e.risk_difference*100).toFixed(1))+' percentage points · conservative 95% bounds '+esc(pct(e.confidence_bounds[0])+" to "+pct(e.confidence_bounds[1]))+' · exact paired randomization p = '+esc(e.randomization_p)+'</p>';
+    out+='<p class="muted">Uses all randomized assignments with complete follow-up, including deviations. The finite-sample bounds assume independent randomized blocks; they do not establish an effect outside this trial.</p>';
+    if(data.price_response){
+      const p=data.price_response;
+      out+=title("Asking-price response")+'<p>'+esc(status[p.status]||p.status)+' · '+esc(p.adherent+"/"+p.assigned)+' assignments with verified observed price adherence</p>';
+      if(p.status==="estimated")out+='<p>Arc elasticity: '+esc(p.elasticity.toFixed(2))+' · conservative 95% bounds '+esc(p.confidence_bounds.map(v=>v.toFixed(2)).join(" to "))+' · relative asking-price contrast '+esc(pct(p.relative_price_change))+'</p>';
+      out+='<p class="muted">This estimates sale probability for the assigned price reduction over the trial horizon, not paid-price elasticity or a general demand curve. Known content changes block the estimate; other unobserved changes and competing marketplace activity cannot be excluded.</p>';
+      if(p.unobserved_fingerprints?.length)out+='<p class="muted">Missing content evidence: '+esc(p.unobserved_fingerprints.join(", "))+'</p>';
+      if(data.recorded_proceeds?.length)out+=disclosure("Recorded gross order proceeds",'<p class="muted">Only captured completed single-item Vinted order records are matched. Active-at-deadline listings without an order count as no observed sale. Unknown proceeds are never replaced with the asking price. Gross order totals are not net revenue or profit.</p>'+table(["Currency","Arm","Completed orders","No sale observed","Unknown","Recorded gross","Mean / assigned"],data.recorded_proceeds.map(r=>[esc(r.currency),esc(r.arm),esc(r.completed_orders),esc(r.no_sale_observed),esc(r.unknown),moneyCell(r.gross_recorded_cents,r.currency),moneyCell(r.mean_per_assignment_cents,r.currency)])));
+    }
+    return out;
+  }
   async function experimentOpen(id){
     const t=open("Experiment outcomes"),data=await api(prefix+"/experiments/"+encodeURIComponent(id));
     const rate=v=>v==null?"—":Math.round(v*1000)/10+"%";
@@ -669,9 +686,11 @@ globalThis.ResellerTools = (() => {
         esc(r.arm),esc(r.assigned),esc(r.confirmed),esc(r.sold),esc(r.known),esc(rate(r.rate_low)+" – "+rate(r.rate_high)),
         ...["views_24h","views_72h","favourites_24h","favourites_72h"].map(k=>esc((r.engagement[k].mean??"—")+" ("+r.engagement[k].n+")"))]))
       +'<p>Possible treatment minus control sale rate: '+esc(rate(data.risk_difference_bounds[0])+" to "+rate(data.risk_difference_bounds[1]))+'. These are missing-outcome bounds, not a confidence interval.</p>'
-      +title("Assigned stock")+data.assignments.map(g=>disclosure(g.items.map(i=>i.title).join(" + ")+" · "+g.arm,
+      +experimentEffect(data)+title("Assigned stock")+data.assignments.map(g=>disclosure(g.items.map(i=>i.title).join(" + ")+" · "+g.arm,
         '<p>'+esc(data.arms[g.arm==="treatment"?1:0])+' · '+esc(g.outcome===1?"Sold observed":g.outcome===0?"Not all sold":"Outcome unknown")+'</p>'
         +(data.kind==="price"?'<p>Assigned price: '+esc(showMoney(g.arm==="treatment"?Math.round(g.items[0].baseline.price_cents*.9):g.items[0].baseline.price_cents,g.items[0].currency))+'</p>':"")
+        +(g.price_audit?'<p>Observed price audit: '+esc(g.price_audit.status==="adherent"?"Adherent":"Unverified / deviated")+' · '+esc(g.price_audit.checked_observations)+' checked observations</p>'+(g.price_audit.issues.length?'<p class="muted">'+esc(g.price_audit.issues.map(x=>x.replaceAll("_"," ")).join("; "))+'</p>':""):"")
+        +(g.recorded_proceeds?'<p>Recorded gross proceeds: '+esc(g.recorded_proceeds.amount_cents==null?"Unknown":showMoney(g.recorded_proceeds.amount_cents,g.recorded_proceeds.currency))+'</p>':"")
         +(g.confirmation?'<p>Intervention confirmed '+esc(dateOnly(g.confirmation.at))+'</p>':
           data.status==="running"&&!data.matured?form("experiment-confirm",
             '<input type="hidden" name="assignment_id" value="'+attr(g.id)+'">'
