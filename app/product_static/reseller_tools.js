@@ -303,7 +303,7 @@ globalThis.ResellerTools = (() => {
       if(!groups.has(key))groups.set(key,{label:"Unlinked repair",photos:[]});
       groups.get(key).photos.push(photo);
     }
-    const renderPhoto=p=>'<figure><a href="'+prefix+'/photos/'+attr(p.id)+'" target="_blank" rel="noreferrer"><img loading="lazy" src="'+prefix+'/photos/'+attr(p.id)+'" alt="'+attr(p.label||p.phase+" repair photo")+'"></a><figcaption>'+esc([p.label,when(p.date)].filter(Boolean).join(" · "))+btn("Delete","delete-photo",p.id)+'</figcaption></figure>';
+    const renderPhoto=p=>'<figure><a href="'+prefix+'/photos/'+attr(p.id)+'" target="_blank" rel="noreferrer"><img loading="lazy" src="'+prefix+'/photos/'+attr(p.id)+'" alt="'+attr(p.label||p.phase+" repair photo")+'"></a><figcaption>'+esc([p.label,when(p.date)].filter(Boolean).join(" · "))+btn("Identify / label","library-recognition",p.id)+btn("Delete","delete-photo",p.id)+'</figcaption></figure>';
     return [...groups.values()].filter(g=>g.photos.length).map(g=>
       '<section class="repair-photo-group"><h4>'+esc(g.label)+'</h4><div class="repair-photo-phases">'+
       ["before","during","after"].map(phase=>'<div class="repair-photo-phase"><h5>'+esc(phase[0].toUpperCase()+phase.slice(1))+'</h5><div class="reseller-photo-grid">'+
@@ -360,7 +360,7 @@ globalThis.ResellerTools = (() => {
     const cards=photos.map((p,index)=>'<figure class="listing-photo-card"><a href="'+attr(p.url)+'" target="_blank" rel="noreferrer"><img loading="lazy" decoding="async" src="'+attr(p.url)+'" alt="'+attr(p.label||"Listing photo")+'"></a>'+
       '<figcaption><strong>'+esc(index===0?"Cover photo":"Photo "+(index+1))+'</strong><span class="muted">'+esc(p.label||"")+' · '+esc((p.width||"—")+" × "+(p.height||"—"))+'</span>'+
       '<div class="photo-card-actions">'+(index?btn("Earlier","library-earlier",p.id):"")+(index+1<photos.length?btn("Later","library-later",p.id):"")+
-      btn("Analyse","library-analyze",p.id)+btn("Delete","library-delete",p.id)+'</div>'+
+      btn("Analyse","library-analyze",p.id)+(category==="bag"?btn("Identify / label","library-recognition",p.id):"")+btn("Delete","library-delete",p.id)+'</div>'+
       (p.ocr?'<span class="muted">OCR: '+esc(p.ocr.status)+(p.ocr.isbn?.length?" · ISBN "+esc(p.ocr.isbn.join(", ")):"")+'</span>':"")+'</figcaption></figure>').join("");
     const isbns=[...new Set(photos.flatMap(p=>[...(p.barcode_isbn||[]),...(p.ocr?.isbn||[])]))];
     const suggestion=isbns.length&&category!=="book"?'<p><strong>Suggested category: Book</strong> · Valid ISBN evidence: '+esc(isbns.join(", "))+' '+btn("Apply suggested category","library-category","book")+'</p>':"";
@@ -392,6 +392,20 @@ globalThis.ResellerTools = (() => {
       (result.matches?.length?table(["Similar stock","Category","Visual similarity"],result.matches.map(m=>[esc(m.title),esc(m.category),esc((m.score*100).toFixed(1))+"%"])):'<p class="muted">No other indexed stock photos.</p>')+
       '<p class="muted">Similarity scores are model-specific visual evidence, not proof of product identity or calibrated probabilities.</p></section>';
   }
+  const defectReferenceOptions=[["","Unlabelled"],["scratch","Scratch"],["stain","Stain"],["discoloration","Discoloration"],["edge_wear","Edge wear"],["handle_wear","Handle wear"],["hardware_wear","Hardware wear"],["tear","Tear"],["peeling","Peeling"],["no_visible_defect","No defect visible in this photo"],["other","Other visible defect"]];
+  function recognitionLabel(label){return label.brand?label.brand+" · "+label.model:(defectReferenceOptions.find(v=>v[0]===label.defect)?.[1]||label.defect||"—");}
+  function showRecognition(data){
+    const host=body.querySelector("#photo-recognition");if(!host)return;
+    const photo=data.photo,reference=data.reference||{};
+    const report=(title,result)=>'<h5>'+esc(title)+'</h5><p class="muted">'+esc(({model_unavailable:"Local pretrained model unavailable. Reference labels can still be saved.",insufficient_references:"No independent indexed references yet.",insufficient_validation:"Not enough validated reference examples.",no_reliable_match:"No reliable match for this photo.",suggested:"Validated reference match for review."})[result.status]||result.status)+' · '+esc(result.references)+' independent references</p>'+
+      (result.suggestion?'<p><strong>'+esc(recognitionLabel(result.suggestion.label))+'</strong> · similarity '+esc((result.suggestion.similarity*100).toFixed(1))+'% · '+esc(result.suggestion.support)+' stock references</p><div class="reseller-photo-grid">'+result.suggestion.evidence.map(e=>'<figure><a href="'+prefix+'/photos/'+attr(e.photo_id)+'" target="_blank" rel="noreferrer"><img loading="lazy" src="'+prefix+'/photos/'+attr(e.photo_id)+'" alt="Reference photo"></a><figcaption>'+esc((e.similarity*100).toFixed(1))+'%</figcaption></figure>').join("")+'</div>':"")+
+      (result.validation.length?disclosure("Reference validation",table(["Label","Stock","Correct / predicted","Precision","Recall","Gate"],result.validation.map(r=>[esc(recognitionLabel(r.label)),esc(r.stock),esc(r.correct_stock+"/"+r.predicted_stock),esc(Math.round(r.precision*100))+"%",esc(Math.round(r.recall*100))+"%",r.accepted?"Accepted":"Insufficient"]))):"");
+    host.innerHTML='<section class="photo-analysis-result"><h4>Bag photo recognition</h4><div class="reseller-photo-grid"><figure><img src="'+attr(photo.url)+'" alt="'+attr(photo.label||"Selected photo")+'"><figcaption>'+esc(photo.label||"Selected photo")+'</figcaption></figure></div>'+
+      report("Model identity",data.identity)+report("Visible defect",data.defect)+
+      '<p class="muted">Similarity is not authenticity evidence or a probability. A clean-looking image does not establish that the bag has no defects. Save labels only when independently verified; leave uncertain labels blank.</p>'+
+      form("library-reference",'<input type="hidden" name="photo_id" value="'+attr(photo.id)+'"><input type="hidden" name="sha256" value="'+attr(photo.sha256)+'">'+grid(field("Verified brand","brand",reference.brand||"","text",'maxlength="100"')+field("Verified model","model",reference.model||"","text",'maxlength="150"')+select("Dominant visible defect","defect",defectReferenceOptions,reference.defect||""))+checkbox("I independently reviewed these labels (blank removes a label)","confirm",false)+actions(submit("Save reference labels")))+"</section>";
+    host.scrollIntoView({block:"nearest"});
+  }
   async function libraryAction(action,id,ctx){
     if(ctx?.kind!=="item")return;
     const rows=ctx.data.listing_photos||[],base="/items/"+encodeURIComponent(ctx.id)+"/listing-photos";
@@ -415,6 +429,15 @@ globalThis.ResellerTools = (() => {
         await post(base+"/"+photo.id+"/edit",{reset:true,sha256:photo.sha256},"PUT");
         const index=drafts.indexOf(node);if(index>=0)drafts.splice(index,1);
         dirty.delete(node);
+      }else if(action==="library-recognition"){
+        const draft=body.querySelector('[data-reseller-form="library-reference"]');
+        if(draft&&dirty.has(draft)&&!window.confirm("Discard unsaved reference labels?"))return;
+        const path="/items/"+encodeURIComponent(ctx.id)+"/photos/"+encodeURIComponent(id)+"/recognition";
+        await post(path+"/prepare",{});
+        const data=await api(prefix+path);
+        if(pendingAction!==operation||context!==ctx)return;
+        if(draft)dirty.delete(draft);
+        showRecognition(data);return;
       }else if(action==="library-analyze"){
         const photo=await post(base+"/"+id+"/analyze",{});
         const result=await api(prefix+base+"/"+id+"/similar");
@@ -443,10 +466,17 @@ globalThis.ResellerTools = (() => {
       +disclosure("Repair checklist",'<div id="repair-tasks">'+(r.tasks||[]).map(taskRow).join("")+'</div>'+actions(btn("Add repair","add-task")),Boolean((r.tasks||[]).length))
       +disclosure("Target price & repair budget",grid(cashInput("Target selling price","target_price_cents",r.target_price_cents??i.attributes?.default_price_cents)+cashInput("Planned repair budget","planned_cost_cents",r.planned_cost_cents)))+actions(submit("Save restoration"))):"";
     const photos=i.category==="bag"?disclosure("Defect photos ("+data.photos.length+")",restorationPhotoGroups(data.photos,r.tasks||[])+form("photo",label("Add defect photo",'<input type="file" name="photo" accept="image/*" required>')+grid(select("Phase","phase",[["before","Before"],["during","During"],["after","After"]],"before")+field("Caption","label","", "text",'maxlength="200"')+select("Repair task","task_id",[["","General"],...(r.tasks||[]).filter(t=>t.id).map(t=>[t.id,t.defect])],""))+actions(submit("Upload photo"))),Boolean(data.photos.length)):"";
-    show(t,'<p class="muted">'+esc(i.sku+" · "+i.category+" · Qty "+i.quantity)+'</p>'+summary([["Acquisition / unit",showMoney(i.cost_cents,c)],["Additional cost / unit",showMoney(data.extra_unit_cents,c)],["Working minutes / unit",data.minutes_per_unit??"—"]])+actions(btn("Prepare listing","publication-item",id))+listingPhotoLibrary(data.listing_photos||[],id,i.category)+restoration+photos+disclosure("Expenses and time ("+data.expenses.length+")",actions(btn("Record expense","expense-item",id,true))+expenseTable(data.expenses,c),i.category!=="bag"),{kind:"item",id,data});
+    show(t,'<p class="muted">'+esc(i.sku+" · "+i.category+" · Qty "+i.quantity)+'</p>'+summary([["Acquisition / unit",showMoney(i.cost_cents,c)],["Additional cost / unit",showMoney(data.extra_unit_cents,c)],["Working minutes / unit",data.minutes_per_unit??"—"]])+actions(btn("Prepare listing","publication-item",id))+listingPhotoLibrary(data.listing_photos||[],id,i.category)+restoration+photos+'<div id="photo-recognition"></div>'+disclosure("Expenses and time ("+data.expenses.length+")",actions(btn("Record expense","expense-item",id,true))+expenseTable(data.expenses,c),i.category!=="bag"),{kind:"item",id,data});
     if (preserveDrafts!==null) {
       dirty.clear();
       for (const draft of preserveDrafts) {
+        if(draft.dataset.resellerForm==="library-reference"){
+          const photoId=draft.elements.photo_id.value;
+          if([...data.photos,...(data.listing_photos||[])].some(p=>p.id===photoId)){
+            body.querySelector("#photo-recognition").appendChild(draft);dirty.add(draft);
+          }else flash("The photo for unsaved reference labels was removed.",true);
+          continue;
+        }
         const replacement=body.querySelector('[data-reseller-form="'+draft.dataset.resellerForm+'"]');
         if(!replacement) continue;
         // Keep the original file input and every unsaved repair field. Update
@@ -939,7 +969,7 @@ globalThis.ResellerTools = (() => {
   document.addEventListener("change",e=>{const node=e.target.closest("[data-reseller-form]");if(node?.dataset.resellerForm==="experiment-new"&&e.target.name==="kind"){const v=new FormData(node),kind=e.target.value;if(v.getAll("item_ids").length&&!window.confirm("Change protocol and clear selected stock?")){e.target.value=context.protocol;return;}experimentNew(kind,{title:get(v,"title"),horizon:Number(get(v,"horizon_days")),timezone:get(v,"timezone")}).catch(setError);return;}if(node?.dataset.resellerForm==="stock-ageing"){renderAgeing(node);return;}if(node&&!["bundle","book-discovery","stock-ageing","purchase-plan","cross-priorities","publication-timing","publication-complete","purchase-search","purchase-link"].includes(node.dataset.resellerForm))dirty.add(node);});
   document.addEventListener("submit",async e=>{
     const node=e.target,kind=node.dataset.resellerForm;if(!kind)return;
-    e.preventDefault();if(pendingAction)return;const ctx=context;const otherDirty=[...dirty].filter(other=>other!==node);const preserveItemDrafts=ctx?.kind==="item"&&["restoration","photo","library-upload","library-edit"].includes(kind);if(otherDirty.length&&!preserveItemDrafts&&!window.confirm("Saving this form will reload the dialog. Discard the other unsaved changes?"))return;const v=new FormData(node),button=node.querySelector('button[type="submit"]');button.disabled=true;error.textContent="";
+    e.preventDefault();if(pendingAction)return;const ctx=context;const otherDirty=[...dirty].filter(other=>other!==node);const preserveItemDrafts=ctx?.kind==="item"&&["restoration","photo","library-upload","library-edit","library-reference"].includes(kind);if(otherDirty.length&&!preserveItemDrafts&&!window.confirm("Saving this form will reload the dialog. Discard the other unsaved changes?"))return;const v=new FormData(node),button=node.querySelector('button[type="submit"]');button.disabled=true;error.textContent="";
     const action={};pendingAction=action;dialogBusy(true);
     try{
       if(kind==="source"){
@@ -987,6 +1017,12 @@ globalThis.ResellerTools = (() => {
         const result=await api(prefix+"/items/"+ctx.id+"/listing-photos",{method:"POST",body:v});
         dirty.delete(node);node.reset();await itemTools(ctx.id,{preserveDrafts:otherDirty});
         flash(result.added+" photos added · "+result.duplicates+" duplicates skipped");
+      }else if(kind==="library-reference"){
+        const base="/items/"+encodeURIComponent(ctx.id)+"/photos/"+encodeURIComponent(get(v,"photo_id"));
+        await post(base+"/reference",{sha256:get(v,"sha256"),brand:get(v,"brand"),model:get(v,"model"),defect:get(v,"defect"),confirm:checked(v,"confirm")},"PUT");
+        dirty.delete(node);
+        const data=await api(prefix+base+"/recognition");
+        if(pendingAction===action&&context===ctx)showRecognition(data);
       }else if(kind==="library-edit"){
         const photo=(ctx.data.listing_photos||[]).find(p=>p.id===get(v,"photo_id"));
         if(!photo)throw Error("Select a photo");

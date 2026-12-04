@@ -5,7 +5,7 @@ import shutil
 import time
 from datetime import datetime, timezone
 from sqlalchemy import select
-from app import db, models, photo_embeddings, photo_library
+from app import db, models, photo_embeddings, photo_library, photo_recognition
 from app.product_models import BackgroundJob
 from app.reseller_models import RestorationPhoto as Photo
 from app.reseller_repository import lock_workspace
@@ -118,7 +118,7 @@ def rebuild(ws, include_ocr=False):
             current=(row.analysis or {}).get("ocr")
             if current and current.get("status")=="complete" and not (data.get("ocr") or {}).get("status")=="complete":
                 data["ocr"]=current
-            row.analysis=data
+            row.analysis=photo_recognition.retain_reference(row.analysis, data)
             row.updated_at=datetime.now(timezone.utc)
             changed+=1
         if time.monotonic()-last_heartbeat>=20:

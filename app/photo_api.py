@@ -19,7 +19,7 @@ from sqlalchemy import select, update
 from PIL import Image, UnidentifiedImageError
 from starlette.concurrency import run_in_threadpool
 
-from app import db, models, photo_library as library, photo_index
+from app import db, models, photo_library as library, photo_index, photo_recognition
 from app.auth import RequestContext, require_context, require_write_context
 from app.reseller_models import RestorationPhoto
 from app.reseller_repository import lock_workspace as _lock
@@ -274,7 +274,7 @@ def analyze_photo(item_id:uuid.UUID,photo_id:uuid.UUID,context:RequestContext=De
         row=_photo(session,ws,item_id,photo_id)
         if (row.analysis or {}).get("sha256")!=prior:
             raise HTTPException(409,"Photo changed during analysis. Retry.")
-        row.analysis=data
+        row.analysis=photo_recognition.retain_reference(row.analysis, data)
         row.updated_at=_now()
         return photo_summary(row)
 
@@ -366,3 +366,96 @@ def rebuild_photo_index(payload: IndexRequest, context: RequestContext = Depends
         return photo_index.queue(context.workspace.id,payload.include_ocr)
     except ValueError as exc:
         raise HTTPException(422,str(exc)) from exc
+
+
+def _bag_photo(session, ws, item_id, photo_id):
+    item = _item(session, ws, item_id)
+    row = session.get(Photo, photo_id)
+    if row is None or row.workspace_id != ws or row.item_id != item_id:
+        raise HTTPException(404, "Photo not found")
+    if item.category != "bag":
+        raise HTTPException(422, "Visual reference recognition is available for bags")
+    return row
+
+
+class ReferenceReview(BaseModel):
+    sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    brand: Annotated[str, Field(max_length=100)] = ""
+    model: Annotated[str, Field(max_length=150)] = ""
+    defect: Literal["", "scratch", "stain", "discoloration", "edge_wear", "handle_wear",
+                    "hardware_wear", "tear", "peeling", "no_visible_defect", "other"] = ""
+    confirm: bool = False
+
+    @model_validator(mode="after")
+    def validate_review(self):
+        self.brand, self.model = self.brand.strip(), self.model.strip()
+        if bool(self.brand) != bool(self.model):
+            raise ValueError("Provide both a confirmed brand and model, or neither")
+        if not self.confirm:
+            raise ValueError("Confirm that the reference labels were independently reviewed")
+        return self
+
+
+@router.post("/items/{item_id}/photos/{photo_id}/recognition/prepare")
+def prepare_recognition(item_id: uuid.UUID, photo_id: uuid.UUID,
+                        context: RequestContext = Depends(require_write_context)):
+    ws = context.workspace.id
+    with db.session_scope() as session:
+        row = _bag_photo(session, ws, item_id, photo_id)
+        blob, prior = row.image, dict(row.analysis or {})
+    data = library.analyze(blob, prior.get("capture_time_local"))
+    with db.session_scope() as session:
+        _lock(session, ws)
+        row = _bag_photo(session, ws, item_id, photo_id)
+        if library.digest(row.image) != data["sha256"]:
+            raise HTTPException(409, "Photo changed during recognition preparation")
+        current = row.analysis or {}
+        if current.get("sha256") == data["sha256"] and current.get("ocr"):
+            data["ocr"] = current["ocr"]
+        row.analysis = photo_recognition.retain_reference(current, data)
+        row.updated_at = _now()
+        return photo_summary(row)
+
+
+@router.put("/items/{item_id}/photos/{photo_id}/reference")
+def review_reference(item_id: uuid.UUID, photo_id: uuid.UUID, payload: ReferenceReview,
+                     context: RequestContext = Depends(require_write_context)):
+    ws = context.workspace.id
+    with db.session_scope() as session:
+        _lock(session, ws)
+        row = _bag_photo(session, ws, item_id, photo_id)
+        data = dict(row.analysis or {})
+        if data.get("sha256") != payload.sha256 or library.digest(row.image) != payload.sha256:
+            raise HTTPException(409, "Prepare the current photo before saving labels")
+        if payload.brand or payload.defect:
+            data[photo_recognition.REFERENCE_KEY] = {
+                "sha256": payload.sha256, "brand": payload.brand, "model": payload.model,
+                "defect": payload.defect, "reviewed_at": _now().isoformat()}
+        else:
+            data.pop(photo_recognition.REFERENCE_KEY, None)
+        row.analysis = data
+        row.updated_at = _now()
+        return {"reference": photo_recognition.reference(data)}
+
+
+@router.get("/items/{item_id}/photos/{photo_id}/recognition")
+def recognize_photo(item_id: uuid.UUID, photo_id: uuid.UUID,
+                    context: RequestContext = Depends(require_context)):
+    ws = context.workspace.id
+    with db.session_scope() as session:
+        row = _bag_photo(session, ws, item_id, photo_id)
+        source = dict(row.analysis or {})
+        photo = photo_summary(row)
+        rows = session.execute(select(Photo.id, Photo.item_id, Photo.analysis)
+            .join(models.InventoryItem, models.InventoryItem.id == Photo.item_id)
+            .where(Photo.workspace_id == ws, models.InventoryItem.workspace_id == ws,
+                   models.InventoryItem.category == "bag")
+            .order_by(Photo.id).limit(photo_index.MAX_INDEX + 1)).all()
+        if len(rows) > photo_index.MAX_INDEX:
+            raise HTTPException(422, "Bag photo index exceeds 20,000 images")
+    try:
+        return {"photo": photo, "reference": photo_recognition.reference(source),
+                "identity": photo_recognition.evaluate(rows, item_id, source, "identity"),
+                "defect": photo_recognition.evaluate(rows, item_id, source, "defect")}
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
