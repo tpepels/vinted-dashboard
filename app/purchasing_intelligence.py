@@ -159,16 +159,22 @@ def optimize(candidates,budget):
     """0/1 exact knapsack with dominance pruning, no silent approximation."""
     if len(candidates)>MAX_CANDIDATES:
         raise ValueError("Too many eligible candidates; narrow the shortlist to 100.")
-    frontier={0:(0,())}
+    # Alternatives describing the same physical offer are mutually exclusive,
+    # but the best alternative depends on the rest of the budget.
+    groups=defaultdict(list)
     for row in sorted(candidates,key=lambda r:r["id"]):
-        cost=row["cost_cents"]; value=row["value_cents"]
-        if cost<0 or value<=0:continue
+        groups[row.get("group") or ("candidate",row["id"])].append(row)
+    frontier={0:(0,())}
+    for alternatives in groups.values():
         updated=dict(frontier)
-        for spent,(benefit,ids) in frontier.items():
-            n=spent+cost; proposed=(benefit+value,ids+(row["id"],))
-            if n<=budget and (n not in updated or proposed[0]>updated[n][0] or
-                              proposed[0]==updated[n][0] and proposed[1]<updated[n][1]):
-                updated[n]=proposed
+        for row in alternatives:
+            cost=row["cost_cents"]; value=row["value_cents"]
+            if cost<0 or value<=0:continue
+            for spent,(benefit,ids) in frontier.items():
+                n=spent+cost; proposed=(benefit+value,tuple(sorted((*ids,row["id"]))))
+                if n<=budget and (n not in updated or proposed[0]>updated[n][0] or
+                                  proposed[0]==updated[n][0] and proposed[1]<updated[n][1]):
+                    updated[n]=proposed
         frontier={};best=-1
         for spent,state in sorted(updated.items()):
             if state[0]>best:

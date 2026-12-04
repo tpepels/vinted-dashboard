@@ -68,3 +68,11 @@ def test_purchase_plan_api_budget_and_workspace_isolation(monkeypatch):
     assert r.json()["remaining_cents"]==500
     assert client.post(path,headers=h,json={**plan,"allow_manual_probability":False}).json()["selected_ids"]==[]
     assert other.post(path,headers=oh,json={**plan,"candidate_ids":[candidate]}).status_code==404
+
+
+def test_exact_budget_optimizer_mutually_exclusive_alternatives():
+    rows=[{"id":"a","cost_cents":60,"value_cents":80,"group":("vinted","same")},
+          {"id":"b","cost_cents":40,"value_cents":70,"group":("vinted","same")},
+          {"id":"c","cost_cents":60,"value_cents":100}]
+    assert optimize(rows,100)=={"selected_ids":["b","c"],"spent_cents":100,"objective_cents":170,"remaining_cents":0}
+    assert optimize(rows,200)["selected_ids"]==["a","c"]

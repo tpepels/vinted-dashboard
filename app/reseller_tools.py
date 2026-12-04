@@ -489,7 +489,7 @@ def purchase_plan(payload:PurchasePlanInput,context:RequestContext=Depends(requi
             wanted=set(payload.candidate_ids)
             if not wanted <= {r.id for r in sources}:raise HTTPException(404,"Candidate not found")
             sources=[r for r in sources if r.id in wanted]
-        candidates=[];eligible=[];identities=set()
+        candidates=[];eligible=[];identities={}
         history=purchasing.completed_sales(session,ws,now)
         model=_purchase_model(session,ws,now)
         for row in sorted(sources,key=lambda r:str(r.id)):
@@ -524,16 +524,22 @@ def purchase_plan(payload:PurchasePlanInput,context:RequestContext=Depends(requi
                 elif value is None:reason="missing_probability"
                 elif value<=0:reason="nonpositive_objective"
                 elif cost is None or cost>remaining:reason="over_budget"
-            if reason is None and identity is not None:
-                if identity in identities:reason="duplicate_candidate"
-                else:identities.add(identity)
-            record={"id":str(row.id),"title":data["title"],"reason":reason,**s}
+            ident=str(row.id)
+            record={"id":ident,"title":data["title"],"reason":reason,**s}
             candidates.append(record)
-            if reason is None:eligible.append({"id":str(row.id),"cost_cents":cost,"value_cents":value})
+            if reason is None:
+                if identity is not None:identities[ident]=identity
+                eligible.append({"id":ident,"cost_cents":cost,"value_cents":value,"group":identity})
         try:
             plan=purchasing.optimize(eligible,remaining)
         except ValueError as exc:
             raise HTTPException(422,str(exc)) from exc
+        selected=set(plan["selected_ids"])
+        selected_groups={identities[i] for i in selected if i in identities}
+        for candidate in candidates:
+            ident=candidate["id"]
+            if ident not in selected and identities.get(ident) in selected_groups:
+                candidate["reason"]="duplicate_candidate"
         return {"currency":payload.currency,"month":payload.month,"budget_cents":budget,
                 "recorded_sourcing_cents":spent,"unrecorded_cents":payload.unrecorded_cents,
                 "available_cents":remaining,"unknown_date_orders":finance["unknown_date_orders"],
