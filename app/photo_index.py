@@ -4,7 +4,7 @@ from __future__ import annotations
 import shutil
 import time
 from datetime import datetime, timezone
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from app import db, models, photo_embeddings, photo_library, photo_recognition
 from app.product_models import BackgroundJob
 from app.reseller_models import RestorationPhoto as Photo
@@ -15,9 +15,10 @@ MAX_INDEX=20_000
 
 
 def _metadata(session, ws):
-    return session.execute(select(Photo.id,Photo.analysis)
+    return session.execute(select(Photo.id,Photo.analysis,Photo.phase)
         .join(models.InventoryItem,models.InventoryItem.id==Photo.item_id)
-        .where(Photo.workspace_id==ws,models.InventoryItem.workspace_id==ws,Photo.phase=="listing")
+        .where(Photo.workspace_id==ws,models.InventoryItem.workspace_id==ws,
+               or_(Photo.phase=="listing", models.InventoryItem.category=="bag"))
         .order_by(Photo.id).limit(MAX_INDEX+1)).all()
 
 
@@ -36,11 +37,13 @@ def status(ws):
         job=session.scalars(select(BackgroundJob).where(
             BackgroundJob.workspace_id==ws,BackgroundJob.job_type==JOB_TYPE)
             .order_by(BackgroundJob.created_at.desc(),BackgroundJob.id.desc()).limit(1)).first()
-        return {"total":len(rows),"over_limit":len(rows)>MAX_INDEX,"model":model,
-                "appearance_indexed":sum((a or {}).get("embedding_version")==photo_library.EMBEDDING_VERSION for _,a in rows),
+        return {"total":len(rows),"listing_total":sum(phase=="listing" for _,_,phase in rows),
+                "repair_total":sum(phase!="listing" for _,_,phase in rows),
+                "over_limit":len(rows)>MAX_INDEX,"model":model,
+                "appearance_indexed":sum((a or {}).get("embedding_version")==photo_library.EMBEDDING_VERSION for _,a,_ in rows),
                 "semantic_indexed":sum(bool(model.get("version")) and
-                    ((a or {}).get("semantic") or {}).get("version")==model.get("version") for _,a in rows),
-                "ocr_indexed":sum(((a or {}).get("ocr") or {}).get("status")=="complete" for _,a in rows),
+                    ((a or {}).get("semantic") or {}).get("version")==model.get("version") for _,a,_ in rows),
+                "ocr_indexed":sum(((a or {}).get("ocr") or {}).get("status")=="complete" for _,a,_ in rows),
                 "ocr_available":bool(shutil.which("tesseract")),
                 "job":None if job is None else {"id":str(job.id),"status":job.status,
                     "error":job.last_error if job.status=="error" else None}}
@@ -78,18 +81,18 @@ def rebuild(ws, include_ocr=False):
         rows=_metadata(session,ws)
         if len(rows)>MAX_INDEX:
             raise RuntimeError("Photo index exceeds 20,000 images")
-        targets=[identifier for identifier,data in rows if _needs(data,model,include_ocr)]
+        targets=[identifier for identifier,data,_ in rows if _needs(data,model,include_ocr)]
     changed=skipped=failed=0
     last_heartbeat=0.0
     for index,identifier in enumerate(targets):
         # Do not keep a DB lock while reading text or running a model.
         with db.session_scope() as session:
             row=session.get(Photo,identifier)
-            if row is None or row.workspace_id!=ws or row.phase!="listing":
+            if row is None or row.workspace_id!=ws:
                 skipped+=1
                 continue
             item=session.get(models.InventoryItem,row.item_id)
-            if item is None or item.workspace_id!=ws:
+            if item is None or item.workspace_id!=ws or (row.phase!="listing" and item.category!="bag"):
                 skipped+=1
                 continue
             blob=row.image
@@ -107,7 +110,11 @@ def rebuild(ws, include_ocr=False):
         with db.session_scope() as session:
             lock_workspace(session,ws)
             row=session.get(Photo,identifier)
-            if row is None or row.workspace_id!=ws or row.phase!="listing":
+            if row is None or row.workspace_id!=ws:
+                skipped+=1
+                continue
+            item=session.get(models.InventoryItem,row.item_id)
+            if item is None or item.workspace_id!=ws or (row.phase!="listing" and item.category!="bag"):
                 skipped+=1
                 continue
             if photo_library.digest(row.image)!=data["sha256"]:

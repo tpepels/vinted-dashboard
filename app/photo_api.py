@@ -385,6 +385,7 @@ class ReferenceReview(BaseModel):
     defect: Literal["", "scratch", "stain", "discoloration", "edge_wear", "handle_wear",
                     "hardware_wear", "tear", "peeling", "no_visible_defect", "other"] = ""
     confirm: bool = False
+    reviewed_at: Annotated[str | None, Field(max_length=100)] = None
 
     @model_validator(mode="after")
     def validate_review(self):
@@ -427,6 +428,8 @@ def review_reference(item_id: uuid.UUID, photo_id: uuid.UUID, payload: Reference
         data = dict(row.analysis or {})
         if data.get("sha256") != payload.sha256 or library.digest(row.image) != payload.sha256:
             raise HTTPException(409, "Prepare the current photo before saving labels")
+        if photo_recognition.reference(data).get("reviewed_at") != payload.reviewed_at:
+            raise HTTPException(409, "Reference labels changed. Reload the selected photo.")
         if payload.brand or payload.defect:
             data[photo_recognition.REFERENCE_KEY] = {
                 "sha256": payload.sha256, "brand": payload.brand, "model": payload.model,

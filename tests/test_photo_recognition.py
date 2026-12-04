@@ -2,7 +2,7 @@
 from copy import deepcopy
 import pytest
 from app import photo_recognition as recognition, photo_library as library
-from tests.test_photo_library import setup_client, stock, files, picture, path, BASE
+from test_photo_library import setup_client, stock, files, picture, path, BASE
 
 
 def data(item, label, axis, index, *, digest=None, defect="scratch"):
@@ -70,6 +70,7 @@ def test_reference_api_review_isolation_reanalysis_and_edit(monkeypatch):
     assert foreign.get(base+"/recognition").status_code == 404
     assert owner.put(base+"/reference", headers=headers, json=payload).status_code == 200
     assert owner.get(base+"/recognition").json()["reference"]["model"] == "Model"
+    assert owner.put(base+"/reference", headers=headers, json=payload).status_code == 409
     assert owner.post(base+"/recognition/prepare", headers=headers).status_code == 200
     assert owner.post(path(bag)+"/"+photo["id"]+"/analyze", headers=headers).status_code == 200
     result = owner.get(base+"/recognition").json()
@@ -87,7 +88,21 @@ def test_reference_api_review_isolation_reanalysis_and_edit(monkeypatch):
     assert prepared.status_code == 200, prepared.text
     assert owner.put(repair_base+"/reference", headers=headers,
                      json={**payload, "sha256": prepared.json()["sha256"]}).status_code == 200
-    assert owner.get(repair_base+"/recognition").json()["reference"]["defect"] == "scratch"
+    ref = owner.get(repair_base+"/recognition").json()["reference"]
+    assert ref["defect"] == "scratch"
+    from app import photo_index, db
+    from app.reseller_models import RestorationPhoto
+    from uuid import UUID
+    with db.session_scope() as session:
+        ws = session.get(RestorationPhoto, UUID(repair.json()["id"])).workspace_id
+    monkeypatch.setattr(library.photo_embeddings, "model_info", lambda: {
+        "status": "complete", "version": "new-version"})
+    monkeypatch.setattr(library.photo_embeddings, "embedding", lambda image: {
+        "status": "complete", "version": "new-version", "vector": [1.] + [0.] * 511})
+    assert photo_index.rebuild(ws)["updated"] == 2
+    coverage = owner.get(BASE+"/photo-index").json()
+    assert coverage["repair_total"] == 1 and coverage["semantic_indexed"] == 2
+    assert owner.get(repair_base+"/recognition").json()["reference"] == ref
     assert owner.put(repair_base+"/reference", headers=headers, json={
-        "sha256": prepared.json()["sha256"], "confirm": True}).status_code == 200
+        "sha256": prepared.json()["sha256"], "reviewed_at": ref["reviewed_at"], "confirm": True}).status_code == 200
     assert owner.get(repair_base+"/recognition").json()["reference"] == {}

@@ -275,7 +275,7 @@ visible-defect suggestions. Explicit, independently reviewed labels are saved
 against the exact prepared-image SHA-256, can be removed, survive same-image
 reindexing, and are invalidated by edits. There are no automatic inventory,
 authentication, repair or marketplace changes. Listing and repair photos share
-the same reference pool. Existing repair photos are prepared on demand.
+the same reference pool. Existing repair photos are prepared on demand or through the expanded background photo index. Concurrent reference reviews use an optimistic review timestamp.
 
 Only embeddings from the identical local ResNet model version are compared.
 Reference evaluation excludes the queried stock, cross-stock exact duplicates,

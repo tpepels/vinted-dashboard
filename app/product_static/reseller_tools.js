@@ -331,7 +331,7 @@ globalThis.ResellerTools = (() => {
       if(action==="photo-index-rebuild")await post("/photo-index/rebuild",{include_ocr:body.querySelector("#photo-index-ocr").checked});
       const data=await api(prefix+"/photo-index");
       if(pendingAction!==operation||context!==ctx)return;
-      host.innerHTML='<p>Photos: '+esc(data.total)+' · Appearance indexed: '+esc(data.appearance_indexed)+' · Pretrained indexed: '+esc(data.semantic_indexed)+' · OCR: '+esc(data.ocr_indexed)+'</p>'+
+      host.innerHTML='<p>Photos: '+esc(data.total)+(data.repair_total!=null?' ('+esc(data.listing_total)+' listing · '+esc(data.repair_total)+' repair)':'')+' · Appearance indexed: '+esc(data.appearance_indexed)+' · Pretrained indexed: '+esc(data.semantic_indexed)+' · OCR: '+esc(data.ocr_indexed)+'</p>'+
         '<p class="muted">Local model: '+esc(data.model.status)+(data.model.provider?' · '+esc(data.model.provider):"")+' · OCR engine: '+(data.ocr_available?"Available":"Unavailable")+'</p>'+
         (data.job?'<p>Last rebuild: '+esc(data.job.status)+(data.job.error?' · '+esc(data.job.error):"")+'</p>':"")+(data.over_limit?'<p class="muted">Index limit exceeded.</p>':"");
       const rebuild=body.querySelector('[data-reseller-action="photo-index-rebuild"]');
@@ -403,7 +403,7 @@ globalThis.ResellerTools = (() => {
     host.innerHTML='<section class="photo-analysis-result"><h4>Bag photo recognition</h4><div class="reseller-photo-grid"><figure><img src="'+attr(photo.url)+'" alt="'+attr(photo.label||"Selected photo")+'"><figcaption>'+esc(photo.label||"Selected photo")+'</figcaption></figure></div>'+
       report("Model identity",data.identity)+report("Visible defect",data.defect)+
       '<p class="muted">Similarity is not authenticity evidence or a probability. A clean-looking image does not establish that the bag has no defects. Save labels only when independently verified; leave uncertain labels blank.</p>'+
-      form("library-reference",'<input type="hidden" name="photo_id" value="'+attr(photo.id)+'"><input type="hidden" name="sha256" value="'+attr(photo.sha256)+'">'+grid(field("Verified brand","brand",reference.brand||"","text",'maxlength="100"')+field("Verified model","model",reference.model||"","text",'maxlength="150"')+select("Dominant visible defect","defect",defectReferenceOptions,reference.defect||""))+checkbox("I independently reviewed these labels (blank removes a label)","confirm",false)+actions(submit("Save reference labels")))+"</section>";
+      form("library-reference",'<input type="hidden" name="photo_id" value="'+attr(photo.id)+'"><input type="hidden" name="sha256" value="'+attr(photo.sha256)+'"><input type="hidden" name="reviewed_at" value="'+attr(reference.reviewed_at||"")+'">'+grid(field("Verified brand","brand",reference.brand||"","text",'maxlength="100"')+field("Verified model","model",reference.model||"","text",'maxlength="150"')+select("Dominant visible defect","defect",defectReferenceOptions,reference.defect||""))+checkbox("I independently reviewed these labels (blank removes a label)","confirm",false)+actions(submit("Save reference labels")))+"</section>";
     host.scrollIntoView({block:"nearest"});
   }
   async function libraryAction(action,id,ctx){
@@ -473,7 +473,9 @@ globalThis.ResellerTools = (() => {
         if(draft.dataset.resellerForm==="library-reference"){
           const photoId=draft.elements.photo_id.value;
           if([...data.photos,...(data.listing_photos||[])].some(p=>p.id===photoId)){
-            body.querySelector("#photo-recognition").appendChild(draft);dirty.add(draft);
+            const host=body.querySelector("#photo-recognition");
+            host.innerHTML='<h4>Unsaved reference labels</h4><p class="muted">Reload the selected photo to refresh recognition evidence. A changed image or reference review cannot be overwritten.</p>';
+            host.appendChild(draft);dirty.add(draft);
           }else flash("The photo for unsaved reference labels was removed.",true);
           continue;
         }
@@ -1019,7 +1021,7 @@ globalThis.ResellerTools = (() => {
         flash(result.added+" photos added · "+result.duplicates+" duplicates skipped");
       }else if(kind==="library-reference"){
         const base="/items/"+encodeURIComponent(ctx.id)+"/photos/"+encodeURIComponent(get(v,"photo_id"));
-        await post(base+"/reference",{sha256:get(v,"sha256"),brand:get(v,"brand"),model:get(v,"model"),defect:get(v,"defect"),confirm:checked(v,"confirm")},"PUT");
+        await post(base+"/reference",{sha256:get(v,"sha256"),brand:get(v,"brand"),model:get(v,"model"),defect:get(v,"defect"),reviewed_at:get(v,"reviewed_at")||null,confirm:checked(v,"confirm")},"PUT");
         dirty.delete(node);
         const data=await api(prefix+base+"/recognition");
         if(pendingAction===action&&context===ctx)showRecognition(data);

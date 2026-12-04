@@ -134,7 +134,7 @@ def evaluate(rows, source_item, source, kind):
         return {"status": "insufficient_references", "references": 0, "validation": [], "suggestion": None}
     vectors = np.stack([s["vector"] for s in samples])
     matrix = vectors @ vectors.T
-    truth, predicted, correct = defaultdict(set), defaultdict(set), defaultdict(set)
+    truth, predicted, correct, incorrect = (defaultdict(set) for _ in range(4))
     for i, sample in enumerate(samples):
         truth[sample["key"]].add(sample["item_id"])
         prediction = _classify(samples, matrix[i], sample["item_id"], sample["digest"])
@@ -143,15 +143,12 @@ def evaluate(rows, source_item, source, kind):
             predicted[key].add(sample["item_id"])
             if key == sample["key"]:
                 correct[key].add(sample["item_id"])
+            else:
+                incorrect[key].add(sample["item_id"])
     # A stock with conflicting predictions for a defect can contribute only
     # once per class. Any incorrect prediction for that class on the stock
     # prevents counting that stock as a correct validation outcome.
     if kind == "defect":
-        incorrect = defaultdict(set)
-        for i, sample in enumerate(samples):
-            prediction = _classify(samples, matrix[i], sample["item_id"], sample["digest"])
-            if prediction and prediction["key"] != sample["key"]:
-                incorrect[prediction["key"]].add(sample["item_id"])
         for key in correct:
             correct[key] -= incorrect[key]
     validation, gates = [], set()
