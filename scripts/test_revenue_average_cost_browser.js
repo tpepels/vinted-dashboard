@@ -132,6 +132,13 @@ const bootstrap=String.raw`
     if(url.includes("/api/app/reseller/photo-index"))return {total:photoRows.length,appearance_indexed:photoRows.length,semantic_indexed:0,ocr_indexed:1,model:{status:"not_configured"},ocr_available:true,job:indexedJob,over_limit:false};
     if(url.includes("/api/app/reseller/photo-import/preview"))return {digest:"mock-digest",groups:[{indices:[0,1],reason:"Nearby capture time"}],files:[{index:0,label:"front.jpg",thumbnail:thumb},{index:1,label:"back.jpg",thumbnail:thumb}]};
     if(url.includes("/api/app/reseller/photo-import/apply")){window.fixture.batchAssignment=JSON.parse(options.body.get("assignment"));return {added:2,duplicates:0,skipped:0,items:2};}
+    if(url.includes("/api/app/reseller/items/stock-bag/photos/")&&(url.includes("/recognition")||url.endsWith("/reference"))){
+      const parts=url.split("/"),photo=photoRows.find(p=>p.id===parts[parts.indexOf("photos")+1]);
+      if(url.endsWith("/prepare"))return photo;
+      if(url.endsWith("/reference")){window.fixture.referenceReview=JSON.parse(options.body);return {reference:window.fixture.referenceReview};}
+      const empty={status:"insufficient_validation",references:3,validation:[],suggestion:null};
+      return {photo,reference:window.fixture.referenceReview||{},identity:empty,defect:empty};
+    }
     if(url.includes("/api/app/reseller/items/stock-bag/listing-photos")){
       if(url.endsWith("/order")){const ids=JSON.parse(options.body).ids;photoRows.sort((a,b)=>ids.indexOf(a.id)-ids.indexOf(b.id));return {photos:photoRows};}
       if(url.endsWith("/edit")){const id=url.split("/").at(-2),row=photoRows.find(p=>p.id===id);window.fixture.photoEdit=JSON.parse(options.body);row.width=80;row.height=100;return row;}
@@ -407,6 +414,13 @@ const browserTest=String.raw`
     result.photoEdit=window.fixture.photoEdit?.rotation===90&&q(".listing-photo-library figure").textContent.includes("80 × 100");
     click('[data-reseller-action="library-analyze"]');await sleep(180);
     result.photoAnalysis=q("#listing-photo-analysis").textContent.includes("9780306406157")&&q("#listing-photo-analysis").textContent.includes("Suggested category");
+    click('[data-reseller-action="library-recognition"]');await sleep(180);
+    const refForm=q('[data-reseller-form="library-reference"]');
+    result.photoRecognition=!!refForm&&q("#photo-recognition").textContent.includes("Not enough validated reference examples");
+    refForm.elements.brand.value="Example";refForm.elements.model.value="Model A";refForm.elements.defect.value="scratch";
+    refForm.elements.brand.dispatchEvent(new Event("input",{bubbles:true}));
+    refForm.elements.confirm.checked=true;refForm.requestSubmit();await sleep(180);
+    result.photoReferenceSaved=window.fixture.referenceReview?.brand==="Example"&&window.fixture.referenceReview?.defect==="scratch"&&q('[data-reseller-form="library-reference"]').elements.model.value==="Model A";
     const upload=q('[data-reseller-form="library-upload"]'),listingFiles=new DataTransfer();
     listingFiles.items.add(new File(["listing"],"new.jpg",{type:"image/jpeg"}));upload.elements.photos.files=listingFiles.files;
     upload.elements.photos.dispatchEvent(new Event("change",{bubbles:true}));upload.requestSubmit();await sleep(180);
@@ -739,7 +753,7 @@ try {
       && result.monthlyOrdersYtd.includes("20"),
     "Monthly table must follow period and cumulative order totals");
   assert(result.salesRevenue.includes("37"),"Sales lifetime metrics must remain unchanged");
-  for(const key of ["todayIsolation","inventoryActions","restorationSections","photoDraftPreserved","stockMatchingNested","favouriteMenus","favouriteSort","favouriteToolbarSort","favouriteFailurePreserved","shortlistLoaded","shortlistFailurePreserved","listingInitial","listingStatsVisible","listingHeaderSort","listingToolbarSort","duplicateScope","zeroFavourites","emptyListings","bundleSearch","financePriority","marketplaceCards","settingsDraft","settingsTabAccessibility","concurrentNotices","noticeDismiss","dialogLocked","photoFilePreserved","cancelPreservesDraft","reconciliationIsolated","auditStops","auditResumes","cameraCancelled","largeInventory","approxDateSort","currencySort","rawCurrency","financeFailureLabel","financeRecovery","settingsSerialized","diagnosticsStops","diagnosticsResumes","healthConsistent","noticeDedup","noticeBound","listingThumbnails","thumbnailFallback","learningCoverage","learningHorizon","learningFailure","learningRecovery","learningReset","photoLibrary","photoOrder","photoEdit","photoAnalysis","photoUpload","photoLibraryFits","photoIndex","photoIndexQueued","photoBatchPreview","photoBatchApplied","bookDiscovery","bookDiscoveryFits","bookReview","bookQuoteInvalidated","bookRecalculated","bookReviewBack","ageingHoldings","ageingForecast","ageingValidation","purchaseEstimate","purchaseApply","purchasePlan","purchaseDrops","publicationDraft","publicationSaved","publicationPlanner","publicationTiming","crossPriorities","experimentCreated","experimentPriceResponse","experimentConfirmed","modelPolicy","modelTraining"]){
+  for(const key of ["todayIsolation","inventoryActions","restorationSections","photoDraftPreserved","stockMatchingNested","favouriteMenus","favouriteSort","favouriteToolbarSort","favouriteFailurePreserved","shortlistLoaded","shortlistFailurePreserved","listingInitial","listingStatsVisible","listingHeaderSort","listingToolbarSort","duplicateScope","zeroFavourites","emptyListings","bundleSearch","financePriority","marketplaceCards","settingsDraft","settingsTabAccessibility","concurrentNotices","noticeDismiss","dialogLocked","photoFilePreserved","cancelPreservesDraft","reconciliationIsolated","auditStops","auditResumes","cameraCancelled","largeInventory","approxDateSort","currencySort","rawCurrency","financeFailureLabel","financeRecovery","settingsSerialized","diagnosticsStops","diagnosticsResumes","healthConsistent","noticeDedup","noticeBound","listingThumbnails","thumbnailFallback","learningCoverage","learningHorizon","learningFailure","learningRecovery","learningReset","photoLibrary","photoOrder","photoEdit","photoAnalysis","photoRecognition","photoReferenceSaved","photoUpload","photoLibraryFits","photoIndex","photoIndexQueued","photoBatchPreview","photoBatchApplied","bookDiscovery","bookDiscoveryFits","bookReview","bookQuoteInvalidated","bookRecalculated","bookReviewBack","ageingHoldings","ageingForecast","ageingValidation","purchaseEstimate","purchaseApply","purchasePlan","purchaseDrops","publicationDraft","publicationSaved","publicationPlanner","publicationTiming","crossPriorities","experimentCreated","experimentPriceResponse","experimentConfirmed","modelPolicy","modelTraining"]){
     assert.equal(result[key],true,width+"px "+key+": "+JSON.stringify(result));
   }
   for(const [name,metrics] of Object.entries(result.pages)){
